@@ -1,1 +1,4 @@
 pnpm-lock.yaml
+ui/pnpm-lock.yaml
+ui/node_modules
+ui/dist

@@ -1,0 +1,37 @@
+# Chad UI
+
+An isolated Effect UI frontend. Native task persistence and private HTTP access belong to Chad, not this package. Task status changes never start work.
+
+This slice implements paginated task browsing, page-local search and selection, capture, edit, status changes, completion, cancellation, and simple batch triage. Activity, Host, and Sentry read native projections, with explicit unavailable and not-configured states.
+
+## Package boundary
+
+Use Node 26 and pnpm 12.9.0 through the repository's Nix environment. This package has its own workspace configuration and committed `pnpm-lock.yaml`. Do not install its dependencies into the core workspace or replace the core Effect catalog.
+
+The browser uses `effect@4.1.5`. UI, UI Kit, and DevTools are pinned together to snapshot `03ad588`. The production image should receive only this package's built `dist/`, never its dependency tree. No backend modules are imported.
+
+From the repository root, the parent can install with `nix develop -c pnpm --dir ui install`, then validate with `nix develop -c pnpm --dir ui check`. Commit the generated frontend lockfile only after checking that the root lock and core dependency graph are unchanged.
+
+Vite listens on loopback port 4320. `/api/todos`, `/api/activity`, `/api/host`, and `/api/sentry` must be served on the same origin, either by the native server serving built assets or an explicitly configured development proxy. There is no guessed backend port, token configuration, or authentication UI.
+
+DevTools packages are pinned but not activated. There is no inspector server, dispatch endpoint, hot bridge, overlay, or WebMCP surface in this slice.
+
+## Behavior boundaries
+
+- Each read requests at most 100 tasks and follows the server's opaque cursor using Next page. Counts, search, and batch selection describe only the current page.
+- Mutations carry the displayed revision and never retry automatically. A failed or ambiguous mutation preserves the draft, blocks further writes, and asks for an explicit refresh. A successful reconciliation read discards the old draft; it does not replay the request or prove an ambiguous operation failed.
+- New tasks require an owner-chosen stable ID. Capture creates no sources in this slice; existing source evidence remains visible and edit does not rewrite it.
+- Native Scene tests cover component behavior. Play tests replace the HTTP client through an Effect Layer. Neither proves browser authentication, layout, durable storage, or server crash recovery.
+- Read panels fetch only on first visit and explicit refresh, not by polling. Activity and Sentry request 20 records at a time and retain their current cursor across refresh and navigation. Failed refreshes retain the previous snapshot with a stale warning.
+- Host freshness is the server's evaluation at the displayed read time. Samples come from mounted host counters and the configured data volume, not substituted container counters. Unavailable signals display their reason, never a synthesized zero. PSI avg10 values are already percentages; usage ratios are fractions.
+- Activity renders only turn metadata. A missing outcome is Unfinished, not a claim that a turn is running or queued. A missing timestamp, ID, model, or origin is not invented.
+- Sentry pending means admitted. Scheduled means a native one-off timer was accepted, not that investigation began or completed. An empty page does not prove there are no Sentry issues.
+
+## References
+
+Presentation, query decoding, stale-read handling, and native test patterns are adapted from the adjacent Oracle checkout's `ui/src` and `ui/test`, without Oracle's worker or execution authority.
+
+- [Pinned Effect UI source and snapshot instructions](https://github.com/Effect-TS/ui/tree/03ad588bdf4d0a29b1642734e997accefddeb3d9)
+- [Ratstack: UI behaviour is a scene](https://ratstack.sh/lore/ui-behaviour-is-a-scene), whose Foldkit examples are principles, not this snapshot's API.
+- [Ratstack: structure Effect by domain](https://ratstack.sh/lore/structure-effect-by-domain)
+- [Ratstack: durability](https://ratstack.sh/skills/durability), particularly truthful acknowledgements and no replay of uncertain effects.

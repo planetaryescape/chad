@@ -1,0 +1,83 @@
+.read-panel {
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+  min-width: 0;
+}
+
+.read-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.projection-content,
+.record-list,
+.read-failure {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+.read-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+.read-card dl {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+
+.read-card dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.read-card dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.record-fields,
+.dimension-states {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+
+.read-card summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding: 10px 0;
+}
+
+.read-panel time {
+  overflow-wrap: anywhere;
+}
+
+.read-panel .pagination {
+  display: flex;
+  justify-content: end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 760px) {
+  .read-panel {
+    padding: 16px;
+  }
+}

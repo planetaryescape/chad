@@ -1,0 +1,148 @@
+.tasks-panel {
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+  min-width: 0;
+}
+.toolbar,
+.page-summary,
+.pagination,
+.batch-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.search {
+  flex: 1;
+  max-width: 340px;
+  min-width: 180px;
+}
+.page-summary {
+  font-size: 13px;
+}
+.batch-bar,
+.task-editor,
+.confirmation {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+}
+.task-editor,
+.confirmation {
+  display: grid;
+  gap: 14px;
+}
+.editor-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px;
+  gap: 12px;
+}
+.task-board.board {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(240px, 1fr));
+  gap: 16px;
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  padding-bottom: 12px;
+}
+.task-board.list {
+  display: grid;
+  gap: 16px;
+}
+.task-column {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+}
+.column-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px;
+}
+.column-heading h2 {
+  font-size: 14px;
+}
+.count {
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--raised);
+  color: var(--muted);
+}
+.done .count {
+  color: #b7e3c8;
+}
+.waiting .count {
+  color: var(--attention);
+}
+.task-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  min-width: 0;
+}
+.card-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.task-description {
+  white-space: pre-wrap;
+  max-height: 300px;
+  overflow: auto;
+}
+.task-card summary {
+  cursor: pointer;
+  padding: 10px 0;
+  color: var(--accent);
+}
+.task-card details p,
+.source {
+  margin-top: 12px;
+}
+.task-card code {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-top: 12px;
+  color: var(--muted);
+}
+.empty {
+  padding: 16px 8px;
+}
+.pagination {
+  justify-content: end;
+}
+
+@media (max-width: 760px) {
+  .tasks-panel {
+    padding: 16px;
+  }
+  .toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .search {
+    max-width: none;
+  }
+  .editor-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .task-board.board {
+    grid-template-columns: repeat(5, minmax(260px, 85vw));
+  }
+}

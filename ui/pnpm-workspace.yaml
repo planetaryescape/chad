@@ -1,0 +1,11 @@
+packages:
+  - "."
+
+overrides:
+  effect: "4.1.5"
+
+enableGlobalVirtualStore: false
+blockExoticSubdeps: false
+
+allowBuilds:
+  esbuild: true
