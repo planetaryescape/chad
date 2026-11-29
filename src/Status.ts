@@ -92,9 +92,14 @@ export const logins: Record<ModelState["login"], string> = {
   "not-needed": "needs no login",
 }
 
+export const modelLogin = (state: ModelState) =>
+  state.spec.startsWith("claude/") && state.login === "not-needed"
+    ? "authentication managed by Claude Code"
+    : logins[state.login]
+
 /** The model and the login state, as one line. */
 const model = (state: ModelState | undefined) =>
-  state === undefined ? [] : [`model: ${state.spec} (${logins[state.login]})`]
+  state === undefined ? [] : [`model: ${state.spec} (${modelLogin(state)})`]
 
 const files = (version: string, volume: string | undefined) =>
   `version: chad ${version}, volume ${volume === undefined ? "not written yet" : `written by chad ${volume}`}`

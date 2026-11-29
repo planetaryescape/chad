@@ -80,7 +80,7 @@ const alone = Effect.fnUntraced(
     const current = yield* settings
     if (Spec.isShow(request)) {
       const state = yield* Account.fromFiles
-      return yield* Console.log(Spec.shown(current, Status.logins[state.login]))
+      return yield* Console.log(Spec.shown(current, Status.modelLogin(state)))
     }
     yield* Files.writable("model")
     const timings = yield* Timings

@@ -86,6 +86,16 @@ RUN apt-get update \
  && apt-get update \
  && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) platform=linux-x64; checksum=b6b3647d981130dc44fc670846ae97b6cde531ffb667cf9c4d17cfcafb38cb37 ;; \
+      arm64) platform=linux-arm64; checksum=98d56f6ffe53469767a74864a38eaf359d62ef557a8de1b1ad524d61a66ec119 ;; \
+      *) exit 1 ;; \
+    esac; \
+    curl -fsSL "https://downloads.claude.ai/claude-code-releases/2.1.326/$platform/claude" -o /usr/local/bin/claude; \
+    echo "$checksum  /usr/local/bin/claude" | sha256sum -c -; \
+    chmod 755 /usr/local/bin/claude; \
+    claude --version
 COPY --from=uv /uv /uvx /usr/local/bin/
 # pandoc converts between document formats, and typst is the engine it makes a PDF with: `--pdf-engine=typst`.
 COPY --from=pandoc /usr/local/bin/pandoc /usr/local/bin/
@@ -105,6 +115,8 @@ RUN printf '%s\n' 'for d in /data/home/.npm-global/bin /data/home/.local/bin /da
 # The volume's bin directories come last, so nothing installed there shadows the image's tools. The last one holds the
 # commands of the packages work/package.json names. `live` is repointed by each apply and revert, so it follows them.
 ENV CHAD_DATA=/data \
+    DISABLE_AUTOUPDATER=1 \
+    DISABLE_UPDATES=1 \
     HOME=/data/home \
     XDG_CACHE_HOME=/data/cache \
     NPM_CONFIG_CACHE=/data/cache/npm \

@@ -115,6 +115,7 @@ export interface DaemonInputs {
    * default.
    */
   readonly starters?: string | undefined
+  readonly claude?: typeof ModelSpec.ClaudeRuntime.Service | undefined
 }
 
 /** Resolves on the first SIGTERM or SIGINT, and takes its handlers off the process when it is done with. */
@@ -558,6 +559,7 @@ const boot = Effect.fnUntraced(function* (
     Context.make(CodexAuth, login.auth),
     Context.make(AntigravityAuth, antigravity.auth),
     Context.make(DeviceCodeHandler, Login.otherLogins),
+    Context.make(ModelSpec.ClaudeRuntime, inputs.claude),
   )
   const models = Model.make({
     initial: settings,

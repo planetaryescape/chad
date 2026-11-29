@@ -84,6 +84,7 @@ export interface Options {
   readonly skills?: string
   /** The starter skills directory handed to `runDaemon`, none by default. */
   readonly starters?: string
+  readonly claude?: DaemonInputs["claude"]
   /** A finalizer for the chat layer of a connection, by its name, which runs when the daemon tears the connection down. */
   readonly closing?: Readonly<Record<string, Effect.Effect<void>>>
 }
@@ -338,6 +339,7 @@ export const scenario = async (options: Options = {}): Promise<Scenario> => {
       ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
       ...(options.skills === undefined ? {} : { skills: options.skills }),
       ...(options.starters === undefined ? {} : { starters: options.starters }),
+      ...(options.claude === undefined ? {} : { claude: options.claude }),
     },
     options.timings,
   )

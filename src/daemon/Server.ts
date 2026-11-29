@@ -181,7 +181,7 @@ export const modelCommand = (
       const state = yield* modelState(account)
       return ModelSpec.shown(
         account.models.settings(),
-        Status.logins[state.login],
+        Status.modelLogin(state),
       )
     }
     const login = account.login.login(prompt.print, prompt.leader).pipe(

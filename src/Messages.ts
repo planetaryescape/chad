@@ -658,9 +658,9 @@ export const promptFileFailed = (name: string) =>
 export const modelUnparsable = (text: string) =>
   `The model setting \`${text}\` is not <provider>/<model>[/<effort>] with a provider chad knows.`
 
-/** The provider `claude`, which chad refuses. */
-export const modelClaudeRefused =
-  "chad does not run the provider claude, because clanka reaches Claude only through an installed Claude Code, which chad does not ship. Reach Claude through an OpenAI-compatible gateway with openai-compat/<model>."
+/** The provider `claude`, whose authentication the installed Claude Code owns. */
+export const modelClaudeLoginManaged =
+  "Claude uses the installed Claude Code and its authentication. Run `claude auth login` in the environment that runs chad if a login is needed."
 
 /** `openai-compat` with no endpoint. */
 export const modelCompatNoUrl =
@@ -798,7 +798,9 @@ export const loginRaced =
 
 /** `chad login` when the model in force needs no login. */
 export const loginNotNeeded = (spec: string) =>
-  `The model ${spec} needs no login.`
+  spec.startsWith("claude/")
+    ? modelClaudeLoginManaged
+    : `The model ${spec} needs no login.`
 
 /** `chad login` when the login did not complete. */
 export const loginCliFailed = (reason: string) =>

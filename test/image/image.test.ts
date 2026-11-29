@@ -25,6 +25,7 @@ import {
   reserve,
   run,
   scenario,
+  sh,
   start,
   stop,
   volume,
@@ -66,7 +67,7 @@ const installGlobal = [
 describe("installs, PATH and the caches", () => {
   it("what is installed on the volume is there in the next container, and nothing there shadows a tool of the image", () => {
     const flags = ["--volume", volume() + ":/data"]
-    const tools = ["git", "chad", "node", "npm", "rg"]
+    const tools = ["git", "chad", "node", "npm", "rg", "claude"]
     output(
       [
         installGlobal,
@@ -99,7 +100,17 @@ describe("installs, PATH and the caches", () => {
       "/usr/local/bin/node",
       "/usr/local/bin/npm",
       "/usr/bin/rg",
+      "/usr/local/bin/claude",
     ])
+    expect(output("claude --version", { flags })).toMatch(
+      /^\d+\.\d+\.\d+ \(Claude Code\)/,
+    )
+    const missing = sh(
+      "CLANKA_CLAUDE_PATH= PATH= /usr/local/bin/node /opt/chad/bin/chad.js model claude/default",
+      { flags },
+    )
+    expect(missing.status).toBe(1)
+    expect(missing.stderr).toContain("Claude Code was not found")
   })
 })
 

@@ -3,6 +3,7 @@ import { OpenAiClient } from "@effect/ai-openai"
 import type { ThoughtLevel } from "clanka/AcpSessionStore"
 import * as Antigravity from "clanka/Antigravity"
 import { AntigravityAuth, toTokenStore } from "clanka/AntigravityAuth"
+import * as ClaudeAgent from "clanka/ClaudeAgent"
 import * as Codex from "clanka/Codex"
 import { CodexAuth } from "clanka/CodexAuth"
 import * as Copilot from "clanka/Copilot"
@@ -13,6 +14,7 @@ import * as OpenAiCompat from "clanka/OpenAiCompat"
 import * as Xai from "clanka/Xai"
 import {
   Cause,
+  Context,
   Data,
   Duration,
   Effect,
@@ -48,6 +50,7 @@ import { titleOf } from "./Title.ts"
  * - `openai`: `openai` with `CHAD_OPENAI_API_KEY`, the plain OpenAI API;
  * - `compat`: `openai-compat`, the endpoint and the key from the environment;
  * - `antigravity`: `antigravity`, over the one shared Antigravity sign-in;
+ * - `claude`: the installed Claude Code, with its own authentication;
  * - `other`: `copilot` and `xai`, which chad does not block and does not test.
  *
  * Every path is composed by hand in the same shape, with one client per session.
@@ -56,7 +59,16 @@ import { titleOf } from "./Title.ts"
 /** The URL of the Codex model endpoint. clanka hardcodes it, and a test rewrites its host. */
 export const codexUrl = "https://chatgpt.com/backend-api/codex"
 
-export type Path = "codex" | "openai" | "compat" | "antigravity" | "other"
+export type Path =
+  "codex" | "openai" | "compat" | "antigravity" | "claude" | "other"
+
+export const ClaudeRuntime = Context.Reference<
+  | {
+      readonly query: NonNullable<ClaudeAgent.ModelOptions["query"]>
+      readonly executable: string
+    }
+  | undefined
+>("chad/ModelSpec/ClaudeRuntime", { defaultValue: () => undefined })
 
 /** A model setting that can run. */
 export interface Spec {
@@ -74,7 +86,7 @@ export interface Endpoint {
   readonly openaiApiKey: string | undefined
 }
 
-/** A setting, or why it cannot run: `claude`, a value that does not parse, or `openai-compat` with no URL. */
+/** A setting, or why it cannot run: a value that does not parse, or `openai-compat` with no URL. */
 export const parse = (
   text: string,
   endpoint: Endpoint,
@@ -84,7 +96,7 @@ export const parse = (
   const { provider, model, effort } = parsed.value
   switch (provider) {
     case "claude":
-      return Result.fail(Messages.modelClaudeRefused)
+      return Result.succeed({ text, provider, model, effort, path: provider })
     case "openai-compat":
       return endpoint.openaiApiUrl === undefined
         ? Result.fail(Messages.modelCompatNoUrl)
@@ -314,6 +326,17 @@ export const sessionModels = (
       ? undefined
       : Redacted.make(endpoint.openaiApiKey)
   switch (main.path) {
+    case "claude":
+      return models(Layer.empty, (spec) =>
+        Layer.unwrap(
+          Effect.map(ClaudeRuntime, (runtime) =>
+            ClaudeAgent.model(spec.model, {
+              ...runtime,
+              effort: spec.effort,
+            }),
+          ),
+        ),
+      )
     case "codex":
       // `layerClientNoDeps` takes the shared `CodexAuth` from context, so this client holds no login of its own.
       return models(

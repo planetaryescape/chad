@@ -17,10 +17,15 @@ export const logout = Command.make(
   { which },
   Effect.fn("logout")(function* ({ which }) {
     yield* Owner.only("logout")
-    const login =
-      Option.getOrUndefined(which) ??
-      (yield* inForce("logout")).login ??
-      "codex"
+    let selected = Option.getOrUndefined(which)
+    if (selected === undefined) {
+      const account = yield* inForce("logout")
+      if (account.spec.startsWith("claude/")) {
+        return yield* Console.log(Messages.loginNotNeeded(account.spec))
+      }
+      selected = account.login ?? "codex"
+    }
+    const login = selected
     if ((yield* Daemon.lock) === "held") {
       const client = yield* Daemon.reach("logout")
       yield* Daemon.call("logout", client.Logout({ login }))

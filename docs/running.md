@@ -127,6 +127,31 @@ docker run --rm -it -v chad-data:/data --entrypoint bash ghcr.io/tim-smart/chad:
 A host directory works in place of the named volume when it belongs to uid 1000 (`sudo chown 1000:1000 <dir>`).
 chad refuses to boot on a volume another uid owns, and writes nothing to it.
 
+### Direct Claude Code
+
+This fork accepts `claude/<model>[/<effort>]` through Clanka's Claude Code provider.
+Chad still owns tools, execution, history, skills and subagents. Claude Code
+supplies model calls rather than a second agent runtime.
+
+The fork's image includes a pinned Claude Code executable. A host installation
+needs Claude Code 2.1.248 or newer on `PATH`, or at `CLANKA_CLAUDE_PATH`.
+Authenticate with `claude auth login` under the same identity and environment
+that runs Chad. `chad login` and implicit `chad logout` explain this ownership;
+they do not sign Claude Code in or out.
+
+Configure `CHAD_MODEL=claude/<model>` on fresh state, or use
+`chad model claude/<model>` after authenticating. Changing the model makes a real
+trial request and saves the setting only if the trial succeeds. A saved
+`state/model` takes precedence over `CHAD_MODEL`. A failed Claude request does
+not fall back to Codex. The upstream default remains OpenAI, so the desktop proof
+must select Claude explicitly.
+
+Steering waits for the current Claude model step to finish, rather than cutting
+its stream immediately. Real streaming, stopping and restart behavior still need
+the separate live proof described in [desktop development](./desktop-development.md).
+Keep that proof on a fresh volume and complete login there; do not mount a desktop
+credential directory or reuse an existing assistant's state.
+
 ### Fast mode
 
 `chad model --fast on`, or `/model --fast on` in Discord, sends chad's OpenAI requests on the `priority` service tier,
@@ -135,7 +160,7 @@ as in `/model openai/gpt-6-astra/high --fast on`, and `chad model` with no argum
 session uses the new setting from its next turn, with no restart.
 
 It applies to `openai` models, on the Codex login or with `CHAD_OPENAI_API_KEY`, and to the sub-agent and summarizer
-models with them. `openai-compat`, `antigravity`, `copilot` and `xai` have no fast mode: chad keeps the setting and sends no tier, and
+models with them. `openai-compat`, `antigravity`, `claude`, `copilot` and `xai` have no fast mode: chad keeps the setting and sends no tier, and
 `chad model` says it is ignored. It applies again when the main model moves back to `openai`.
 
 Turning it on makes a trial request with the tier set, and a model or an account that refuses it leaves the setting as
