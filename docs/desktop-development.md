@@ -78,3 +78,29 @@ For this proof, the owner approved mounting only the desktop
 credential directory.
 Starting a Claude-configured daemon can make a real model-check request, even
 without a Discord connection. It is not a read-only account check.
+
+## Current desktop instance
+
+The owner-approved Discord handover ran on 29 November 2026 after the real Claude
+proof, queue checks and verification of the bot's effective channel permissions.
+Oracle's responder is stopped; its databases and other services were not removed.
+
+- Image: `chad-desktop:fa89ee2`, pinned from the verified local build.
+- Container: `chad-desktop-20261129`.
+- Separate volume: `chad-desktop-data-20261129`.
+- Visible Linux Rex tab: `NIXBIX` / `Chad · desktop runtime`.
+- Model: explicit `CHAD_MODEL=claude/default`.
+- Discord: existing bot, human owner allowlist, mention-only channels and DMs.
+- Checked: daemon ready, gateway connected, `chad health` passes, six Chad slash
+  commands registered. An owner-authored Discord turn remains to be verified.
+
+This is a foreground instance, not an installed reboot-persistent service.
+Oracle's startup configuration was not disabled, so reboot behavior still needs
+an explicit follow-up. The shared read-only Claude authentication file also needs
+a durable authentication plan before treating this as unattended operation.
+The old service's Sentry intake is paused; the replacement plugin is not built.
+
+Inspect this instance with `nix develop -c docker exec chad-desktop-20261129 chad status`
+and `nix develop -c docker exec chad-desktop-20261129 chad health`.
+Do not start another responder on the shared bot. Before any rollback, stop Chad
+cleanly and verify it has exited before restarting the old responder.
