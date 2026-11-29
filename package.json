@@ -11,6 +11,10 @@
     "chad": "./bin/chad.js"
   },
   "exports": {
+    "./Activity": {
+      "types": "./dist/Activity.d.ts",
+      "default": "./dist/Activity.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"

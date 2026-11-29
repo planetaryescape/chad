@@ -21,6 +21,7 @@ import { Chat, ChatInteraction } from "effect/chat"
 import { HttpClient } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { SqlClient } from "effect/sql"
+import * as Activity from "../Activity.ts"
 import * as Messages from "../Messages.ts"
 import * as Plugin from "../Plugin.ts"
 import * as Settings from "../Settings.ts"
@@ -373,6 +374,7 @@ export const make = Effect.fnUntraced(function* (options: {
   // finalizer is added, so a stop runs the drain first and closes them only after it.
   const scope = yield* Scope.fork(outer)
   const supplied = yield* Effect.context<Supplied>()
+  const activity = yield* Activity.make.pipe(Effect.provideContext(supplied))
   const timings = options.timings
   /** The running version of each plugin, by name. */
   const current = new Map<string, Loaded>()
@@ -764,6 +766,7 @@ export const make = Effect.fnUntraced(function* (options: {
             Path.Path,
           )(supplied),
           Context.make(Plugin.PluginContext, context),
+          Context.make(Activity.Activity, activity),
           Context.make(
             Turns,
             Turns.of({

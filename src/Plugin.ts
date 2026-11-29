@@ -16,6 +16,7 @@ import type { Tool, Toolkit } from "effect/ai"
 import { type Chat, ChatInteraction } from "effect/chat"
 import type { HttpClient } from "effect/http"
 import type { KeyValueStore } from "effect/persistence"
+import type { Activity } from "./Activity.ts"
 import * as Contributions from "./daemon/Contributions.ts"
 import type {
   CurrentSession,
@@ -48,6 +49,7 @@ export interface Plugin<E = unknown> extends Layer.Layer<never, E, Services> {
  */
 export type Services =
   | PluginContext
+  | Activity
   | Turns
   | Chat.Chat
   | HttpClient.HttpClient
