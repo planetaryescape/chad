@@ -1,0 +1,21 @@
+[Unit]
+Description=Example only, not installed or reboot-verified: rootless Podman Chad in Rex
+Requires=rex.service
+After=rex.service
+Documentation=https://www.superlogical.com/rex/docs/features/session-restore
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/source/oss/chad
+Environment=REX_AUTOSTART=0
+Environment=XDG_STATE_HOME=%h/.local/state
+ExecStart=/usr/bin/env nix develop -c node scripts/desktop-start.ts --session session:REPLACE_WITH_UUID --window window:REPLACE_WITH_UUID --block block:REPLACE_WITH_UUID --cwd %h/source/oss/chad --container-id REPLACE_WITH_FULL_EXISTING_CONTAINER_ID
+ExecStop=/usr/bin/env nix develop -c node scripts/desktop-runtime.ts stop --container-id REPLACE_WITH_FULL_EXISTING_CONTAINER_ID --state-directory %h/.local/state/chad-desktop-start
+RemainAfterExit=yes
+TimeoutStartSec=120
+TimeoutStopSec=100
+Restart=no
+UMask=0077
+
+[Install]
+WantedBy=default.target
