@@ -91,7 +91,7 @@ test("chad status --json prints the facts as one JSON object on one line, with t
     version,
     volume: version,
     connections: [{ name: "local", kind: "local" }],
-    model: { spec: "openai/gpt-6-astra/medium", login: "logged-out" },
+    model: { spec: "openai/gpt-6.1-sol", login: "logged-out" },
     repository,
   })
 })

@@ -119,7 +119,7 @@ test("with no terminal and no daemon, setup names every missing flag and changes
       Messages.setupTokenStored("discord", "chad"),
       Messages.setupOwnersKept([owner], "discord"),
       Messages.timezoneInForce("Europe/Berlin", "stored", undefined),
-      Messages.loginNotNeeded("openai/gpt-6-astra/medium"),
+      Messages.loginNotNeeded("openai/gpt-6.1-sol"),
     ),
   })
 
