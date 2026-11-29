@@ -7,7 +7,7 @@ import * as Paths from "./Paths.ts"
  */
 
 /** The model chad runs when `CHAD_MODEL` is unset and no override is stored. */
-export const fallback = "openai/gpt-6-astra/medium"
+export const fallback = "openai/gpt-6.1-sol"
 
 /** The text of an override file: its one line, or nothing when the file is missing or empty. */
 export const readLine = Effect.fnUntraced(function* (path: string) {

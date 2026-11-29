@@ -12,7 +12,10 @@ runtime architecture. Prefer upstream core behavior and native plugins.
 - Keep Chad's runtime, package manager, pinned Effect snapshot, native agent
   execution and self-edit/apply/revert workflow.
 - Use the repository's Nix development environment and follow `AGENTS.md`.
-- Claude-backed conversations are required. Do not substitute Codex.
+- Keep the verified direct Claude route. The owner's later default is
+  `openai/gpt-6.1-sol` with no effort suffix, using native Codex authentication
+  when no OpenAI API key is configured. A live change must pass its model trial;
+  do not replace the working Claude setting before authentication is ready.
 - Add features through Chad's plugin API unless a concrete core limitation
   requires a small, tested change.
 - Do not add the former isolated proposal worker or separate PR publication
@@ -20,16 +23,16 @@ runtime architecture. Prefer upstream core behavior and native plugins.
 
 ## First-version scope
 
-| Capability          | Desired behavior                                                             |
-| ------------------- | ---------------------------------------------------------------------------- |
-| Todos               | Native plugin with desktop SQLite-backed storage and batch triage            |
-| OpenCode access     | MCP operations over that same authoritative task store                       |
-| Sentry inspection   | Personal Sentry connection through Executor                                  |
-| Sentry alerts       | Authenticated intake, deduplication and Discord investigations               |
-| Coding and PRs      | Chad's native agent tools, repository skills and GitHub access               |
-| OpenCode delegation | Native plugin tool exposed through Clanka, using dedicated OpenCode sessions |
-| Host status         | Linux resource summaries and useful sustained-pressure warnings              |
-| Dashboard           | Private Effect UI interface for tasks, activity, alerts and host status      |
+| Capability          | Desired behavior                                                        |
+| ------------------- | ----------------------------------------------------------------------- |
+| Todos               | Native plugin with desktop SQLite-backed storage and batch triage       |
+| OpenCode access     | MCP operations over that same authoritative task store                  |
+| Sentry inspection   | Personal Sentry connection through Executor                             |
+| Sentry alerts       | Authenticated intake, deduplication and Discord investigations          |
+| Coding and PRs      | Chad's native agent tools, repository skills and GitHub access          |
+| OpenCode delegation | Deferred todo, not part of the current implementation                   |
+| Host status         | Linux resource summaries and useful sustained-pressure warnings         |
+| Dashboard           | Private Effect UI interface for tasks, activity, alerts and host status |
 
 Discord remains the native conversation interface. The dashboard and OpenCode
 must use the same plugin operations and data, not parallel task stores.
@@ -65,7 +68,10 @@ not shipped. The owner approved using Clanka's existing direct Claude Code
 provider and an isolated container for the first live proof. Keep Chad's native
 agent loop, tools and history. Provision Claude Code and authenticate separately
 in development state; do not copy host credentials or assume a gateway account.
-The exact live model and account entitlement remain to be verified.
+`claude/default` passed a real isolated-container request and live Discord turns.
+The later Sol default passed native Codex sign-in and its real model trial.
+The live setting is `openai/gpt-6.1-sol`, with subagents and the summarizer
+inheriting it and fast mode off.
 
 ## Operational boundaries
 

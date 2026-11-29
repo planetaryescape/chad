@@ -89,15 +89,19 @@ Oracle's responder is stopped; its databases and other services were not removed
 - Container: `chad-desktop-20261129`.
 - Separate volume: `chad-desktop-data-20261129`.
 - Visible Linux Rex tab: `NIXBIX` / `Chad · desktop runtime`.
-- Model: explicit `CHAD_MODEL=claude/default`.
+- Model: persisted `openai/gpt-6.1-sol`, no effort suffix, fast mode off.
+  Subagents and the summarizer inherit the main model. Native Codex sign-in and
+  the real model trial passed; the earlier Claude route remains available.
 - Discord: existing bot, human owner allowlist, mention-only channels and DMs.
 - Checked: daemon ready, gateway connected, `chad health` passes, six Chad slash
-  commands registered. An owner-authored Discord turn remains to be verified.
+  commands registered. Two owner-authored Discord turns answered through Claude
+  before the later Sol model change.
 
 This is a foreground instance, not an installed reboot-persistent service.
 Oracle's startup configuration was not disabled, so reboot behavior still needs
-an explicit follow-up. The shared read-only Claude authentication file also needs
-a durable authentication plan before treating this as unattended operation.
+an explicit follow-up. Codex uses Chad's own writable credential store and native
+refresh support. The optional read-only Claude authentication mount is not proof
+of durable Claude refresh behavior.
 The old service's Sentry intake is paused; the replacement plugin is not built.
 
 Inspect this instance with `nix develop -c docker exec chad-desktop-20261129 chad status`
