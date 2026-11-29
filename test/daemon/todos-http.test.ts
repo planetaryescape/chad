@@ -1,0 +1,424 @@
+import { request, type IncomingHttpHeaders } from "node:http"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import {
+  ConfigProvider,
+  Effect,
+  Layer,
+  Redacted,
+  Schema,
+  type Scope,
+} from "effect"
+import { KeyValueStore } from "effect/persistence"
+import { expect, test } from "vitest"
+import { PluginContext } from "../../dist/Plugin.js"
+import { server, start } from "../../dist/plugins/todos/Http.js"
+import { Page, Todo, Todos } from "../../dist/plugins/todos/Todos.js"
+
+const token = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+const headers = {
+  host: "todos.local",
+  authorization: `Bearer ${token}`,
+  "content-type": "application/json",
+  accept: "application/json, text/event-stream",
+}
+
+interface Reply {
+  readonly status: number
+  readonly headers: IncomingHttpHeaders
+  readonly text: string
+}
+
+class HttpFixtureFailure extends Schema.TaggedError<HttpFixtureFailure>()(
+  "HttpFixtureFailure",
+  { cause: Schema.Defect() },
+) {}
+
+const send = (
+  port: number,
+  path: string,
+  options: {
+    readonly method?: string
+    readonly headers?: Readonly<Record<string, string>>
+    readonly body?: string
+  } = {},
+) =>
+  Effect.tryPromise({
+    try: (signal) =>
+      new Promise<Reply>((resolve, reject) => {
+        const outgoing = request(
+          {
+            host: "127.0.0.1",
+            port,
+            path,
+            signal,
+            method: options.method ?? "GET",
+            headers: options.headers ?? headers,
+          },
+          (incoming) => {
+            const chunks: Array<Buffer> = []
+            incoming.on("data", (chunk: Buffer) => chunks.push(chunk))
+            incoming.on("error", reject)
+            incoming.on("end", () =>
+              resolve({
+                status: incoming.statusCode ?? 0,
+                headers: incoming.headers,
+                text: Buffer.concat(chunks).toString("utf8"),
+              }),
+            )
+          },
+        )
+        outgoing.on("error", reject)
+        outgoing.end(options.body)
+      }),
+    catch: (cause) => new HttpFixtureFailure({ cause }),
+  })
+
+const post = (port: number, path: string, value: unknown) =>
+  send(port, path, { method: "POST", body: JSON.stringify(value) })
+
+const fixture = <A, E>(
+  run: (
+    port: number,
+  ) => Effect.Effect<A, E, Todos | PluginContext | Scope.Scope>,
+) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const address = yield* start({
+          token: Redacted.make(token),
+          allowedHosts: ["todos.local"],
+          allowedOrigins: ["https://todos.example.invalid"],
+          port: 0,
+        })
+        if (address._tag === "UnixPathAddress") {
+          return yield* Effect.die(new Error("Expected loopback TCP"))
+        }
+        return yield* run(address.port)
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            Todos.layer.pipe(
+              Layer.provideMerge(
+                Layer.effect(
+                  PluginContext,
+                  Effect.gen(function* () {
+                    return {
+                      name: "todos",
+                      owners: [],
+                      store: yield* KeyValueStore.KeyValueStore,
+                    }
+                  }),
+                ).pipe(Layer.provide(KeyValueStore.layerMemory)),
+              ),
+            ),
+            NodeServices.layer,
+          ),
+        ),
+      ),
+    ),
+  )
+
+const RpcTools = Schema.Struct({
+  result: Schema.Struct({
+    tools: Schema.Array(Schema.Struct({ name: Schema.String })),
+  }),
+})
+const RpcCall = Schema.Struct({
+  result: Schema.Struct({
+    content: Schema.Array(
+      Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+    ),
+    isError: Schema.optionalKey(Schema.Boolean),
+  }),
+})
+
+test("private HTTP rejects unauthenticated discovery, unapproved hosts and origins, and oversized bodies", async () => {
+  await fixture((port) =>
+    Effect.gen(function* () {
+      for (const denied of [
+        { path: "/health", method: "GET", rpc: undefined },
+        { path: "/api/todos", method: "GET", rpc: undefined },
+        { path: "/mcp", method: "POST", rpc: "initialize" },
+        { path: "/mcp", method: "POST", rpc: "tools/list" },
+      ]) {
+        const rejected = yield* send(port, denied.path, {
+          method: denied.method,
+          headers: { host: "todos.local", authorization: "Bearer wrong" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: denied.rpc }),
+        })
+        expect(rejected.status).toBe(401)
+        expect(rejected.text).toBe("")
+      }
+      expect(
+        (yield* send(port, "/health", { headers: { host: "todos.local" } }))
+          .status,
+      ).toBe(401)
+      for (const extra of [
+        { host: "attacker.invalid" },
+        { origin: "https://attacker.invalid" },
+        { origin: "null" },
+      ]) {
+        expect(
+          (yield* send(port, "/mcp", { headers: { ...headers, ...extra } }))
+            .status,
+        ).toBe(403)
+      }
+      const health = yield* send(port, "/health", {
+        headers: { ...headers, origin: "https://todos.example.invalid" },
+      })
+      expect(health.status).toBe(200)
+      expect(JSON.parse(health.text)).toEqual({ ok: true })
+      expect((yield* send(port, "/health", { method: "HEAD" })).text).toBe("")
+      for (const path of ["/api/todos/capture", "/mcp"]) {
+        expect(
+          (yield* send(port, path, {
+            method: "POST",
+            headers: {
+              ...headers,
+              "content-length": String(64 * 1024 + 1),
+            },
+            body: " ".repeat(64 * 1024 + 1),
+          })).status,
+        ).toBe(413)
+      }
+      expect(
+        (yield* post(port, "/api/todos/capture", { id: "missing-fields" }))
+          .status,
+      ).toBe(400)
+      expect((yield* send(port, "/api/todos?limit=101")).status).toBe(400)
+      expect(
+        (yield* post(port, "/api/todos/capture", {
+          id: "chunked",
+          title: "x".repeat(64 * 1024),
+        })).status,
+      ).toBe(413)
+    }),
+  )
+})
+
+test("REST, native writers and both MCP revisions share one revision-checked todo workspace", async () => {
+  await fixture((port) =>
+    Effect.gen(function* () {
+      const todos = yield* Todos
+      yield* todos.capture({
+        id: "native",
+        title: "Native capture",
+        description: "",
+        project: "chad",
+        priority: 1,
+      })
+      const captured = yield* post(port, "/api/todos/capture", {
+        id: "http",
+        title: "HTTP capture",
+        description: "",
+        project: "chad",
+        priority: 2,
+      })
+      expect(captured.status).toBe(200)
+      expect(
+        yield* Schema.decodeEffect(Schema.fromJsonString(Todo))(captured.text),
+      ).toMatchObject({ id: "http", revision: 1 })
+      const listed = yield* send(port, "/api/todos?project=chad&limit=1")
+      expect(
+        yield* Schema.decodeEffect(Schema.fromJsonString(Page))(listed.text),
+      ).toMatchObject({ tasks: [{ id: "http" }], next: "http" })
+      const continuation = yield* send(
+        port,
+        "/api/todos?project=chad&limit=1&after=http",
+      )
+      expect(
+        yield* Schema.decodeEffect(Schema.fromJsonString(Page))(
+          continuation.text,
+        ),
+      ).toMatchObject({ tasks: [{ id: "native" }], next: null })
+      const triaged = yield* post(port, "/api/todos/triage", {
+        changes: [
+          {
+            _tag: "SetStatus",
+            id: "http",
+            expectedRevision: 1,
+            status: "waiting",
+          },
+        ],
+      })
+      expect(triaged.status).toBe(200)
+      const raced = yield* Effect.all(
+        [
+          todos
+            .complete({ id: "http", expectedRevision: 2 })
+            .pipe(Effect.result),
+          post(port, "/api/todos/cancel", {
+            id: "http",
+            expectedRevision: 2,
+          }),
+        ],
+        { concurrency: "unbounded" },
+      )
+      expect(
+        Number(raced[0]._tag === "Success") + Number(raced[1].status === 200),
+      ).toBe(1)
+      expect([200, 409]).toContain(raced[1].status)
+      expect(
+        (yield* post(port, "/api/todos/triage", {
+          changes: [{ _tag: "Complete", id: "native", expectedRevision: 99 }],
+        })).status,
+      ).toBe(409)
+
+      const initialized = yield* post(port, "/mcp", {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "todos-test", version: "1" },
+        },
+      })
+      expect(initialized.status).toBe(200)
+      const session = yield* Schema.decodeUnknownEffect(Schema.String)(
+        initialized.headers["mcp-session-id"],
+      )
+      const legacyHeaders = {
+        ...headers,
+        "mcp-session-id": session,
+        "mcp-protocol-version": "2025-11-25",
+      }
+      expect(
+        (yield* send(port, "/mcp", {
+          method: "POST",
+          headers: legacyHeaders,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            method: "notifications/initialized",
+          }),
+        })).status,
+      ).toBe(202)
+      const discovery = yield* send(port, "/mcp", {
+        method: "POST",
+        headers: legacyHeaders,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+      })
+      expect(discovery.status).toBe(200)
+      const discovered = yield* Schema.decodeEffect(
+        Schema.fromJsonString(RpcTools),
+      )(discovery.text)
+      const names = discovered.result.tools.map((tool) => tool.name)
+      expect(names.sort()).toEqual([
+        "todosCancel",
+        "todosCapture",
+        "todosComplete",
+        "todosEdit",
+        "todosList",
+        "todosSetStatus",
+        "todosTriage",
+      ])
+      const completed = yield* send(port, "/mcp", {
+        method: "POST",
+        headers: legacyHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: {
+            name: "todosComplete",
+            arguments: { id: "native", expectedRevision: 1 },
+          },
+        }),
+      })
+      expect(completed.status).toBe(200)
+      const completion = yield* Schema.decodeEffect(
+        Schema.fromJsonString(RpcCall),
+      )(completed.text)
+      expect(completion.result.isError).not.toBe(true)
+      const modern = yield* send(port, "/mcp", {
+        method: "POST",
+        headers: {
+          ...headers,
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-method": "tools/call",
+          "mcp-name": "todosList",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: {
+            name: "todosList",
+            arguments: { limit: 100 },
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+        }),
+      })
+      expect(modern.status).toBe(200)
+      const called = yield* Schema.decodeEffect(Schema.fromJsonString(RpcCall))(
+        modern.text,
+      )
+      const page = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(Page),
+      )(called.result.content[0]?.text)
+      expect(page).toEqual(yield* todos.list({ limit: 100 }))
+      expect(page.tasks).toEqual([
+        expect.objectContaining({ id: "http", revision: 3 }),
+        expect.objectContaining({ id: "native", status: "done", revision: 2 }),
+      ])
+      const { store } = yield* PluginContext
+      yield* store.set("workspace", "broken")
+      const unavailable = yield* send(port, "/api/todos")
+      expect(unavailable.status).toBe(503)
+      expect(unavailable.text).toBe('{"error":{"reason":"corrupt_store"}}')
+    }),
+  )
+})
+
+test("HTTP is disabled without credentials and enabled configuration fails closed", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const store = yield* KeyValueStore.KeyValueStore
+      const configured = server.pipe(
+        Effect.provide(Todos.layer),
+        Effect.provideService(PluginContext, {
+          name: "todos",
+          owners: [],
+          store,
+        }),
+      )
+      yield* configured.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({}),
+        ),
+      )
+      for (const http of [
+        { enabled: true },
+        {
+          enabled: true,
+          token: "weak",
+          allowedHosts: ["todos.local"],
+          allowedOrigins: ["https://todos.example.invalid"],
+        },
+        {
+          enabled: true,
+          token,
+          allowedHosts: ["*"],
+          allowedOrigins: ["https://todos.example.invalid"],
+        },
+      ]) {
+        const result = yield* configured.pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown({ http }),
+          ),
+          Effect.result,
+        )
+        expect(result._tag).toBe("Failure")
+      }
+    }).pipe(
+      Effect.provide(
+        Layer.merge(KeyValueStore.layerMemory, NodeServices.layer),
+      ),
+    ),
+  )
+})

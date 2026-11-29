@@ -9,6 +9,9 @@ export const plugins = [
   "asphodel",
   "request-secret",
   "request-mcp-login",
+  "todos",
+  "host-status",
+  "sentry-alerts",
 ] as const
 
 export type Plugin = (typeof plugins)[number]
@@ -18,7 +21,11 @@ export type Plugin = (typeof plugins)[number]
  * service next to chad that a chad on its own does not have. Safe mode reads no settings,
  * so it never loads one of these.
  */
-export const offByDefault: ReadonlyArray<Plugin> = ["asphodel"]
+export const offByDefault: ReadonlyArray<Plugin> = [
+  "asphodel",
+  "host-status",
+  "sentry-alerts",
+]
 
 /**
  * Bundled plugins chad no longer has. A volume from before may still name one in `chad.json`, so an entry for one is
