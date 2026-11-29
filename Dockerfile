@@ -10,6 +10,15 @@ FROM ${UV} AS uv
 FROM ${PANDOC} AS pandoc
 FROM ${TYPST} AS typst
 
+FROM ${NODE} AS ui-build
+RUN npm install -g --no-audit --no-fund pnpm@12.9.0
+WORKDIR /opt/chad-ui
+COPY ui/package.json ui/pnpm-workspace.yaml ui/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY ui/index.html ui/tsconfig.json ui/vite.config.ts ./
+COPY ui/src ./src
+RUN pnpm typecheck && pnpm build
+
 FROM ${NODE} AS build
 RUN npm install -g --no-audit --no-fund pnpm@12.9.0
 WORKDIR /opt/chad
@@ -105,6 +114,10 @@ COPY --from=build /opt/chad/node_modules /opt/chad/node_modules
 COPY --from=build /opt/chad/dist /opt/chad/dist
 COPY --from=build /opt/chad/bin /opt/chad/bin
 COPY --from=build /opt/chad/plugins /opt/chad/plugins
+COPY --from=ui-build /opt/chad-ui/dist /opt/chad/ui/dist
+RUN test -s /opt/chad/ui/dist/index.html \
+ && test ! -e /opt/chad-ui \
+ && test ! -e /opt/chad/ui/node_modules
 # The bundled skills, which nothing builds.
 COPY skills /opt/chad/skills
 # The starter skills, which a new repo's first commit copies into work/skills/.

@@ -13,3 +13,12 @@
 !scripts/examples.ts
 !skills
 !starter-skills
+!ui
+ui/*
+!ui/package.json
+!ui/pnpm-workspace.yaml
+!ui/pnpm-lock.yaml
+!ui/tsconfig.json
+!ui/vite.config.ts
+!ui/index.html
+!ui/src
