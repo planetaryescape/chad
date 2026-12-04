@@ -7,6 +7,7 @@ import { expect, test } from "vitest"
 import { endpoint, importSnapshot } from "../../scripts/import-oracle-todos.ts"
 import { PluginContext } from "../../src/Plugin.ts"
 import { start } from "../../src/plugins/todos/Http.ts"
+import { Notes } from "../../src/plugins/todos/Notes.ts"
 import * as Todos from "../../src/plugins/todos/Todos.ts"
 
 const token = Redacted.make("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG")
@@ -225,7 +226,9 @@ test("the HTTP importer prevalidates all tasks, resumes only unchanged captures,
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
-            Todos.Todos.layer.pipe(Layer.provide(context)),
+            Layer.merge(Todos.Todos.layer, Notes.layer).pipe(
+              Layer.provide(context),
+            ),
             NodeServices.layer,
             NodeHttpClient.layerNodeHttp,
           ),

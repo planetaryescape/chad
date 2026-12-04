@@ -13,6 +13,8 @@ import { expect, test } from "vitest"
 import { PluginContext } from "../../dist/Plugin.js"
 import { server, start } from "../../dist/plugins/todos/Http.js"
 import { Page, Todo, Todos } from "../../dist/plugins/todos/Todos.js"
+import { Notes } from "../../dist/plugins/todos/Notes.js"
+import * as Note from "../../dist/plugins/todos/Note.js"
 
 const token = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
 const headers = {
@@ -79,7 +81,7 @@ const post = (port: number, path: string, value: unknown) =>
 const fixture = <A, E>(
   run: (
     port: number,
-  ) => Effect.Effect<A, E, Todos | PluginContext | Scope.Scope>,
+  ) => Effect.Effect<A, E, Todos | Notes | PluginContext | Scope.Scope>,
 ) =>
   Effect.runPromise(
     Effect.scoped(
@@ -97,7 +99,7 @@ const fixture = <A, E>(
       }).pipe(
         Effect.provide(
           Layer.merge(
-            Todos.layer.pipe(
+            Layer.merge(Todos.layer, Notes.layer).pipe(
               Layer.provideMerge(
                 Layer.effect(
                   PluginContext,
@@ -138,6 +140,9 @@ test("private HTTP rejects unauthenticated discovery, unapproved hosts and origi
       for (const denied of [
         { path: "/health", method: "GET", rpc: undefined },
         { path: "/api/todos", method: "GET", rpc: undefined },
+        { path: "/api/notes", method: "GET", rpc: undefined },
+        { path: "/api/notes/get?id=private", method: "GET", rpc: undefined },
+        { path: "/api/notes/capture", method: "POST", rpc: undefined },
         { path: "/mcp", method: "POST", rpc: "initialize" },
         { path: "/mcp", method: "POST", rpc: "tools/list" },
       ]) {
@@ -304,6 +309,12 @@ test("REST, native writers and both MCP revisions share one revision-checked tod
       )(discovery.text)
       const names = discovered.result.tools.map((tool) => tool.name)
       expect(names.sort()).toEqual([
+        "notesArchive",
+        "notesCapture",
+        "notesEdit",
+        "notesGet",
+        "notesList",
+        "notesRestore",
         "todosCancel",
         "todosCapture",
         "todosComplete",
@@ -378,7 +389,7 @@ test("HTTP is disabled without credentials and enabled configuration fails close
     Effect.gen(function* () {
       const store = yield* KeyValueStore.KeyValueStore
       const configured = server.pipe(
-        Effect.provide(Todos.layer),
+        Effect.provide([Todos.layer, Notes.layer]),
         Effect.provideService(PluginContext, {
           name: "todos",
           owners: [],
@@ -420,5 +431,172 @@ test("HTTP is disabled without credentials and enabled configuration fails close
         Layer.merge(KeyValueStore.layerMemory, NodeServices.layer),
       ),
     ),
+  )
+})
+
+test("native, REST and MCP notes share revisions and reject invalid or corrupt writes", async () => {
+  await fixture((port) =>
+    Effect.gen(function* () {
+      const notes = yield* Notes
+      const input = {
+        id: "reference",
+        title: "Reference",
+        body: "# SQLite",
+        project: "chad",
+      }
+      yield* notes.capture(input)
+      const get = yield* send(port, "/api/notes/get?id=reference")
+      expect(get.status).toBe(200)
+      expect(
+        yield* Schema.decodeEffect(Schema.fromJsonString(Note.Note))(get.text),
+      ).toEqual(yield* notes.get({ id: input.id }))
+      expect(
+        (yield* send(port, "/api/notes?query=sqlite&project=chad")).status,
+      ).toBe(200)
+      expect((yield* send(port, "/api/notes?limit=101")).status).toBe(400)
+      expect((yield* send(port, "/api/notes/get?id=missing")).status).toBe(404)
+      expect((yield* post(port, "/api/notes/capture", input)).status).toBe(409)
+      expect(
+        (yield* post(port, "/api/notes/edit", {
+          ...input,
+          expectedRevision: 9,
+        })).status,
+      ).toBe(409)
+      expect(
+        (yield* post(port, "/api/notes/capture", {
+          ...input,
+          id: "extra",
+          unexpected: true,
+        })).status,
+      ).toBe(400)
+      expect(
+        (yield* post(port, "/api/notes/capture", {
+          ...input,
+          id: "large",
+          body: "x".repeat(16001),
+        })).status,
+      ).toBe(400)
+      expect(
+        (yield* post(port, "/api/notes/edit", {
+          ...input,
+          body: "Edited over HTTP",
+          expectedRevision: 1,
+        })).status,
+      ).toBe(200)
+
+      const initialized = yield* post(port, "/mcp", {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "notes-test", version: "1" },
+        },
+      })
+      const session = yield* Schema.decodeUnknownEffect(Schema.String)(
+        initialized.headers["mcp-session-id"],
+      )
+      expect(
+        (yield* send(port, "/mcp", {
+          method: "POST",
+          headers: {
+            ...headers,
+            "mcp-session-id": session,
+            "mcp-protocol-version": "2025-11-25",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            method: "notifications/initialized",
+          }),
+        })).status,
+      ).toBe(202)
+      for (const protocol of ["2025-11-25", "2026-07-28"]) {
+        const reply = yield* send(port, "/mcp", {
+          method: "POST",
+          headers: {
+            ...headers,
+            ...(protocol === "2025-11-25" ? { "mcp-session-id": session } : {}),
+            "mcp-protocol-version": protocol,
+            "mcp-method": "tools/call",
+            "mcp-name": "notesGet",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: {
+              name: "notesGet",
+              arguments: { id: input.id },
+              ...(protocol === "2026-07-28"
+                ? {
+                    _meta: {
+                      "io.modelcontextprotocol/protocolVersion": protocol,
+                      "io.modelcontextprotocol/clientCapabilities": {},
+                    },
+                  }
+                : {}),
+            },
+          }),
+        })
+        expect(reply.status, reply.text).toBe(200)
+        const called = yield* Schema.decodeEffect(
+          Schema.fromJsonString(RpcCall),
+        )(reply.text)
+        expect(called.result.isError).not.toBe(true)
+        const note = yield* Schema.decodeUnknownEffect(
+          Schema.fromJsonString(Note.Note),
+        )(called.result.content[0]?.text)
+        expect(note).toMatchObject({ revision: 2, body: "Edited over HTTP" })
+      }
+      const raced = yield* Effect.all(
+        [
+          notes
+            .edit({ ...input, body: "Native writer", expectedRevision: 2 })
+            .pipe(Effect.result),
+          post(port, "/api/notes/archive", {
+            id: input.id,
+            expectedRevision: 2,
+          }),
+        ],
+        { concurrency: "unbounded" },
+      )
+      expect(
+        Number(raced[0]._tag === "Success") + Number(raced[1].status === 200),
+      ).toBe(1)
+      const current = yield* notes.get({ id: input.id })
+      if (current.state === "active") {
+        expect(
+          (yield* post(port, "/api/notes/archive", {
+            id: input.id,
+            expectedRevision: current.revision,
+          })).status,
+        ).toBe(200)
+      }
+      const archived = yield* notes.get({ id: input.id })
+      expect((yield* send(port, "/api/notes")).text).toBe(
+        '{"notes":[],"next":null}',
+      )
+      expect(
+        (yield* post(port, "/api/notes/restore", {
+          id: input.id,
+          expectedRevision: archived.revision,
+        })).status,
+      ).toBe(200)
+
+      const { store } = yield* PluginContext
+      yield* store.set("notes.workspace", "broken")
+      const unavailable = yield* send(port, "/api/notes")
+      expect(unavailable.status).toBe(503)
+      expect(unavailable.text).toBe('{"error":{"reason":"corrupt_store"}}')
+      expect(
+        (yield* post(port, "/api/notes/capture", {
+          ...input,
+          id: "do-not-overwrite",
+        })).status,
+      ).toBe(503)
+      expect(yield* store.get("notes.workspace")).toBe("broken")
+      expect((yield* send(port, "/api/todos")).status).toBe(200)
+    }),
   )
 })

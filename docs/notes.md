@@ -36,3 +36,17 @@ search engine. The native database backup includes notes even with `--no-home`.
 
 No permanent deletion, attachments, automatic conversation mining or note-to-task
 execution is provided.
+
+## Private API
+
+The existing private gateway exposes these same operations at `/mcp`, without a
+second server or credential. REST clients use `GET /api/notes` for summaries and
+`GET /api/notes/get?id=...` for a full note. Writes use `POST /api/notes/capture`,
+`/api/notes/edit`, `/api/notes/archive` and `/api/notes/restore`, with the same
+inputs as the native tools.
+
+The existing host/origin restrictions, body limits and bearer authentication
+apply. A configured private dashboard identity can access the REST API but still
+cannot authenticate to `/mcp`. Revision conflicts return 409; missing IDs return
+404; malformed input returns 400. Unavailable or corrupt storage returns 503,
+without replacing the existing data.

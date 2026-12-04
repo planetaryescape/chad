@@ -21,6 +21,7 @@ import { expect, test } from "vitest"
 import * as Activity from "../../dist/Activity.js"
 import { PluginContext } from "../../dist/Plugin.js"
 import { start } from "../../dist/plugins/todos/Http.js"
+import { Notes } from "../../dist/plugins/todos/Notes.js"
 import { Todos } from "../../dist/plugins/todos/Todos.js"
 
 const token = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
@@ -83,13 +84,18 @@ const fixture = <A, E>(
   run: Effect.Effect<
     A,
     E,
-    Todos | PluginContext | Scope.Scope | FileSystem.FileSystem | Path.Path
+    | Todos
+    | Notes
+    | PluginContext
+    | Scope.Scope
+    | FileSystem.FileSystem
+    | Path.Path
   >,
 ) =>
   Effect.scoped(run).pipe(
     Effect.provide(
       Layer.merge(
-        Todos.layer.pipe(Layer.provideMerge(store)),
+        Layer.merge(Todos.layer, Notes.layer).pipe(Layer.provideMerge(store)),
         NodeServices.layer,
       ),
     ),

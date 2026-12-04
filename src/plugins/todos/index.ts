@@ -12,10 +12,7 @@ export { handlers, handlerLayer, tools, toolkit } from "./Tools.ts"
 export default Plugin.make(
   Layer.mergeAll(
     Plugin.toolkit(tools).pipe(Layer.provide(handlers)),
-    Plugin.toolkit(NoteTools.tools).pipe(
-      Layer.provide(NoteTools.handlers),
-      Layer.provide(Notes.layer),
-    ),
+    Plugin.toolkit(NoteTools.tools).pipe(Layer.provide(NoteTools.handlers)),
     Plugin.background(server),
-  ).pipe(Layer.provide(Todos.layer)),
+  ).pipe(Layer.provide([Todos.layer, Notes.layer])),
 )
