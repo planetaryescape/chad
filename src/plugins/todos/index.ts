@@ -3,6 +3,8 @@ import * as Plugin from "../../Plugin.ts"
 import { server } from "./Http.ts"
 import { Todos } from "./Todos.ts"
 import { handlers, tools } from "./Tools.ts"
+import { Notes } from "./Notes.ts"
+import * as NoteTools from "./NoteTools.ts"
 
 export { Todos, Todos as Service } from "./Todos.ts"
 export { handlers, handlerLayer, tools, toolkit } from "./Tools.ts"
@@ -10,6 +12,10 @@ export { handlers, handlerLayer, tools, toolkit } from "./Tools.ts"
 export default Plugin.make(
   Layer.mergeAll(
     Plugin.toolkit(tools).pipe(Layer.provide(handlers)),
+    Plugin.toolkit(NoteTools.tools).pipe(
+      Layer.provide(NoteTools.handlers),
+      Layer.provide(Notes.layer),
+    ),
     Plugin.background(server),
   ).pipe(Layer.provide(Todos.layer)),
 )
