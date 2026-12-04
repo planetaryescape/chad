@@ -57,11 +57,22 @@ Verified after replacement:
 - The GBFM backend was not restarted. No replacement development server was
   launched.
 
-OpenCode's named Chad connection was refreshed without replacing configuration
-or credentials. This chat's Code Mode discovery still exposed only the older
-seven todo tools after that refresh, so in-chat discovery of the six new notes
-tools remains unverified. Do not equate the healthy endpoint or a connected
-status with completion of that client discovery handoff.
+OpenCode's first refresh retained the older seven-tool catalog: Chad had
+`pool: true`, so releasing one location's connection merely rejoined the shared
+connection retained by other locations. Repeated per-location reconnects did not
+refresh that pooled catalog.
+
+The completed handoff disabled pooling for Chad only in the existing global
+configuration. OpenCode still held the previous resolved configuration snapshot,
+so the current location's named Chad runtime connection was also updated to
+`pool: false`, reusing its URL and credential without exposing either credential
+in arguments or logs. No connection was deleted, no consent was repeated, no
+other server was reconfigured and OpenCode was not restarted.
+
+Code Mode then advertised all six notes tools. An actual
+`tools.chad.notesList({ state: "all", limit: 100 })` call succeeded through this
+chat's refreshed connection and returned the empty notes store. In-chat notes
+discovery and read access are now verified.
 
 ## Original handover, 29 November 2026
 
