@@ -1,7 +1,69 @@
 # Desktop operations
 
-Recorded live state, 29 November 2026. This is a handbook, not authorization to
+Latest deployment verification: 4 December 2026. The later section below records
+the original 29 November handover. This is a handbook, not authorization to
 restart services, grant account access or replace the deployment.
+
+## Notes deployment, 4 December 2026
+
+The owner approved deploying notes locally and explicitly approved stopping the
+GBFM development backend inside Chad without starting a replacement server.
+
+- Container name remains `chad-desktop-20261129`.
+- Current container ID:
+  `28d792329d5a1a6e51dc8f0faac37c1abd2333864f00c8bce1044067d8f0b537`.
+- Image: `localhost/chad-desktop:notes-6ba5049`, built from source commit `6ba5049`.
+- Image ID:
+  `894378a68f31a4780653a07b749a648d91a17bef96925c102417002ea60dda34`.
+- Same volume: `chad-desktop-data-20261129`.
+- Previous container retained, stopped: `chad-desktop-pre-notes-20261204`,
+  ID `411b3184dc4c25a7495a1e0fffb3ffd84a4d2eba067fe3b989ada4d90d7b1e6b`.
+- Visible Linux Rex workspace/tab: `NIXBIX` / `Chad · desktop runtime`.
+
+The original container's create arguments were reused with only its candidate
+name and image changed. The rootless UID/GID mappings and healthcheck matched.
+All existing mounts, browser environment settings and loopback publications were
+preserved, including `127.0.0.1:19988` for the browser connection.
+
+The enabled user service now pins the new container ID. Its stop command uses
+`~/.local/state/chad-notes-deploy-20261204/chad-desktop-stop.ts`, a copy of the
+existing helper with only the pinned container ID changed. The original dotfiles
+helper had staged work and was not edited. Preserve the deployment-local helper:
+the service depends on it. The prior unit is retained beside it as
+`chad-desktop.service.before`. The reviewed old stop marker and launcher journal
+were archived under `~/.local/state/chad-desktop-start/`, not discarded.
+
+Private evidence and the mode-0600 `before-notes.tar` backup are under
+`~/.local/state/chad-notes-deploy-20261204/`. The backup used `--no-home`,
+contained no HOME or mounted Claude credential entry, and its extracted database
+passed SQLite `quick_check`. Keep the archive private: it contains native secrets.
+
+Verified after replacement:
+
+- Native `chad health` passed, with the daemon ready and no skipped plugins or
+  reported problems. Existing Codex, browse and Executor connections remained.
+- All 58 todos matched the complete pre-deployment snapshot hash, including
+  revisions and content. The existing connected OpenCode `todosList` also
+  returned 58 tasks.
+- The live MCP endpoint advertised all seven todo tools and six notes tools.
+  A real MCP `notesList` matched the REST notes read. No synthetic live note
+  was created.
+- Unauthenticated notes and MCP requests returned 401. The private dashboard
+  browser identity could read notes but still received 401 on `/mcp`.
+  The existing bearer credential was reused; no OAuth scope or consent change
+  was required.
+- The Notes dashboard loaded in a real browser, including search, project/state
+  filters and its empty state. The screenshot and snapshot remain private.
+- The GBFM backend was not restarted. No replacement development server was
+  launched.
+
+OpenCode's named Chad connection was refreshed without replacing configuration
+or credentials. This chat's Code Mode discovery still exposed only the older
+seven todo tools after that refresh, so in-chat discovery of the six new notes
+tools remains unverified. Do not equate the healthy endpoint or a connected
+status with completion of that client discovery handoff.
+
+## Original handover, 29 November 2026
 
 ## Instance and access
 
