@@ -69,3 +69,10 @@ uncertain save: open the stable note ID and inspect its saved content.
 
 Scene/play tests use an injected HTTP client. They verify UI requests and state,
 not live browser identity, layout or deployment.
+
+## Plannotator review
+
+The host-side [`/review-note` workflow](./note-review.md) opens a private Markdown
+review copy, returns human annotations and prepares a body edit against the
+original note revision. Chad remains authoritative; no new service or automatic
+note-to-task execution is introduced.
