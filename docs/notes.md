@@ -50,3 +50,22 @@ apply. A configured private dashboard identity can access the REST API but still
 cannot authenticate to `/mcp`. Revision conflicts return 409; missing IDs return
 404; malformed input returns 400. Unavailable or corrupt storage returns 503,
 without replacing the existing data.
+
+## Dashboard
+
+The Notes section supports capture, full-note reading, edit, archive and restore.
+Search runs on the server over title and body, not just the displayed page.
+Project and state filters are preserved while following cursor pages.
+
+The reader displays Markdown source as text; it does not render HTML or fetch
+embedded images. Rich Markdown preview is not included in this first version.
+Opening a summary fetches the full note before editing, so an excerpt is never
+saved over the complete body.
+
+Failed or uncertain saves preserve the draft and block further writes. Explicit
+refresh discards the old draft only after a successful read. No mutation is
+retried automatically. Refreshing summaries does not prove what happened to an
+uncertain save: open the stable note ID and inspect its saved content.
+
+Scene/play tests use an injected HTTP client. They verify UI requests and state,
+not live browser identity, layout or deployment.

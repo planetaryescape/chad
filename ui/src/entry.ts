@@ -5,6 +5,7 @@ import { App } from "./app.ts"
 import "./styles/shell.css"
 import "./styles/projections.css"
 import "./tasks/board.css"
+import "./notes/notes.css"
 
 const root = document.getElementById("root")
 
