@@ -10,6 +10,9 @@ export const visible = (element: HTMLElement) =>
   element.getClientRects().length > 0 &&
   element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
 
+const available = (element: HTMLElement) =>
+  element.isConnected && element.closest("[hidden], [inert]") === null
+
 export const currentPanel = (document: Document) =>
   document.querySelector<HTMLElement>(
     "#workspace > :not(.topbar, [hidden]) > *",
@@ -39,7 +42,7 @@ export const commands = (
   ]
     .filter(
       (button) =>
-        visible(button) &&
+        available(button) &&
         safeActions.has(button.textContent?.trim() ?? "") &&
         button.closest(
           "article, li, form, .batch-bar, .task-column, .confirmation",
@@ -51,7 +54,7 @@ export const commands = (
       run: () => {
         if (
           currentPanel(document) === panel &&
-          visible(button) &&
+          available(button) &&
           !button.disabled
         )
           button.click()

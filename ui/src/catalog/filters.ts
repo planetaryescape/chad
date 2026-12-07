@@ -14,6 +14,7 @@ export const FilterForm = Def.fragment(
         h.span.children(label),
         h.input
           .attr("aria-label", label)
+          .attr("placeholder", label)
           .value(value)
           .disabled(disabled)
           .on("input", ({ value }) => change(value)),
@@ -114,13 +115,16 @@ export const FilterForm = Def.fragment(
         ),
         h.button
           .attr("type", "submit")
+          .attr("aria-label", "Apply catalog filters")
+          .class("primary")
           .disabled(disabled)
-          .children("Apply catalog filters"),
+          .children("Apply"),
         h.button
           .attr("type", "button")
           .disabled(disabled)
+          .attr("aria-label", "Reset catalog filters")
           .on("click", Message.ResetFilters())
-          .children("Reset catalog filters"),
+          .children("Reset"),
       )
   },
 )
