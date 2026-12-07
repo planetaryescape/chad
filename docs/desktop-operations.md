@@ -1,8 +1,104 @@
 # Desktop operations
 
-Latest deployment verification: 4 December 2026. The later section below records
-the original 29 November handover. This is a handbook, not authorization to
+Latest deployment verification: 7 December 2026. Earlier sections below record
+the preceding deployments and handover. This is a handbook, not authorization to
 restart services, grant account access or replace the deployment.
+
+## Catalog and Engraved Note deployment, 7 December 2026
+
+The owner approved the catalog implementation, live deployment and additive
+organization of existing records, then explicitly requested the latest Engraved
+Note redesign and focus-aware refresh. The reviewed source is recorded in
+`a316fb3`, `cd9c4cc`, `0eb715d`, favicon follow-up `f563262`, Catalog layout
+`fcb4f17` and Refresh command fix `da6fe4c`. The final release
+was built from exact tree `9c6e5d11c21deb686c02b3208828ed7ca6fc68c0`,
+not an unreviewed dirty checkout.
+Concurrent design documents and authoring artifacts were left untouched.
+
+- Container name: `chad-desktop-20261129`.
+- Container ID:
+  `bda0fd072514a82c181ba7d813b056643ff240d9210e0f7ab29a60f85d75d57b`.
+- Image: `localhost/chad-desktop:refresh-9c6e5d11c21d`.
+- Image ID:
+  `80814e3faa9415b5bfd9ebf0dad8378cfecb46b8ff736400c9aacb0efaeb1dcc`.
+- The existing volume, accounts, customization/apply state, environment, nine
+  mounts, actual UID/GID mappings, loopback publications and healthcheck matched
+  before and after startup.
+- Native health was ready with no problems or skipped plugins. Shutdown exited
+  cleanly without a deadline cut. Only the specifically abandoned worker-spec
+  review was terminated; unrelated work was not stopped.
+
+Catalog metadata uses the versioned `catalog.workspace` plugin-store key.
+No daemon table migration was needed. The additive population reached revision
+166 with 15 projects, seven tags, ten legacy mappings, 69 memberships, 36 tag
+assignments and 28 canonical relationships. Eleven ambiguous records remained
+unassigned. The population and subsequent deployment preserved all 67 todos and
+12 full notes, including content, revisions, statuses and provenance. Later
+tracking-task progress updates are separate intentional mutations.
+
+The final Refresh release took a fresh baseline of 67 todos and 13 notes,
+preserving the additional note created between deployments. Catalog revision
+166 and all associations were unchanged. Never restore an older record count
+over legitimate owner activity.
+
+The existing OpenCode connection was rediscovered without account replacement,
+new consent or scope expansion. Its 30 tools comprise the existing 13 operations
+and 17 catalog operations. Actual MCP catalog reads, project queries and bounded
+neighborhood reads succeeded. Unauthenticated catalog/MCP requests remained 401;
+the private browser identity could read catalog data but could not access MCP.
+
+The Engraved Note gate passed 226 core tests, 20 UI tests, checks and the
+production UI build. The favicon-only increment passed UI checks, build and
+browser decoding, without changing JS/CSS. Eight isolated image tests passed
+for each deployed increment. Root HTML, JS, CSS and all four WOFF2
+fonts matched the built image's hashes; fonts returned `font/woff2`. Real
+isolated-browser checks covered conflict recovery, safe command discovery,
+native-dialog focus and application disposal/remount behavior.
+
+Headed Helium on the Mac loaded the expected deployed assets, Public Sans and
+Bodoni Moda, paper/ink colors, portrait, all 15 project definitions and the Host
+rosette. The browser was left on Catalog for the owner. Its named Mac Rex tab is
+`misty-river` / `Chad · latest Engraved Note dashboard`; its isolated verification
+profile does not change the owner's default browser profile. Screenshots and
+proofs remain private.
+
+The favicon reuses the existing portrait as an inline SVG. It needs no new asset
+route or separate request. Browser checks verified decoding and recognition.
+
+The subsequent Catalog ledger cutover briefly returned 502 because the launcher
+classified an ended runtime pane as busy and refused startup. Recovery inspected
+the exact pane and container, closed only that ended pane and started the existing
+pinned service through Rex. No forced kill, unit edit or data correction was
+needed. Native health, tailnet Catalog reads, all 30 MCP tools and full record
+preservation were reverified. A fresh Mac tab rendered all 15 projects and the
+favicon without alerts.
+
+Healthy section toolbars are intentionally hidden. Cmd-K exposes only the
+selected section's allowlisted actions, including its normal Refresh command.
+Discard-draft recovery controls remain visible on alerts and are not palette
+commands. Browser regression checks covered all six Refresh commands, exactly
+their expected reads, exclusion of enabled confirmation controls and zero
+record mutations. Catalog scrolling and keyboard selection were checked at
+desktop and narrow widths.
+
+Only the selected, visible, focused section polls, every 30 seconds. Inactive
+sections retain drafts and views but remove query watchers. Already-started
+bounded reads may finish. Mutations are not cancelled on blur, and automatic
+refresh does not unblock uncertain writes. Disposing the mounted application
+releases scoped resources; browser termination does not guarantee finalizers.
+
+Private evidence and mode-0600 backups are retained under
+`~/.local/state/chad-catalog-deploy-20261207/`. The current service depends on
+`refresh-9c6e5d11c21d/chad-desktop-stop.ts` inside that directory; preserve it.
+The `chad-desktop-pre-catalog-20261207`,
+`chad-desktop-pre-engraved-20261207` and
+`chad-desktop-pre-favicon-20261207`,
+`chad-desktop-pre-commandbar-20261207` and
+`chad-desktop-pre-refresh-20261207` containers remain stopped for rollback.
+Backups contain native secrets even with `--no-home`; never publish them.
+
+The live runtime remains in Linux Rex, `NIXBIX` / `Chad · desktop runtime`.
+The private dashboard URL remains `https://<desktop-tailnet-name>:9447/`.
 
 ## Notes deployment, 4 December 2026
 
