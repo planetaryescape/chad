@@ -27,6 +27,12 @@ const safeActions = new Set([
   "New project",
   "Board",
   "List",
+  "Refresh tasks",
+  "Refresh notes",
+  "Refresh catalog",
+  "Refresh activity",
+  "Refresh host",
+  "Refresh Sentry",
 ])
 
 export const commands = (

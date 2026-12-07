@@ -67,7 +67,11 @@ const rendered = (predicate: () => boolean) =>
       observer.disconnect()
       reject(new Error("Browser host did not settle"))
     }, 5000)
-    observer.observe(document.body, { childList: true, subtree: true })
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+    })
   })
 
 export const verifyScopeLifecycle = async (root: HTMLElement) => {
@@ -122,7 +126,7 @@ export const verifyPaletteSafety = () => {
   ].map((element) => element.textContent ?? "")
   assert(
     labels.every((label) =>
-      /^(Go to |Search |New task$|New note$|New project$|Board$|List$)/.test(
+      /^(Go to |Search |New task$|New note$|New project$|Board$|List$|Refresh (tasks|notes|catalog|activity|host|Sentry)$)/.test(
         label,
       ),
     ),
@@ -139,6 +143,123 @@ export const verifyPaletteSafety = () => {
     "Palette exposes mutation controls",
   )
   return labels
+}
+
+export const verifyHealthyRefresh = async (
+  observe: () => Promise<
+    ReadonlyArray<{
+      readonly method: string
+      readonly path: string
+    }>
+  >,
+) => {
+  const sections = [
+    { name: "Tasks", refresh: "Refresh tasks", paths: ["/api/todos"] },
+    { name: "Notes", refresh: "Refresh notes", paths: ["/api/notes"] },
+    {
+      name: "Catalog",
+      refresh: "Refresh catalog",
+      paths: ["/api/catalog", "/api/catalog/query"],
+    },
+    { name: "Activity", refresh: "Refresh activity", paths: ["/api/activity"] },
+    { name: "Host", refresh: "Refresh host", paths: ["/api/host"] },
+    { name: "Sentry", refresh: "Refresh Sentry", paths: ["/api/sentry"] },
+  ]
+  const panel = () =>
+    document.querySelector<HTMLElement>(
+      "#workspace > div:not([hidden]) > section",
+    )
+  const button = (label: string) =>
+    [...(panel()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (element) => element.textContent?.trim() === label,
+    )
+  const evidence: Array<{
+    readonly section: string
+    readonly hidden: boolean
+    readonly commands: ReadonlyArray<string>
+    readonly requests: ReadonlyArray<{
+      readonly method: string
+      readonly path: string
+    }>
+  }> = []
+  for (const section of sections) {
+    const navigation = [
+      ...document.querySelectorAll<HTMLButtonElement>(".sidebar nav button"),
+    ].find((element) => element.textContent?.trim() === section.name)
+    if (navigation === undefined)
+      throw new Error(`Missing ${section.name} navigation`)
+    navigation.click()
+    await rendered(
+      () =>
+        document
+          .querySelector(".sidebar nav .selected")
+          ?.textContent?.trim() === section.name &&
+        button(section.refresh)?.disabled === false &&
+        (section.name !== "Catalog" ||
+          panel()?.querySelector(".catalog-results") !== null),
+    )
+    const refresh = button(section.refresh)
+    if (refresh === undefined) throw new Error(`Missing ${section.refresh}`)
+    assert(!refresh.checkVisibility(), `${section.refresh} is not CSS-hidden`)
+    if (section.name === "Tasks") {
+      const selection = panel()?.querySelector<HTMLInputElement>(
+        "input[type=checkbox]",
+      )
+      if (selection === undefined || selection === null)
+        throw new Error("Fixture needs one selectable task")
+      selection.click()
+      await rendered(() => button("Complete selected")?.disabled === false)
+      button("Complete selected")?.click()
+      await rendered(() => panel()?.querySelector(".confirmation") !== null)
+      assert(
+        button("Confirm change")?.disabled === false,
+        "Confirmation was not prepared",
+      )
+    }
+    const before = await observe()
+    assert(shortcut(), "Mounted shortcut was not handled")
+    const labels = verifyPaletteSafety()
+    assert(
+      JSON.stringify(labels.filter((label) => label.startsWith("Refresh "))) ===
+        JSON.stringify([section.refresh]),
+      `${section.name} discovered another panel's refresh`,
+    )
+    const option = [
+      ...document.querySelectorAll<HTMLElement>("#command-list [role=option]"),
+    ].find(
+      (element) => element.firstElementChild?.textContent === section.refresh,
+    )
+    if (option === undefined)
+      throw new Error(`Missing command ${section.refresh}`)
+    option.click()
+    await rendered(() => button(section.refresh)?.disabled === true)
+    await rendered(() => button(section.refresh)?.disabled === false)
+    assert(panel()?.querySelector("[role=alert]") === null, "Refresh failed")
+    const after = await observe()
+    const requests = after.slice(before.length)
+    assert(
+      requests.length === section.paths.length &&
+        section.paths.every(
+          (path) =>
+            requests.filter((request) => request.path === path).length === 1,
+        ),
+      `${section.refresh} did not dispatch exactly one selected-panel read`,
+    )
+    evidence.push({
+      section: section.name,
+      hidden: true,
+      commands: labels,
+      requests,
+    })
+  }
+  const mutations = (await observe()).filter(
+    (request) =>
+      request.method !== "GET" &&
+      request.path !== "/api/catalog/query" &&
+      request.path !== "/api/catalog/neighborhood",
+  )
+  assert(mutations.length === 0, "Browser scenario submitted a mutation")
+  return { evidence, mutations: mutations.length, confirmationExcluded: true }
 }
 
 export const verifyRecoveryControl = (section: "tasks" | "notes") => {
