@@ -14,6 +14,8 @@ import { PluginContext } from "../../dist/Plugin.js"
 import { server, start } from "../../dist/plugins/todos/Http.js"
 import { Page, Todo, Todos } from "../../dist/plugins/todos/Todos.js"
 import { Notes } from "../../dist/plugins/todos/Notes.js"
+import { Catalog } from "../../dist/plugins/todos/Catalog.js"
+import * as CatalogModel from "../../dist/plugins/todos/CatalogModel.js"
 import * as Note from "../../dist/plugins/todos/Note.js"
 
 const token = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
@@ -81,7 +83,11 @@ const post = (port: number, path: string, value: unknown) =>
 const fixture = <A, E>(
   run: (
     port: number,
-  ) => Effect.Effect<A, E, Todos | Notes | PluginContext | Scope.Scope>,
+  ) => Effect.Effect<
+    A,
+    E,
+    Todos | Notes | Catalog | PluginContext | Scope.Scope
+  >,
 ) =>
   Effect.runPromise(
     Effect.scoped(
@@ -99,7 +105,7 @@ const fixture = <A, E>(
       }).pipe(
         Effect.provide(
           Layer.merge(
-            Layer.merge(Todos.layer, Notes.layer).pipe(
+            Layer.mergeAll(Todos.layer, Notes.layer, Catalog.layer).pipe(
               Layer.provideMerge(
                 Layer.effect(
                   PluginContext,
@@ -143,6 +149,9 @@ test("private HTTP rejects unauthenticated discovery, unapproved hosts and origi
         { path: "/api/notes", method: "GET", rpc: undefined },
         { path: "/api/notes/get?id=private", method: "GET", rpc: undefined },
         { path: "/api/notes/capture", method: "POST", rpc: undefined },
+        { path: "/api/catalog", method: "GET", rpc: undefined },
+        { path: "/api/catalog/project-create", method: "POST", rpc: undefined },
+        { path: "/api/catalog/neighborhood", method: "POST", rpc: undefined },
         { path: "/mcp", method: "POST", rpc: "initialize" },
         { path: "/mcp", method: "POST", rpc: "tools/list" },
       ]) {
@@ -309,6 +318,23 @@ test("REST, native writers and both MCP revisions share one revision-checked tod
       )(discovery.text)
       const names = discovered.result.tools.map((tool) => tool.name)
       expect(names.sort()).toEqual([
+        "catalog_get",
+        "catalog_legacy_map",
+        "catalog_legacy_unmap",
+        "catalog_neighborhood",
+        "catalog_project_archive",
+        "catalog_project_attach",
+        "catalog_project_create",
+        "catalog_project_detach",
+        "catalog_project_edit",
+        "catalog_project_restore",
+        "catalog_query",
+        "catalog_relationship_attach",
+        "catalog_relationship_detach",
+        "catalog_tag_attach",
+        "catalog_tag_create",
+        "catalog_tag_detach",
+        "catalog_tag_rename",
         "notesArchive",
         "notesCapture",
         "notesEdit",
@@ -375,7 +401,190 @@ test("REST, native writers and both MCP revisions share one revision-checked tod
         expect.objectContaining({ id: "http", revision: 3 }),
         expect.objectContaining({ id: "native", status: "done", revision: 2 }),
       ])
+      const createdProject = yield* post(port, "/api/catalog/project-create", {
+        id: "effort",
+        name: "Named effort",
+        description: "Not a repo",
+        expectedRevision: 1,
+      })
+      expect(createdProject.status).toBe(200)
+      const catalog = yield* Catalog
+      const beforeInvalid = yield* catalog.get({})
+      const privateValue = "sample-private-excess-value"
+      const malformed = [
+        {
+          name: "catalog_project_create",
+          arguments: {
+            id: "must-not-save",
+            name: "Rejected",
+            description: "",
+            expectedRevision: 2,
+            execute: privateValue,
+          },
+        },
+        {
+          name: "catalog_project_attach",
+          arguments: {
+            projectId: "effort",
+            expectedRevision: 2,
+            entity: { kind: "task", id: "native", execute: privateValue },
+          },
+        },
+        {
+          name: "catalog_relationship_attach",
+          arguments: {
+            kind: "relates_to",
+            expectedRevision: 2,
+            from: { kind: "task", id: "native", execute: privateValue },
+            to: { kind: "project", id: "effort" },
+          },
+        },
+        {
+          name: "catalog_relationship_attach",
+          arguments: {
+            kind: "relates_to",
+            expectedRevision: 2,
+            from: { kind: "task", id: "native" },
+            to: { kind: "project", id: "effort", execute: privateValue },
+          },
+        },
+      ]
+      for (const protocol of ["2025-11-25", "2026-07-28"]) {
+        for (const call of malformed) {
+          const modernProtocol = protocol === "2026-07-28"
+          const invalid = yield* send(port, "/mcp", {
+            method: "POST",
+            headers: modernProtocol
+              ? {
+                  ...headers,
+                  "mcp-protocol-version": protocol,
+                  "mcp-method": "tools/call",
+                  "mcp-name": call.name,
+                }
+              : legacyHeaders,
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 20,
+              method: "tools/call",
+              params: {
+                ...call,
+                ...(modernProtocol
+                  ? {
+                      _meta: {
+                        "io.modelcontextprotocol/protocolVersion": protocol,
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                      },
+                    }
+                  : {}),
+              },
+            }),
+          })
+          const error = yield* Schema.decodeEffect(
+            Schema.fromJsonString(RpcCall),
+          )(invalid.text)
+          expect(error.result.isError).toBe(true)
+          expect(invalid.text).not.toContain(privateValue)
+          expect(invalid.text).not.toContain(token)
+          expect(invalid.text).not.toContain("/home/")
+          expect(yield* catalog.get({})).toEqual(beforeInvalid)
+        }
+      }
+      expect(
+        (yield* post(port, "/api/catalog/project-attach", {
+          projectId: "effort",
+          entity: { kind: "task", id: "native" },
+          expectedRevision: 1,
+        })).status,
+      ).toBe(409)
+      expect(
+        (yield* post(port, "/api/catalog/project-attach", {
+          projectId: "effort",
+          entity: { kind: "task", id: "native" },
+          expectedRevision: 2,
+          execute: true,
+        })).status,
+      ).toBe(400)
+      const associated = yield* send(port, "/mcp", {
+        method: "POST",
+        headers: legacyHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 5,
+          method: "tools/call",
+          params: {
+            name: "catalog_project_attach",
+            arguments: {
+              projectId: "effort",
+              entity: { kind: "task", id: "native" },
+              expectedRevision: 2,
+            },
+          },
+        }),
+      })
+      expect(associated.status).toBe(200)
+      const attachment = yield* Schema.decodeEffect(
+        Schema.fromJsonString(RpcCall),
+      )(associated.text)
+      expect(attachment.result.isError).not.toBe(true)
+      const catalogReply = yield* send(port, "/api/catalog")
+      expect(catalogReply.status).toBe(200)
+      const snapshot = yield* Schema.decodeEffect(
+        Schema.fromJsonString(CatalogModel.Snapshot),
+      )(catalogReply.text)
+      expect(snapshot).toMatchObject({
+        revision: 3,
+        memberships: [
+          { projectId: "effort", entity: { kind: "task", id: "native" } },
+        ],
+      })
+      const queriedCatalog = yield* send(port, "/mcp", {
+        method: "POST",
+        headers: {
+          ...headers,
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-method": "tools/call",
+          "mcp-name": "catalog_query",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 6,
+          method: "tools/call",
+          params: {
+            name: "catalog_query",
+            arguments: { projectId: "effort", state: "all", limit: 100 },
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+        }),
+      })
+      expect(queriedCatalog.status).toBe(200)
+      const queryResult = yield* Schema.decodeEffect(
+        Schema.fromJsonString(RpcCall),
+      )(queriedCatalog.text)
+      const queryPage = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(CatalogModel.Page),
+      )(queryResult.result.content[0]?.text)
+      expect(queryPage).toMatchObject({
+        revision: 3,
+        nodes: [{ entity: { kind: "task", id: "native" }, revision: 2 }],
+        next: null,
+      })
+      expect(yield* todos.list({ limit: 100 })).toEqual(page)
+      expect((yield* send(port, "/api/catalog?unknown=1")).status).toBe(400)
+      expect(
+        (yield* post(port, "/api/catalog/neighborhood", {
+          root: { kind: "project", id: "effort" },
+          depth: 4,
+          limit: 10,
+        })).status,
+      ).toBe(400)
       const { store } = yield* PluginContext
+      yield* store.set("catalog.workspace", "broken")
+      expect((yield* send(port, "/api/catalog")).text).toBe(
+        '{"error":{"reason":"corrupt_store"}}',
+      )
       yield* store.set("workspace", "broken")
       const unavailable = yield* send(port, "/api/todos")
       expect(unavailable.status).toBe(503)
@@ -389,7 +598,7 @@ test("HTTP is disabled without credentials and enabled configuration fails close
     Effect.gen(function* () {
       const store = yield* KeyValueStore.KeyValueStore
       const configured = server.pipe(
-        Effect.provide([Todos.layer, Notes.layer]),
+        Effect.provide([Todos.layer, Notes.layer, Catalog.layer]),
         Effect.provideService(PluginContext, {
           name: "todos",
           owners: [],

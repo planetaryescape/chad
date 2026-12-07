@@ -15,6 +15,10 @@
       "types": "./dist/Activity.d.ts",
       "default": "./dist/Activity.js"
     },
+    "./Messages": {
+      "types": "./dist/Messages.d.ts",
+      "default": "./dist/Messages.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"

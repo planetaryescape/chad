@@ -27,6 +27,9 @@ import { handlers, tools } from "./Tools.ts"
 import { Notes } from "./Notes.ts"
 import * as NoteTools from "./NoteTools.ts"
 import * as NoteHttp from "./NoteHttp.ts"
+import { Catalog } from "./Catalog.ts"
+import * as CatalogHttp from "./CatalogHttp.ts"
+import * as CatalogTools from "./CatalogTools.ts"
 
 export interface Options extends Gateway.Options {
   readonly token: Redacted.Redacted<string>
@@ -209,6 +212,7 @@ export const start = Effect.fnUntraced(function* (options: Options) {
   const allowedOrigins = new Set(binding.allowedOrigins)
   const todos = yield* Todos.Todos
   const notes = yield* Notes
+  const catalog = yield* Catalog
   const dashboard = yield* Dashboard.make(options.dashboardDirectory).pipe(
     Effect.mapError(() => new InvalidConfiguration()),
   )
@@ -217,6 +221,7 @@ export const start = Effect.fnUntraced(function* (options: Options) {
     Layer.mergeAll(
       routes(todos),
       NoteHttp.routes(notes),
+      CatalogHttp.routes(catalog),
       gateway,
       McpServer.layerHttp({
         name: "chad-todos",
@@ -227,8 +232,14 @@ export const start = Effect.fnUntraced(function* (options: Options) {
         allowSessionTermination: true,
         allowSubscriptions: false,
         registrations: Layer.effectDiscard(
-          McpServer.registerToolkit(Toolkit.merge(tools, NoteTools.tools)),
-        ).pipe(Layer.provide(Layer.merge(handlers, NoteTools.handlers))),
+          McpServer.registerToolkit(
+            Toolkit.merge(tools, NoteTools.tools, CatalogTools.tools),
+          ),
+        ).pipe(
+          Layer.provide(
+            Layer.mergeAll(handlers, NoteTools.handlers, CatalogTools.handlers),
+          ),
+        ),
       }),
     ),
   )

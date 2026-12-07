@@ -37,6 +37,14 @@ search engine. The native database backup includes notes even with `--no-home`.
 No permanent deletion, attachments, automatic conversation mining or note-to-task
 execution is provided.
 
+## Structured organization
+
+The [catalog](./catalog-contract.md) adds named projects, flat tags and typed
+relationships without changing note bodies, revisions or existing free-text
+`project` labels. Memberships are explicit, and mapping a legacy label does not
+automatically assign notes or tasks. A task referring to a design note uses
+`relates_to`; `implements` is an explicit, stronger claim.
+
 ## Private API
 
 The existing private gateway exposes these same operations at `/mcp`, without a

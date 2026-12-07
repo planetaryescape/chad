@@ -11,7 +11,7 @@ import { KeyValueStore } from "effect/persistence"
 import { PluginContext } from "../../Plugin.ts"
 import * as Note from "./Note.ts"
 
-const Snapshot = Schema.Struct({
+export const Snapshot = Schema.Struct({
   version: Schema.Literal(1),
   notes: Schema.Array(Note.Note).check(Schema.isMaxLength(500)),
 })

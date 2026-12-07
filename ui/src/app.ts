@@ -8,6 +8,7 @@ import { Section, descriptions } from "./navigation.ts"
 import { SentryPanel } from "./sentry/panel.ts"
 import { TasksPanel } from "./tasks/panel.ts"
 import { NotesPanel } from "./notes/panel.ts"
+import { CatalogPanel } from "./catalog/panel.ts"
 
 export const AppMessage = UiSchema.TaggedEnum({
   ClickedSection: { section: Section },
@@ -45,6 +46,8 @@ export const App = Html.component({
                 return TasksPanel(s, {})
               case "Notes":
                 return NotesPanel(s, {})
+              case "Catalog":
+                return CatalogPanel(s, {})
               case "Activity":
                 return ActivityPanel(s, {})
               case "Host":

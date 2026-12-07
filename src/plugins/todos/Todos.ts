@@ -111,7 +111,7 @@ export class TodoError extends Schema.TaggedError<TodoError>()("TodoError", {
   ]),
 }) {}
 
-const Snapshot = Schema.Struct({
+export const Snapshot = Schema.Struct({
   version: Schema.Literal(1),
   tasks: Schema.Array(Todo).check(Schema.isMaxLength(500)),
 })

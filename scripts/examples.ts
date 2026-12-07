@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url"
 const root = fileURLToPath(new URL("..", import.meta.url))
 const modules: Record<string, string> = {
   "src/Activity.ts": "chad/Activity",
+  "src/Messages.ts": "chad/Messages",
   "src/Plugin.ts": "chad/Plugin",
   "src/Session.ts": "chad/Session",
   "src/Turns.ts": "chad/Turns",

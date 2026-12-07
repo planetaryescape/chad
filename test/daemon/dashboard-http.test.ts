@@ -22,6 +22,8 @@ import * as Activity from "../../dist/Activity.js"
 import { PluginContext } from "../../dist/Plugin.js"
 import { start } from "../../dist/plugins/todos/Http.js"
 import { Notes } from "../../dist/plugins/todos/Notes.js"
+import { Catalog } from "../../dist/plugins/todos/Catalog.js"
+import * as CatalogModel from "../../dist/plugins/todos/CatalogModel.js"
 import { Todos } from "../../dist/plugins/todos/Todos.js"
 
 const token = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
@@ -86,6 +88,7 @@ const fixture = <A, E>(
     E,
     | Todos
     | Notes
+    | Catalog
     | PluginContext
     | Scope.Scope
     | FileSystem.FileSystem
@@ -95,7 +98,9 @@ const fixture = <A, E>(
   Effect.scoped(run).pipe(
     Effect.provide(
       Layer.merge(
-        Layer.merge(Todos.layer, Notes.layer).pipe(Layer.provideMerge(store)),
+        Layer.mergeAll(Todos.layer, Notes.layer, Catalog.layer).pipe(
+          Layer.provideMerge(store),
+        ),
         NodeServices.layer,
       ),
     ),
@@ -189,6 +194,7 @@ test("browser identity is opt-in, host/origin guarded and never authorizes MCP; 
         for (const route of [
           "/",
           "/api/todos",
+          "/api/catalog",
           "/api/activity",
           "/api/host",
           "/api/sentry",
@@ -236,6 +242,203 @@ test("browser identity is opt-in, host/origin guarded and never authorizes MCP; 
         expect(
           (yield* (yield* Todos).list({ limit: 100 })).tasks,
         ).toMatchObject([{ id: "browser", revision: 1 }])
+        yield* (yield* Notes).capture({
+          id: "browser-note",
+          title: "Sample design",
+          body: "Sample reference content",
+          project: "legacy-sample",
+        })
+        const originalTasks = yield* send(port, "/api/todos")
+        const originalNote = yield* send(port, "/api/notes/get?id=browser-note")
+        const writeHeaders = {
+          ...browser,
+          origin,
+          cookie: "sample-session=not-an-authentication-mechanism",
+          "content-type": "application/json",
+        }
+        expect(
+          (yield* send(port, "/api/catalog", {
+            host: "todos.local",
+            cookie: "sample-session=not-an-authentication-mechanism",
+          })).status,
+        ).toBe(401)
+        expect(
+          (yield* send(
+            port,
+            "/api/catalog/project-create",
+            browser,
+            "POST",
+            "{}",
+          )).status,
+        ).toBe(403)
+        expect(
+          (yield* send(
+            port,
+            "/api/catalog/project-create",
+            {
+              ...writeHeaders,
+              origin: "https://attacker.invalid",
+            },
+            "POST",
+            "{}",
+          )).status,
+        ).toBe(403)
+        const writes = [
+          {
+            path: "project-create",
+            value: {
+              id: "sample-effort",
+              name: "Sample effort",
+              description: "Not a repository",
+              expectedRevision: 1,
+            },
+          },
+          {
+            path: "tag-create",
+            value: {
+              id: "sample-tag",
+              name: " Sample Reference ",
+              expectedRevision: 2,
+            },
+          },
+          {
+            path: "project-attach",
+            value: {
+              projectId: "sample-effort",
+              entity: { kind: "task", id: "browser" },
+              expectedRevision: 3,
+            },
+          },
+          {
+            path: "project-attach",
+            value: {
+              projectId: "sample-effort",
+              entity: { kind: "note", id: "browser-note" },
+              expectedRevision: 4,
+            },
+          },
+          {
+            path: "tag-attach",
+            value: {
+              tagId: "sample-tag",
+              entity: { kind: "project", id: "sample-effort" },
+              expectedRevision: 5,
+            },
+          },
+          {
+            path: "relationship-attach",
+            value: {
+              kind: "relates_to",
+              from: { kind: "task", id: "browser" },
+              to: { kind: "note", id: "browser-note" },
+              expectedRevision: 6,
+            },
+          },
+        ]
+        for (const write of writes) {
+          const result = yield* send(
+            port,
+            `/api/catalog/${write.path}`,
+            writeHeaders,
+            "POST",
+            JSON.stringify(write.value),
+          )
+          expect(result.status).toBe(200)
+          expect(result.headers["cache-control"]).toContain("no-store")
+          expect(result.headers["set-cookie"]).toBeUndefined()
+          expect(result.text).not.toContain(token)
+        }
+        const catalogRead = yield* send(port, "/api/catalog", writeHeaders)
+        const snapshot = yield* Schema.decodeEffect(
+          Schema.fromJsonString(CatalogModel.Snapshot),
+        )(catalogRead.text)
+        expect(snapshot).toMatchObject({
+          revision: 7,
+          tags: [{ id: "sample-tag", name: "sample reference" }],
+          memberships: [
+            {
+              projectId: "sample-effort",
+              entity: { kind: "note", id: "browser-note" },
+            },
+            {
+              projectId: "sample-effort",
+              entity: { kind: "task", id: "browser" },
+            },
+          ],
+          relationships: [
+            {
+              kind: "relates_to",
+              from: { kind: "note", id: "browser-note" },
+              to: { kind: "task", id: "browser" },
+            },
+          ],
+        })
+        const firstQuery = yield* send(
+          port,
+          "/api/catalog/query",
+          writeHeaders,
+          "POST",
+          JSON.stringify({ projectId: "sample-effort", limit: 1 }),
+        )
+        const firstPage = yield* Schema.decodeEffect(
+          Schema.fromJsonString(CatalogModel.Page),
+        )(firstQuery.text)
+        expect(firstPage).toMatchObject({
+          nodes: [
+            { entity: { kind: "note", id: "browser-note" }, revision: 1 },
+          ],
+          next: "note:browser-note",
+        })
+        const secondQuery = yield* send(
+          port,
+          "/api/catalog/query",
+          writeHeaders,
+          "POST",
+          JSON.stringify({
+            projectId: "sample-effort",
+            after: firstPage.next,
+            limit: 1,
+          }),
+        )
+        const secondPage = yield* Schema.decodeEffect(
+          Schema.fromJsonString(CatalogModel.Page),
+        )(secondQuery.text)
+        expect(secondPage).toMatchObject({
+          nodes: [{ entity: { kind: "task", id: "browser" }, revision: 1 }],
+          next: null,
+        })
+        const neighborhood = yield* send(
+          port,
+          "/api/catalog/neighborhood",
+          writeHeaders,
+          "POST",
+          JSON.stringify({
+            root: { kind: "project", id: "sample-effort" },
+            depth: 1,
+            limit: 2,
+          }),
+        )
+        const graph = yield* Schema.decodeEffect(
+          Schema.fromJsonString(CatalogModel.Neighborhood),
+        )(neighborhood.text)
+        expect(graph).toMatchObject({
+          nodes: [
+            { entity: { kind: "note", id: "browser-note" } },
+            { entity: { kind: "project", id: "sample-effort" } },
+          ],
+          relationships: [],
+          memberships: [
+            {
+              projectId: "sample-effort",
+              entity: { kind: "note", id: "browser-note" },
+            },
+          ],
+          truncated: true,
+        })
+        expect((yield* send(port, "/api/todos")).text).toBe(originalTasks.text)
+        expect((yield* send(port, "/api/notes/get?id=browser-note")).text).toBe(
+          originalNote.text,
+        )
         const bearerOnly = yield* tcp({
           ...base,
           browserLogin: undefined,

@@ -1,0 +1,65 @@
+.catalog-panel,
+.catalog-neighborhood,
+.catalog-editor,
+.catalog-record {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.catalog-panel {
+  padding: 24px;
+}
+
+.catalog-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1rem;
+  align-items: end;
+}
+
+.catalog-panel label {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.catalog-panel input,
+.catalog-panel select,
+.catalog-panel textarea {
+  width: 100%;
+  min-width: 0;
+}
+
+.catalog-record,
+.catalog-neighborhood,
+.catalog-editor {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 1rem;
+  margin-block: 1rem;
+}
+
+.catalog-excerpt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.catalog-associations form,
+.catalog-neighborhood li {
+  margin-block: 0.75rem;
+}
+
+.catalog-neighborhood button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .catalog-panel {
+    padding: 16px;
+  }
+
+  .catalog-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
