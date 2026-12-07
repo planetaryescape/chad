@@ -1,4 +1,5 @@
 import type { Html } from "@effect/ui/html"
+import portrait from "../brand/chad.svg?inline"
 import { sections, type Section } from "../navigation.ts"
 
 export const Sidebar = <M>(
@@ -13,7 +14,14 @@ export const Sidebar = <M>(
       .class("skip-link")
       .attr("href", "#workspace")
       .children("Skip to workspace"),
-    h.div.class("brand").children("Chad"),
+    h.div
+      .class("brand")
+      .children(
+        h.div
+          .class("brand-portrait")
+          .children(h.img.attr("src", portrait).attr("alt", "")),
+        h.div.class("brand-name").children("chad"),
+      ),
     h.nav.attr("aria-label", "Dashboard sections").children(
       sections.map((section) =>
         h.button
@@ -25,7 +33,8 @@ export const Sidebar = <M>(
           .children(section),
       ),
     ),
-    h.p
-      .class("sidebar-footer")
-      .children("Private workspace. Task status changes never start work."),
+    h.button
+      .attr("type", "button")
+      .class("command-trigger")
+      .children("Commands", h.kbd.children("⌘K")),
   )

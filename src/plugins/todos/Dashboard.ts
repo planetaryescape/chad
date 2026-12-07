@@ -34,14 +34,16 @@ export const make = Effect.fnUntraced(function* (
         name = "index.html"
         contentType = "text/html; charset=utf-8"
       } else if (
-        /^\/assets\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,200}\.(?:js|css)$/.test(
+        /^\/assets\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,200}\.(?:js|css|woff2)$/.test(
           pathname,
         )
       ) {
         name = pathname.slice(1)
         contentType = pathname.endsWith(".js")
           ? "text/javascript; charset=utf-8"
-          : "text/css; charset=utf-8"
+          : pathname.endsWith(".woff2")
+            ? "font/woff2"
+            : "text/css; charset=utf-8"
       } else {
         return empty(404)
       }

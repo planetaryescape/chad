@@ -1,6 +1,7 @@
 import { failureText, type TodoPage } from "#domain/todo"
 import { Option } from "effect"
 import { AsyncResult } from "effect/reactivity"
+import { retainedResult } from "../lifecycle/refresh.ts"
 import { TaskBoard } from "./board.ts"
 import { TaskEditor } from "./editor.ts"
 import {
@@ -14,19 +15,6 @@ const PageBody = TasksPanelDef.fragment(
     const disabled =
       stale || h.queries.todos.waiting || model.saving || model.blocked
     return h.div.children(
-      h.div
-        .class("page-summary")
-        .children(
-          h.p
-            .attr("role", "status")
-            .children(
-              `${page.tasks.length} tasks on page ${model.history.length + 1}. Search and selection apply only to this page.`,
-            ),
-          page.next !== null &&
-            h.p
-              .class("muted")
-              .children("More saved tasks are available on the next page."),
-        ),
       model.selected.length > 0 &&
         h.div
           .class("batch-bar")
@@ -105,26 +93,32 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
     .children(
       h.div.class("toolbar").children(
         h.label.class("search").children(
-          h.span.children("Search this page"),
           h.input
             .attr("type", "search")
             .attr("aria-label", "Search this page")
+            .attr("placeholder", "Search tasks")
             .value(model.search)
             .on("input", ({ value }) =>
               Message.UpdatedSearch({ search: value }),
             ),
         ),
         h.div.class("actions").children(
-          h.button
-            .attr("type", "button")
-            .attr("aria-pressed", String(model.layout === "board"))
-            .on("click", Message.ClickedLayout({ layout: "board" }))
-            .children("Board"),
-          h.button
-            .attr("type", "button")
-            .attr("aria-pressed", String(model.layout === "list"))
-            .on("click", Message.ClickedLayout({ layout: "list" }))
-            .children("List"),
+          h.div
+            .class("segmented")
+            .attr("role", "group")
+            .attr("aria-label", "Layout")
+            .children(
+              h.button
+                .attr("type", "button")
+                .attr("aria-pressed", String(model.layout === "board"))
+                .on("click", Message.ClickedLayout({ layout: "board" }))
+                .children("Board"),
+              h.button
+                .attr("type", "button")
+                .attr("aria-pressed", String(model.layout === "list"))
+                .on("click", Message.ClickedLayout({ layout: "list" }))
+                .children("List"),
+            ),
           h.button
             .attr("type", "button")
             .class("primary")
@@ -140,11 +134,6 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
             ),
         ),
       ),
-      h.p
-        .class("muted")
-        .children(
-          "Task statuses record intent and progress. Changing a status never starts work.",
-        ),
       model.notice !== "" &&
         h.p.class("notice").attr("role", "status").children(model.notice),
       model.error !== null &&
@@ -186,11 +175,6 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
                     ),
                 ),
               ),
-            h.p
-              .class("muted")
-              .children(
-                "This changes saved task records only. It does not start work.",
-              ),
             h.div
               .class("actions")
               .children(
@@ -207,7 +191,7 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
                   .children("Keep unchanged"),
               ),
           ),
-      AsyncResult.match(h.queries.todos, {
+      AsyncResult.match(retainedResult(h.queries.todos, model.retained), {
         onInitial: () =>
           h.p.attr("role", "status").children("Loading saved tasks…"),
         onFailure: ({ previousSuccess }) =>

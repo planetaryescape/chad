@@ -1,50 +1,188 @@
 .notes-panel,
 .notes-list,
 .note-reader,
-.note-editor,
-.note-summary {
+.note-editor {
   display: grid;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
 }
-.notes-panel {
-  padding: 24px;
+.workspace .notes-panel {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  overflow-y: auto;
+}
+.notes-index {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+  min-width: 0;
+  padding: 22px 36px 32px;
+}
+.notes-sheet {
+  order: -1;
+  min-width: 0;
+  padding: 22px 36px 0;
 }
 .notes-filters {
   display: grid;
-  grid-template-columns: minmax(180px, 2fr) minmax(140px, 1fr) auto auto;
+  grid-template-columns:
+    minmax(180px, 2fr) minmax(140px, 1fr) minmax(110px, auto)
+    auto;
   gap: 12px;
   align-items: end;
 }
-.note-reader,
-.note-editor,
-.note-summary {
-  padding: 20px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--rail);
+.notes-list {
+  gap: 0;
+  align-content: start;
+}
+.notes-list > [role="status"] {
+  padding-bottom: 10px;
+  border-bottom: 3px double var(--rule);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.notes-list > .actions {
+  justify-content: end;
+  padding-top: 14px;
 }
 .note-summary {
-  gap: 8px;
-  justify-items: start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "title"
+    "meta"
+    "excerpt";
+  gap: 2px 16px;
+  padding: 14px 4px;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
 }
-.note-body,
+.note-summary:hover {
+  background: var(--slip);
+}
+.note-summary h3 {
+  grid-area: title;
+  font-size: 15px;
+}
+.note-summary > .muted {
+  grid-area: meta;
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+}
+.note-summary {
+  position: relative;
+  cursor: pointer;
+}
+.note-open {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.note-open:hover:not(:disabled) {
+  background: transparent;
+}
+.note-open:focus-visible {
+  outline-offset: -2px;
+}
+.note-summary.is-open {
+  background: var(--slip);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.note-summary.is-open h3 {
+  color: var(--accent);
+}
 .note-excerpt {
-  white-space: pre-wrap;
+  grid-area: excerpt;
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: normal;
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.note-reader,
+.note-editor {
+  padding: 26px 30px 30px;
+  border: 1px solid var(--rule);
+  outline: 1px solid var(--line);
+  outline-offset: -7px;
+  background: var(--slip);
+  animation: slip-in 260ms var(--ease);
+}
+.note-reader h2,
+.note-editor h2 {
+  font-family: var(--display);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  max-width: 30ch;
+}
+.note-reader > .muted {
+  font-size: 11.5px;
+  letter-spacing: 0.03em;
+}
+.note-reader h3 {
+  padding-top: 12px;
+  border-top: 3px double var(--rule);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
 }
 .note-body {
   margin: 0;
-  font-size: 14px;
+  max-width: 76ch;
+  font-family: var(--body);
+  font-size: 14.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .note-editor textarea {
-  font-family: ui-monospace, monospace;
+  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
+  font-size: 13px;
 }
+
+@media (min-width: 1100px) {
+  .workspace .notes-panel:has(> .notes-sheet) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    overflow: hidden;
+  }
+  .notes-panel:has(> .notes-sheet) > .notes-index,
+  .notes-panel > .notes-sheet {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .notes-panel > .notes-sheet {
+    order: 0;
+    padding: 22px 36px 32px 0;
+  }
+  .notes-panel:has(> .notes-sheet) .notes-filters {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 900px) {
   .notes-filters {
     grid-template-columns: minmax(0, 1fr);
   }
-  .notes-panel {
-    padding: 16px;
+  .notes-index {
+    padding: 16px 16px 32px;
+  }
+  .notes-sheet {
+    padding: 16px 16px 0;
+  }
+  .note-reader,
+  .note-editor {
+    padding: 20px;
   }
 }

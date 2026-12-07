@@ -22,11 +22,6 @@ export const NeighborhoodView = Def.fragment(
       .attr("aria-label", "Related neighborhood")
       .children(
         h.h2.children(`Related to ${title(root)}`),
-        h.p
-          .class("muted")
-          .children(
-            `One step from ${entityKey(root)}. Shared tags are not edges. Catalog revision ${neighborhood.revision}.`,
-          ),
         neighborhood.truncated &&
           h.p
             .class("warning")

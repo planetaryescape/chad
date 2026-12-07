@@ -2,6 +2,7 @@ import { Operation } from "#domain/note"
 import { ListNotes } from "#queries/list-notes"
 import { Component } from "@effect/ui"
 import { AsyncResult } from "effect/reactivity"
+import { retainedResult } from "../lifecycle/refresh.ts"
 import { LoadNote, MutateNotes, RefreshNotes } from "./commands.ts"
 import { editDraft, emptyDraft, operationOf } from "./draft.ts"
 import { Def, Model } from "./panel-state.ts"
@@ -35,6 +36,7 @@ const changeState = Def.update(($, message) => {
 
 export const NotesPanelNoDeps = Def.make({
   init: () => ({
+    retained: AsyncResult.initial(),
     search: "",
     project: "",
     state: "active",
@@ -172,7 +174,7 @@ export const NotesPanelNoDeps = Def.make({
         draft: null,
         note,
         notice: "Note saved. Refreshing saved summaries…",
-      }).run(RefreshNotes.make({})),
+      }),
     FailedSave: ($, { reason }) =>
       $.evolve({
         saving: false,
@@ -187,16 +189,28 @@ export const NotesPanelNoDeps = Def.make({
         $.queries.notes.waiting
       )
         return $.model
-      return $.evolve({ reconciling: true }).run(RefreshNotes.make({}))
+      const step = $.evolve({ reconciling: true })
+      return $.model.blocked && !$.model.reconciling
+        ? step
+        : step.run(RefreshNotes.make({}))
     },
     ChangedNotes: ($) => {
+      if (
+        $.model.reconciling &&
+        AsyncResult.isFailure($.queries.notes) &&
+        !$.queries.notes.waiting
+      )
+        return $.evolve({ retained: $.queries.notes, reconciling: false })
       if (
         !$.model.reconciling ||
         $.queries.notes.waiting ||
         !AsyncResult.isSuccess($.queries.notes)
       )
-        return $.model
+        return $.evolve({
+          retained: retainedResult($.queries.notes, $.model.retained),
+        })
       return $.evolve({
+        retained: $.queries.notes,
         blocked: false,
         reconciling: false,
         draft: null,

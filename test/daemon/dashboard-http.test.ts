@@ -139,6 +139,10 @@ test("browser identity is opt-in, host/origin guarded and never authorizes MCP; 
           path.join(root, "assets/app.css"),
           "main { color: red }",
         )
+        yield* fs.writeFile(
+          path.join(root, "assets/face.woff2"),
+          new Uint8Array([119, 79, 70, 50]),
+        )
         yield* fs.writeFileString(
           path.join(directory, "secret.js"),
           "private-file",
@@ -173,6 +177,9 @@ test("browser identity is opt-in, host/origin guarded and never authorizes MCP; 
         expect(
           (yield* send(port, "/assets/app.css")).headers["content-type"],
         ).toBe("text/css; charset=utf-8")
+        expect(
+          (yield* send(port, "/assets/face.woff2")).headers["content-type"],
+        ).toBe("font/woff2")
         for (const route of [
           "/assets/escape.js",
           "/assets/../secret.js",

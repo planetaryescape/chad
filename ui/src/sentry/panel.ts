@@ -1,4 +1,5 @@
-import type { SentryPage } from "#domain/sentry"
+import { SentryPage } from "#domain/sentry"
+import { ReadFailure } from "#domain/projection"
 import { ListSentry } from "#queries/list-sentry"
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
@@ -6,11 +7,13 @@ import { Effect, Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { ReadFailureView } from "../components/read-failure.ts"
 import { SentryAlerts } from "./alerts.ts"
+import { RefreshProps, retainedResult } from "../lifecycle/refresh.ts"
 
 const SentryPanelMessage = UiSchema.TaggedEnum({
   ClickedRefresh: {},
   ClickedNext: {},
   ClickedPrevious: {},
+  ChangedSentry: {},
 })
 
 const RefreshSentry = Command.make("RefreshSentry", { args: {} }, () =>
@@ -19,7 +22,9 @@ const RefreshSentry = Command.make("RefreshSentry", { args: {} }, () =>
 
 const SentryPanelDef = Html.component({
   name: "SentryPanel",
+  props: RefreshProps,
   model: Schema.Struct({
+    retained: AsyncResult.Schema({ success: SentryPage, error: ReadFailure }),
     after: Schema.NullOr(Schema.String),
     history: Schema.Array(Schema.NullOr(Schema.String)),
   }),
@@ -27,7 +32,9 @@ const SentryPanelDef = Html.component({
   queries: {
     sentry: {
       query: ListSentry,
-      args: ({ model }) => ({ after: model.after }),
+      args: ({ model, props }) =>
+        props.active !== false ? { after: model.after } : undefined,
+      onChange: () => SentryPanelMessage.ChangedSentry(),
     },
   },
 })
@@ -59,8 +66,12 @@ const PageBody = SentryPanelDef.fragment(
 )
 
 export const SentryPanelNoDeps = SentryPanelDef.make({
-  init: () => ({ after: null, history: [] }),
+  init: () => ({ after: null, history: [], retained: AsyncResult.initial() }),
   update: {
+    ChangedSentry: ($) =>
+      $.evolve({
+        retained: retainedResult($.queries.sentry, $.model.retained),
+      }),
     ClickedRefresh: ($) =>
       $.queries.sentry.waiting ? $.model : $.run(RefreshSentry.make({})),
     ClickedNext: ($) => {
@@ -94,19 +105,13 @@ export const SentryPanelNoDeps = SentryPanelDef.make({
         h.div
           .class("read-toolbar")
           .children(
-            h.p.children("Admitted Sentry deliveries"),
             h.button
               .attr("type", "button")
               .disabled(h.queries.sentry.waiting)
               .on("click", SentryPanelMessage.ClickedRefresh())
               .children("Refresh Sentry"),
           ),
-        h.p
-          .class("muted")
-          .children(
-            "Saved delivery state, not live issue status. Refresh preserves the current page.",
-          ),
-        AsyncResult.match(h.queries.sentry, {
+        AsyncResult.match(retainedResult(h.queries.sentry, model.retained), {
           onInitial: () =>
             h.p
               .attr("role", "status")

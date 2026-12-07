@@ -5,8 +5,14 @@ import { Effect, Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { ReadFailureView } from "../components/read-failure.ts"
 import { HostStatusView } from "./status.ts"
+import { HostStatus } from "#domain/host"
+import { ReadFailure } from "#domain/projection"
+import { RefreshProps, retainedResult } from "../lifecycle/refresh.ts"
 
-const HostPanelMessage = UiSchema.TaggedEnum({ ClickedRefresh: {} })
+const HostPanelMessage = UiSchema.TaggedEnum({
+  ClickedRefresh: {},
+  ChangedStatus: {},
+})
 
 const RefreshHostStatus = Command.make("RefreshHostStatus", { args: {} }, () =>
   GetHostStatus.invalidate().pipe(Effect.as(Component.noop)),
@@ -14,16 +20,29 @@ const RefreshHostStatus = Command.make("RefreshHostStatus", { args: {} }, () =>
 
 export const HostPanelNoDeps = Html.component({
   name: "HostPanel",
-  model: Schema.Struct({}),
+  props: RefreshProps,
+  model: Schema.Struct({
+    retained: AsyncResult.Schema({ success: HostStatus, error: ReadFailure }),
+  }),
   message: HostPanelMessage,
-  queries: { status: { query: GetHostStatus, args: () => ({}) } },
+  queries: {
+    status: {
+      query: GetHostStatus,
+      args: ({ props }) => (props.active !== false ? {} : undefined),
+      onChange: () => HostPanelMessage.ChangedStatus(),
+    },
+  },
 }).make({
-  init: () => ({}),
+  init: () => ({ retained: AsyncResult.initial() }),
   update: {
+    ChangedStatus: ($) =>
+      $.evolve({
+        retained: retainedResult($.queries.status, $.model.retained),
+      }),
     ClickedRefresh: ($) =>
       $.queries.status.waiting ? $.model : $.run(RefreshHostStatus.make({})),
   },
-  view: (h) =>
+  view: (h, model) =>
     h.section
       .class("read-panel")
       .attr("aria-label", "Host observations")
@@ -31,14 +50,13 @@ export const HostPanelNoDeps = Html.component({
         h.div
           .class("read-toolbar")
           .children(
-            h.p.children("Host resource observations"),
             h.button
               .attr("type", "button")
               .disabled(h.queries.status.waiting)
               .on("click", HostPanelMessage.ClickedRefresh())
               .children("Refresh host"),
           ),
-        AsyncResult.match(h.queries.status, {
+        AsyncResult.match(retainedResult(h.queries.status, model.retained), {
           onInitial: () =>
             h.p.attr("role", "status").children("Reading host observations…"),
           onFailure: ({ cause, previousSuccess }) =>

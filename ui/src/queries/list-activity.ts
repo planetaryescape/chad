@@ -4,6 +4,7 @@ import { Query } from "@effect/ui"
 import { Effect, Schema } from "effect"
 import { HttpClient } from "effect/http"
 import { readProjection } from "./read-projection.ts"
+import { refreshPolicy } from "../lifecycle/refresh.ts"
 
 export class ListActivity extends Query.Service<ListActivity>()(
   "chad-ui/ListActivity",
@@ -11,7 +12,7 @@ export class ListActivity extends Query.Service<ListActivity>()(
     args: { before: Schema.NullOr(ActivityCursor) },
     success: ActivityPage,
     error: ReadFailure,
-    staleTime: "Infinity",
+    ...refreshPolicy,
   },
 ) {
   static readonly layer = this.toLayer(

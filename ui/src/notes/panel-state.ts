@@ -1,8 +1,10 @@
-import { FailureReason, FilterState, Note } from "#domain/note"
+import { FailureReason, FilterState, Note, Page } from "#domain/note"
 import { ListNotes } from "#queries/list-notes"
 import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
+import { AsyncResult } from "effect/reactivity"
+import { RefreshProps } from "../lifecycle/refresh.ts"
 import { Draft } from "./draft.ts"
 
 export const Message = UiSchema.TaggedEnum({
@@ -28,6 +30,7 @@ export const Message = UiSchema.TaggedEnum({
   FailedSave: { reason: FailureReason },
 })
 export const Model = Schema.Struct({
+  retained: AsyncResult.Schema({ success: Page, error: FailureReason }),
   search: Schema.String,
   project: Schema.String,
   state: FilterState,
@@ -47,17 +50,23 @@ export const Model = Schema.Struct({
 })
 export const Def = Html.component({
   name: "NotesPanel",
+  props: RefreshProps,
   model: Model,
   message: Message,
   queries: {
     notes: {
       query: ListNotes,
-      args: ({ model }) => ({
-        query: model.appliedSearch,
-        project: model.appliedProject,
-        state: model.appliedState,
-        after: model.after,
-      }),
+      args: ({ model, props }) =>
+        props.active !== false &&
+        !model.saving &&
+        (!model.blocked || model.reconciling)
+          ? {
+              query: model.appliedSearch,
+              project: model.appliedProject,
+              state: model.appliedState,
+              after: model.after,
+            }
+          : undefined,
       onChange: () => Message.ChangedNotes(),
     },
   },

@@ -4,23 +4,13 @@ import { Timestamp } from "../components/timestamp.ts"
 
 export const SentryAlerts = <M>(h: Html.H<M>, page: SentryPage) =>
   h.div.class("projection-content").children(
-    h.p
-      .class("muted")
-      .children(
-        "Pending means admission only. Scheduled means a native one-off timer was accepted, not that investigation started or completed.",
-      ),
-    h.p.children(`${page.alerts.length} admitted alerts on this page.`),
     page.alerts.length === 0 &&
-      h.p
-        .class("empty")
-        .children(
-          "No admitted alerts on this page. This is not evidence that Sentry has no issues.",
-        ),
+      h.p.class("empty").children("No alerts on this page."),
     h.div.class("record-list").children(
       page.alerts.map((alert) =>
         h.article
           .key(alert.deliveryId)
-          .class("read-card")
+          .class(`read-card alert dispatch-${alert.dispatch}`)
           .children(
             h.h2.children(
               `${alert.organization}/${alert.project} issue ${alert.issueId}`,

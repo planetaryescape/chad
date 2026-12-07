@@ -128,11 +128,6 @@ export const TagEditor = Def.fragment(
               Message.UpdatedTag({ draft: { ...model.tagDraft, name: value } }),
             ),
         ),
-        h.p
-          .class("muted")
-          .children(
-            "Names are normalized by the server. Tags categorize records; they do not create relationships.",
-          ),
         h.button
           .attr("type", "submit")
           .disabled(

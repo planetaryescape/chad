@@ -79,9 +79,6 @@ export const HostMetrics = <M>(h: Html.H<M>, snapshot: HostSnapshot) =>
       .attr("aria-label", "Pressure")
       .children(
         h.h2.children("Pressure"),
-        h.p
-          .class("muted")
-          .children("PSI avg10 percentages from the mounted host counters."),
         h.dl.children(
           Metric(h, "CPU some", snapshot.pressure.cpuSome, pressure),
           Metric(h, "Memory some", snapshot.pressure.memorySome, pressure),

@@ -11,6 +11,8 @@ import {
 import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
+import { RefreshProps } from "../lifecycle/refresh.ts"
+import { ReadCatalog } from "#queries/read-catalog"
 
 export const ProjectDraft = Schema.Struct({
   editing: Schema.Boolean,
@@ -28,6 +30,7 @@ export const EdgeDraft = Schema.Struct({
   targetId: Schema.String,
 })
 export const Message = UiSchema.TaggedEnum({
+  ChangedCatalog: {},
   Loaded: { snapshot: Snapshot, page: Page },
   FailedRead: { reason: FailureReason },
   UpdatedFilters: { filters: Filters },
@@ -81,6 +84,19 @@ export const Model = Schema.Struct({
 })
 export const Def = Html.component({
   name: "CatalogPanel",
+  props: RefreshProps,
   model: Model,
   message: Message,
+  queries: {
+    catalog: {
+      query: ReadCatalog,
+      args: ({ model, props }) =>
+        props.active !== false &&
+        !model.saving &&
+        (!model.blocked || model.reconciling || model.loading)
+          ? { filters: model.applied, after: model.after }
+          : undefined,
+      onChange: () => Message.ChangedCatalog(),
+    },
+  },
 })

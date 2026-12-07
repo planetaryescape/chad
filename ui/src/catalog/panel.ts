@@ -3,14 +3,21 @@ import {
   QueryInput,
   queryInput,
   sameEntity,
-  type Filters,
+  Filters,
 } from "#domain/catalog"
-import { Component } from "@effect/ui"
-import { Option, Schema } from "effect"
-import { LoadCatalog, LoadNeighborhood, MutateCatalog } from "./commands.ts"
+import { Command, Component } from "@effect/ui"
+import { Cause, Effect, Option, Schema } from "effect"
+import { AsyncResult } from "effect/reactivity"
+import { ReadCatalog } from "#queries/read-catalog"
+import { LoadNeighborhood, MutateCatalog } from "./commands.ts"
 import { Def, Model } from "./panel-state.ts"
 import { View } from "./panel-view.ts"
 import { projectNeedsReview } from "./project-draft.ts"
+
+const RefreshCatalog = Command.make("RefreshCatalog", { args: {} }, () =>
+  ReadCatalog.invalidate().pipe(Effect.as(Component.noop)),
+)
+const sameFilters = Schema.toEquivalence(Filters)
 
 const initialFilters: Filters = {
   query: "",
@@ -136,7 +143,7 @@ export const CatalogPanelNoDeps = Def.make({
       associationProject: "",
       associationTag: "",
       edgeDraft: { kind: "relates_to", targetKind: "note", targetId: "" },
-      loading: true,
+      loading: false,
       saving: false,
       pending: null,
       blocked: false,
@@ -145,8 +152,30 @@ export const CatalogPanelNoDeps = Def.make({
       filterError: "",
       error: null,
       notice: "",
-    }).run(LoadCatalog.make({ filters: initialFilters, after: null })),
+    }),
   update: {
+    ChangedCatalog: ($) => {
+      const result = $.queries.catalog
+      if (result.waiting || AsyncResult.isInitial(result)) return $.model
+      if (AsyncResult.isFailure(result))
+        return $.evolve({
+          loading: false,
+          readFailed: true,
+          reconciling: false,
+          error: Option.getOrElse(
+            Cause.findErrorOption(result.cause),
+            () => "unknown",
+          ),
+        })
+      return $.evolve({
+        ...result.value,
+        loading: $.model.loading && $.model.root !== null,
+        readFailed: false,
+        blocked: $.model.blocked && !$.model.reconciling,
+        reconciling: false,
+        error: $.model.blocked && !$.model.reconciling ? $.model.error : null,
+      })
+    },
     Loaded: ($, { snapshot, page }) =>
       $.evolve({
         snapshot,
@@ -183,18 +212,22 @@ export const CatalogPanelNoDeps = Def.make({
           filterError:
             "Search must be at most 200 characters. Legacy labels and project/tag IDs must be valid identifiers without spaces.",
         })
-      return $.evolve({
+      const step = $.evolve({
         applied: $.model.filters,
         after: null,
         loading: true,
         root: null,
         neighborhood: null,
         filterError: "",
-      }).run(LoadCatalog.make({ filters: $.model.filters, after: null }))
+      })
+      return $.model.after === null &&
+        sameFilters($.model.applied, $.model.filters)
+        ? step.run(RefreshCatalog.make({}))
+        : step
     },
     ResetFilters: ($) => {
       if ($.model.loading || $.model.saving) return $.model
-      return $.evolve({
+      const step = $.evolve({
         filters: initialFilters,
         applied: initialFilters,
         after: null,
@@ -202,7 +235,11 @@ export const CatalogPanelNoDeps = Def.make({
         root: null,
         neighborhood: null,
         filterError: "",
-      }).run(LoadCatalog.make({ filters: initialFilters, after: null }))
+      })
+      return $.model.after === null &&
+        sameFilters($.model.applied, initialFilters)
+        ? step.run(RefreshCatalog.make({}))
+        : step
     },
     ClickedNext: ($) => {
       if (unavailable($.model) || $.model.page?.next == null) return $.model
@@ -212,26 +249,28 @@ export const CatalogPanelNoDeps = Def.make({
         loading: true,
         root: null,
         neighborhood: null,
-      }).run(LoadCatalog.make({ filters: $.model.applied, after }))
+      })
     },
     ClickedFirst: ($) => {
       if (unavailable($.model)) return $.model
-      return $.evolve({
+      const step = $.evolve({
         after: null,
         loading: true,
         root: null,
         neighborhood: null,
-      }).run(LoadCatalog.make({ filters: $.model.applied, after: null }))
+      })
+      return $.model.after === null ? step.run(RefreshCatalog.make({})) : step
     },
     ClickedRefresh: ($) => {
       if ($.model.loading || $.model.saving) return $.model
-      return $.evolve({
+      const step = $.evolve({
         loading: true,
         reconciling: true,
-        notice: "Refreshing saved records. No change was retried.",
-      }).run(
-        LoadCatalog.make({ filters: $.model.applied, after: $.model.after }),
-      )
+        root: null,
+        neighborhood: null,
+        notice: "Refreshing…",
+      })
+      return !$.model.blocked ? step.run(RefreshCatalog.make({})) : step
     },
     Selected: ($, { entity }) => {
       if (unavailable($.model)) return $.model
@@ -290,8 +329,7 @@ export const CatalogPanelNoDeps = Def.make({
           name: project.name,
           description: project.description,
         },
-        notice:
-          "Draft discarded by request. The editor now contains the current saved project.",
+        notice: "Draft discarded.",
       })
     },
     UpdatedTag: ($, { draft }) =>
@@ -315,7 +353,9 @@ export const CatalogPanelNoDeps = Def.make({
       $.evolve({
         snapshot,
         saving: false,
-        loading: true,
+        loading: false,
+        root: null,
+        neighborhood: null,
         pending: null,
         projectDraft:
           $.model.pending?._tag === "project-create" ||
@@ -333,11 +373,9 @@ export const CatalogPanelNoDeps = Def.make({
             : $.model.tagDraft,
         notice:
           snapshot.revision === $.model.snapshot?.revision
-            ? "No change needed. The saved catalog already matches."
-            : "Catalog saved. Refreshing memberships and relationships.",
-      }).run(
-        LoadCatalog.make({ filters: $.model.applied, after: $.model.after }),
-      ),
+            ? "No change needed."
+            : "Catalog saved.",
+      }),
     FailedSave: ($, { reason }) =>
       $.evolve({
         saving: false,
@@ -351,7 +389,7 @@ export const CatalogPanelNoDeps = Def.make({
 })
 export const CatalogPanel = CatalogPanelNoDeps.pipe(
   Component.provide([
-    LoadCatalog.layer,
+    ReadCatalog.layer,
     LoadNeighborhood.layer,
     MutateCatalog.layer,
   ]),

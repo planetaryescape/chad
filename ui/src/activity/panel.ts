@@ -1,4 +1,5 @@
-import { ActivityCursor, type ActivityPage } from "#domain/activity"
+import { ActivityCursor, ActivityPage } from "#domain/activity"
+import { ReadFailure } from "#domain/projection"
 import { ListActivity } from "#queries/list-activity"
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
@@ -6,11 +7,13 @@ import { Effect, Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { ReadFailureView } from "../components/read-failure.ts"
 import { ActivityTurns } from "./turns.ts"
+import { RefreshProps, retainedResult } from "../lifecycle/refresh.ts"
 
 const ActivityPanelMessage = UiSchema.TaggedEnum({
   ClickedRefresh: {},
   ClickedOlder: {},
   ClickedNewer: {},
+  ChangedActivity: {},
 })
 
 const RefreshActivity = Command.make("RefreshActivity", { args: {} }, () =>
@@ -19,7 +22,9 @@ const RefreshActivity = Command.make("RefreshActivity", { args: {} }, () =>
 
 const ActivityPanelDef = Html.component({
   name: "ActivityPanel",
+  props: RefreshProps,
   model: Schema.Struct({
+    retained: AsyncResult.Schema({ success: ActivityPage, error: ReadFailure }),
     before: Schema.NullOr(ActivityCursor),
     history: Schema.Array(Schema.NullOr(ActivityCursor)),
   }),
@@ -27,7 +32,9 @@ const ActivityPanelDef = Html.component({
   queries: {
     activity: {
       query: ListActivity,
-      args: ({ model }) => ({ before: model.before }),
+      args: ({ model, props }) =>
+        props.active !== false ? { before: model.before } : undefined,
+      onChange: () => ActivityPanelMessage.ChangedActivity(),
     },
   },
 })
@@ -59,8 +66,12 @@ const PageBody = ActivityPanelDef.fragment(
 )
 
 export const ActivityPanelNoDeps = ActivityPanelDef.make({
-  init: () => ({ before: null, history: [] }),
+  init: () => ({ before: null, history: [], retained: AsyncResult.initial() }),
   update: {
+    ChangedActivity: ($) =>
+      $.evolve({
+        retained: retainedResult($.queries.activity, $.model.retained),
+      }),
     ClickedRefresh: ($) =>
       $.queries.activity.waiting ? $.model : $.run(RefreshActivity.make({})),
     ClickedOlder: ($) => {
@@ -97,19 +108,13 @@ export const ActivityPanelNoDeps = ActivityPanelDef.make({
         h.div
           .class("read-toolbar")
           .children(
-            h.p.children("Persisted turn metadata"),
             h.button
               .attr("type", "button")
               .disabled(h.queries.activity.waiting)
               .on("click", ActivityPanelMessage.ClickedRefresh())
               .children("Refresh activity"),
           ),
-        h.p
-          .class("muted")
-          .children(
-            "Saved metadata, not live execution status. Refresh preserves the current page.",
-          ),
-        AsyncResult.match(h.queries.activity, {
+        AsyncResult.match(retainedResult(h.queries.activity, model.retained), {
           onInitial: () =>
             h.p.attr("role", "status").children("Reading activity metadata…"),
           onFailure: ({ cause, previousSuccess }) =>

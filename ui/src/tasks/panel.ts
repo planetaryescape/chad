@@ -3,6 +3,7 @@ import { ListTodos } from "#queries/list-todos"
 import { Command, Component } from "@effect/ui"
 import { Effect, Layer } from "effect"
 import { AsyncResult } from "effect/reactivity"
+import { retainedResult } from "../lifecycle/refresh.ts"
 import { isActive } from "./board-model.ts"
 import { draftOperation, editDraft, emptyDraft } from "./draft.ts"
 import {
@@ -93,6 +94,7 @@ const prepareChange = TasksPanelDef.update(
 
 export const TasksPanelNoDeps = TasksPanelDef.make({
   init: () => ({
+    retained: AsyncResult.initial(),
     after: null,
     history: [],
     search: "",
@@ -208,20 +210,32 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
     },
     ClickedRefresh: ($) => {
       if ($.model.saving || $.queries.todos.waiting) return $.model
-      return $.evolve({
+      const step = $.evolve({
         selected: [],
         pending: null,
         reconciling: $.model.blocked,
-      }).run(RefreshTodos.make({}))
+      })
+      return $.model.blocked && !$.model.reconciling
+        ? step
+        : step.run(RefreshTodos.make({}))
     },
     ChangedTodos: ($) => {
+      if (
+        $.model.reconciling &&
+        AsyncResult.isFailure($.queries.todos) &&
+        !$.queries.todos.waiting
+      )
+        return $.evolve({ retained: $.queries.todos, reconciling: false })
       if (
         !$.model.reconciling ||
         !AsyncResult.isSuccess($.queries.todos) ||
         $.queries.todos.waiting
       )
-        return $.model
+        return $.evolve({
+          retained: retainedResult($.queries.todos, $.model.retained),
+        })
       return $.evolve({
+        retained: $.queries.todos,
         blocked: false,
         reconciling: false,
         draft: null,
@@ -237,7 +251,7 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
         pending: null,
         selected: [],
         notice: `${count} task record(s) saved. Refreshing the saved page…`,
-      }).run(RefreshTodos.make({})),
+      }),
     FailedMutateTodos: ($, { reason }) =>
       $.evolve({
         saving: false,

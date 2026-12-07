@@ -15,11 +15,6 @@ export const View = Def.view((h, model) => {
     .class("catalog-panel")
     .attr("aria-label", "Projects and catalog")
     .children(
-      h.p
-        .class("muted")
-        .children(
-          "Browse projects, notes and tasks. Project membership is explicit; legacy labels remain separate. Nothing here starts work.",
-        ),
       FilterForm(h, model, model.loading || model.saving),
       model.filterError !== "" &&
         h.p.class("warning").attr("role", "alert").children(model.filterError),
@@ -45,7 +40,8 @@ export const View = Def.view((h, model) => {
             failureText[model.error],
             " No request was retried. Changes stay disabled until a successful refresh.",
           ),
-      model.loading && h.p.attr("role", "status").children("Loading catalog…"),
+      (model.loading || (model.snapshot === null && !model.readFailed)) &&
+        h.p.attr("role", "status").children("Loading catalog…"),
       model.saving && h.p.attr("role", "status").children("Saving catalog…"),
       (model.blocked || model.readFailed) &&
         model.page !== null &&
@@ -56,9 +52,7 @@ export const View = Def.view((h, model) => {
           h.h2.children("Catalog records"),
           h.p
             .attr("role", "status")
-            .children(
-              `${model.page.nodes.length} records on this page. Catalog revision ${model.page.revision}.`,
-            ),
+            .children(`${model.page.nodes.length} records`),
           model.page.nodes.length === 0 &&
             h.p.class("empty").children("No records match these filters."),
           model.page.nodes.map((node) =>

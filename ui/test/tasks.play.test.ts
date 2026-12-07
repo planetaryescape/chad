@@ -65,11 +65,6 @@ it.effect(
         yield* play
           .expect(HtmlLocator.role("heading", { name: firstTask.title }))
           .toExist()
-        yield* play
-          .expect(
-            Locator.text("More saved tasks are available on the next page."),
-          )
-          .toExist()
         yield* play.type(HtmlLocator.label("Search this page"), "host metrics")
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Review Sentry issue" }))

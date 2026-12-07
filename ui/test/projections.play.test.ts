@@ -155,16 +155,9 @@ it.effect(
         yield* play
           .expect(Locator.text("Scheduled: native timer accepted"))
           .toExist()
-        yield* play
-          .expect(Locator.text("not that investigation started or completed"))
-          .toExist()
         yield* play.click(HtmlLocator.role("button", { name: "Next alerts" }))
         yield* play.expect(Locator.text("Sentry page 2")).toExist()
-        yield* play
-          .expect(
-            Locator.text("This is not evidence that Sentry has no issues."),
-          )
-          .toExist()
+        yield* play.expect(Locator.text("No alerts on this page.")).toExist()
         yield* play.click(
           HtmlLocator.role("button", { name: "Refresh Sentry" }),
         )
@@ -187,6 +180,7 @@ it.effect(
           .toBeAbsent()
         expect(beforeValues).toEqual([
           null,
+          JSON.stringify(activityCursor),
           JSON.stringify(activityCursor),
           JSON.stringify(activityCursor),
           JSON.stringify(activityCursor),

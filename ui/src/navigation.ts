@@ -18,13 +18,3 @@ export const sections: ReadonlyArray<Section> = [
   "Host",
   "Sentry",
 ]
-
-export const descriptions: Record<Section, string> = {
-  Tasks: "Saved tasks, without a separate execution queue.",
-  Notes:
-    "Persistent Markdown reference material, separate from actionable tasks.",
-  Catalog: "Projects, tags and explicit relationships across saved work.",
-  Activity: "Persisted turn metadata, without prompt content.",
-  Host: "Mounted host metrics and configured data-volume observations.",
-  Sentry: "Admitted alert deliveries and native timer acceptance.",
-}

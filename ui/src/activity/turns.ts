@@ -10,23 +10,13 @@ const outcomeText: Record<NonNullable<ActivityTurn["outcome"]>, string> = {
 
 export const ActivityTurns = <M>(h: Html.H<M>, page: ActivityPage) =>
   h.div.class("projection-content").children(
-    h.p
-      .class("muted")
-      .children(
-        "Metadata only. Prompts and responses are not read. Unfinished means no recorded outcome, not proof that work is running or queued.",
-      ),
-    h.p.children(`${page.turns.length} turn records on this page.`),
     page.turns.length === 0 &&
-      h.p
-        .class("empty")
-        .children(
-          "No recorded turns on this page. This does not establish host or plugin health.",
-        ),
+      h.p.class("empty").children("No turns on this page."),
     h.div.class("record-list").children(
       page.turns.map((turn, index) =>
         h.article
           .key(`${turn.startedAt}:${index}`)
-          .class("read-card")
+          .class(`read-card turn outcome-${turn.outcome ?? "unfinished"}`)
           .children(
             h.h2.children(
               turn.outcome === null ? "Unfinished" : outcomeText[turn.outcome],

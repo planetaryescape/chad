@@ -1,8 +1,10 @@
-import { FailureReason, Operation } from "#domain/todo"
+import { FailureReason, Operation, TodoPage } from "#domain/todo"
 import { ListTodos } from "#queries/list-todos"
 import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
+import { AsyncResult } from "effect/reactivity"
+import { RefreshProps } from "../lifecycle/refresh.ts"
 import { Draft } from "./draft.ts"
 
 export const BatchAction = Schema.Literals([
@@ -41,6 +43,7 @@ export const TasksPanelMessage = UiSchema.TaggedEnum({
 })
 
 export const TasksPanelModel = Schema.Struct({
+  retained: AsyncResult.Schema({ success: TodoPage, error: FailureReason }),
   after: Schema.NullOr(Schema.String),
   history: Schema.Array(Schema.NullOr(Schema.String)),
   search: Schema.String,
@@ -57,12 +60,18 @@ export const TasksPanelModel = Schema.Struct({
 
 export const TasksPanelDef = Html.component({
   name: "TasksPanel",
+  props: RefreshProps,
   model: TasksPanelModel,
   message: TasksPanelMessage,
   queries: {
     todos: {
       query: ListTodos,
-      args: ({ model }) => ({ after: model.after }),
+      args: ({ model, props }) =>
+        props.active !== false &&
+        !model.saving &&
+        (!model.blocked || model.reconciling)
+          ? { after: model.after }
+          : undefined,
       onChange: () => TasksPanelMessage.ChangedTodos(),
     },
   },

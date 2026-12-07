@@ -4,6 +4,7 @@ import { Query } from "@effect/ui"
 import { Effect, Schema } from "effect"
 import { HttpClient } from "effect/http"
 import { readProjection } from "./read-projection.ts"
+import { refreshPolicy } from "../lifecycle/refresh.ts"
 
 export class ListSentry extends Query.Service<ListSentry>()(
   "chad-ui/ListSentry",
@@ -11,7 +12,7 @@ export class ListSentry extends Query.Service<ListSentry>()(
     args: { after: Schema.NullOr(Schema.String) },
     success: SentryPage,
     error: ReadFailure,
-    staleTime: "Infinity",
+    ...refreshPolicy,
   },
 ) {
   static readonly layer = this.toLayer(

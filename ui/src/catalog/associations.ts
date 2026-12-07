@@ -123,11 +123,7 @@ export const Associations = Def.fragment(
         .on("submit", Message.AttachedEdge())
         .children(
           h.h3.children("Add outgoing relationship"),
-          h.p
-            .class("muted")
-            .children(
-              `From ${entityKey(root)}. relates_to is symmetric; implements is task to note; depends_on is task to task.`,
-            ),
+          h.p.class("muted").children(`From ${entityKey(root)}`),
           h.label.children(
             h.span.children("Relationship kind"),
             h.select
