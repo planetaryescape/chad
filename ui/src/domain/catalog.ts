@@ -1,6 +1,5 @@
 import { UiSchema } from "@effect/ui"
 import { Schema } from "effect"
-import type * as Shared from "../../../src/plugins/todos/CatalogModel.ts"
 
 const Identifier = Schema.String.check(
   Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/),
@@ -22,7 +21,7 @@ const TagName = Schema.String.check(
 export const Entity = Schema.Struct({
   kind: Schema.Literals(["project", "note", "task"]),
   id: Identifier,
-}) satisfies Schema.Schema<Shared.Entity>
+})
 export type Entity = typeof Entity.Type
 export const Project = Schema.Struct({
   id: Identifier,
@@ -31,12 +30,12 @@ export const Project = Schema.Struct({
   state: Schema.Literals(["active", "archived"]),
   createdAt: Schema.Natural,
   updatedAt: Schema.Natural,
-}) satisfies Schema.Schema<Shared.Project>
+})
 const Relationship = Schema.Struct({
   kind: Schema.Literals(["relates_to", "implements", "depends_on"]),
   from: Entity,
   to: Entity,
-}) satisfies Schema.Schema<Shared.Relationship>
+})
 const Member = Schema.Struct({
   kind: Schema.Literals(["note", "task"]),
   id: Identifier,
@@ -60,7 +59,7 @@ export const Snapshot = Schema.Struct({
   legacyMappings: Schema.Array(
     Schema.Struct({ label: Identifier, projectId: Identifier }),
   ).check(Schema.isMaxLength(500)),
-}) satisfies Schema.Schema<Shared.Snapshot>
+})
 export type Snapshot = typeof Snapshot.Type
 const Node = Schema.Struct({
   entity: Entity,
@@ -79,12 +78,12 @@ const Node = Schema.Struct({
   projectIds: Schema.Array(Identifier),
   tagIds: Schema.Array(Identifier),
   revision: Revision,
-}) satisfies Schema.Schema<Shared.Node>
+})
 export const Page = Schema.Struct({
   revision: Revision,
   nodes: Schema.Array(Node),
   next: Schema.NullOr(Cursor),
-}) satisfies Schema.Schema<typeof Shared.Page.Type>
+})
 export type Node = (typeof Page.Type.nodes)[number]
 export const Neighborhood = Schema.Struct({
   revision: Revision,
@@ -92,7 +91,7 @@ export const Neighborhood = Schema.Struct({
   relationships: Schema.Array(Relationship),
   memberships: Schema.Array(Membership),
   truncated: Schema.Boolean,
-}) satisfies Schema.Schema<typeof Shared.Neighborhood.Type>
+})
 export const Filters = Schema.Struct({
   query: Schema.String,
   projectId: Schema.String,
@@ -120,7 +119,7 @@ export const QueryInput = Schema.Struct({
   legacyProject: Schema.optionalKey(Identifier),
   after: Schema.optionalKey(Cursor),
   limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
-}) satisfies Schema.Schema<Shared.Query>
+})
 export const queryInput = (filters: Filters, after: string | null) => ({
   limit: 50,
   state: filters.state,
