@@ -73,7 +73,7 @@ it("opens only the fixed visible command and never repeats an uncertain creation
   const createdBlock = "block:55555555-5555-4555-8555-555555555555"
   const id = "a".repeat(64)
   const fixture = `#!${process.execPath}
-import { appendFileSync, existsSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 const directory = dirname(process.argv[1])
 const args = process.argv.slice(2)
@@ -82,7 +82,7 @@ if (basename(process.argv[1]) === "docker") {
   if (args[0] !== "--remote=false") process.exit(2)
   if (["DOCKER_HOST", "DOCKER_CONTEXT", "CONTAINER_HOST", "CONTAINER_CONNECTION", "CONTAINERS_CONF", "PODMAN_CONNECTIONS_CONF"].some((key) => process.env[key] !== undefined)) process.exit(2)
   if (args[1] === "info") {
-    console.log(JSON.stringify({ version: "5.8.9", rootless: !existsSync(join(directory, "rootful")) }))
+    console.log(JSON.stringify({ version: existsSync(join(directory, "version")) ? readFileSync(join(directory, "version"), "utf8") : "5.8.9", rootless: !existsSync(join(directory, "rootful")) }))
   } else if (args[1] === "stop") {
     if (!existsSync(join(directory, "chad-desktop-start/stop.json")) ||
         args[2] !== "--time=10" || args[3] !== ${JSON.stringify(id)}) process.exit(3)
@@ -165,6 +165,16 @@ if (basename(process.argv[1]) === "docker") {
     const wrongIdentity = run("b".repeat(64))
     expect(wrongIdentity.error).toBeUndefined()
     expect(wrongIdentity.status).toBe(1)
+    writeFileSync(join(directory, "version"), "5.8.10")
+    const unsupported = run()
+    expect(unsupported.error).toBeUndefined()
+    expect(unsupported.status).toBe(1)
+    writeFileSync(join(directory, "version"), "5.8.11")
+    writeFileSync(join(directory, "rootful"), "")
+    const rootfulNewVersion = run()
+    expect(rootfulNewVersion.error).toBeUndefined()
+    expect(rootfulNewVersion.status).toBe(1)
+    unlinkSync(join(directory, "rootful"))
     const first = run()
     expect(first.error).toBeUndefined()
     expect(first.status).toBe(1)

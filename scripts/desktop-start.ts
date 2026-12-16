@@ -85,7 +85,7 @@ const Created = Schema.Struct({
   block_ids: Schema.Array(blockId),
 })
 const Engine = Schema.Struct({
-  version: Schema.Literal("5.8.9"),
+  version: Schema.Literals(["5.8.9", "5.8.11"]),
   rootless: Schema.Literal(true),
 })
 const engineFormat =
