@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto"
 import { dirname, join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { Effect, FileSystem, Schema } from "effect"
+import { Effect, FileSystem, Result, Schema } from "effect"
 import { Yaml } from "effect/encoding"
 import * as Messages from "./Messages.ts"
 
@@ -69,7 +69,12 @@ export const parse = (dir: string, text: string): Skill | Bad => {
   const fields = (() => {
     if (match === null) return undefined
     try {
-      return Schema.decodeUnknownOption(Fields)(Yaml.parse(match[1]!))
+      const parsed: unknown = Yaml.parse(match[1]!)
+      if (Result.isResult(parsed)) {
+        if (Result.isFailure(parsed)) return undefined
+        return Schema.decodeUnknownOption(Fields)(parsed.success)
+      }
+      return Schema.decodeUnknownOption(Fields)(parsed)
     } catch {
       return undefined
     }

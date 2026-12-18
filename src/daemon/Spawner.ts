@@ -138,7 +138,16 @@ export const layer = (
             Effect.mapError(inner.spawn(add(command)), clean),
             (handle) =>
               ChildProcessSpawner.makeHandle({
-                pid: handle.pid,
+                ...handle,
+                ...("exitStatus" in handle && Effect.isEffect(handle.exitStatus)
+                  ? {
+                      exitStatus: Effect.mapError(handle.exitStatus, (error) =>
+                        PlatformError.isPlatformError(error)
+                          ? clean(error)
+                          : error,
+                      ),
+                    }
+                  : {}),
                 exitCode: Effect.mapError(handle.exitCode, clean),
                 isRunning: Effect.mapError(handle.isRunning, clean),
                 kill: (options) => Effect.mapError(handle.kill(options), clean),
