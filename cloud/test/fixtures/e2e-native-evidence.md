@@ -71,5 +71,11 @@ in 76.98 seconds, including Cron/reset in 10.228 seconds:
 There is no fixture-created table, fixture authority, binding clear, or
 admission fallback.
 
+The first live deployment revealed that the former `ApplicationDatabase` binding
+contribution became JSON rather than a native D1 binding. Pool synthesis now
+checks the actual `d1` binding contribution and its source database identity,
+not merely the presence of a database resource in arbitrary binding data.
+It also requires the private pool's public hostname and previews to be disabled.
+
 Typechecks and pure synthesis are not runtime acceptance. Only a completed
 production-generated-pool scenario establishes its asserted runtime behavior.

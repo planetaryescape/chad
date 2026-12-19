@@ -45,6 +45,15 @@ const Namespace = Schema.Struct({
   className: Schema.String,
   storage: Schema.optionalKey(Schema.Literals(["sqlite", "legacy-kv"])),
 })
+const DatabaseBinding = Schema.Struct({
+  type: Schema.Literal("d1"),
+  name: Schema.Literal("DB"),
+  databaseId: Schema.Unknown,
+})
+const PrivatePool = Schema.Struct({
+  enabled: Schema.Literal(false),
+  previewsEnabled: Schema.Literal(false),
+})
 
 export const synthesizeProductionPool = (directory: string) =>
   Effect.gen(function* () {
@@ -62,7 +71,14 @@ export const synthesizeProductionPool = (directory: string) =>
       }),
     )
     return yield* Effect.gen(function* () {
-      const worker = compiled.output
+      const worker = compiled.resources[compiled.output.FQN]
+      if (!Cloudflare.isWorker(worker))
+        return yield* new SynthesisError({ reason: "MissingWorkerResource" })
+      const database = compiled.resources["WorkspaceDatabase"]
+      if (!Cloudflare.D1.isDatabase(database))
+        return yield* new SynthesisError({
+          reason: "MissingSharedDatabaseResource",
+        })
       const resource = compiled.resources["ChadCloud"]
       if (resource === undefined || resource.Type !== "Cluster.Pool") {
         return yield* new SynthesisError({ reason: "MissingPoolResource" })
@@ -95,8 +111,14 @@ export const synthesizeProductionPool = (directory: string) =>
       })
       const upstream = {
         [resource.FQN]: attributes,
+        [database.FQN]: { databaseId: "offline-acceptance-database" },
         ChadCloudGatewayToken: { text: Redacted.make("entities-proof") },
       }
+      const policy = yield* Output.evaluate(worker.Props.workersDev, upstream)
+      if (!Schema.is(PrivatePool)(policy))
+        return yield* new SynthesisError({
+          reason: "PublicPoolEndpointEnabled",
+        })
       const main = yield* Output.evaluate(worker.Props.main, upstream)
       if (main === undefined)
         return yield* new SynthesisError({ reason: "MissingGeneratedEntry" })
@@ -116,6 +138,24 @@ export const synthesizeProductionPool = (directory: string) =>
           return Option.isSome(parsed) ? [parsed.value] : []
         }),
       )
+      const databases = contributions.flatMap(({ data }) =>
+        (data.bindings ?? []).flatMap((binding) => {
+          const parsed = Schema.decodeUnknownOption(DatabaseBinding)(binding)
+          return Option.isSome(parsed) ? [parsed.value] : []
+        }),
+      )
+      const databaseBinding = databases[0]
+      if (databases.length !== 1 || databaseBinding === undefined)
+        return yield* new SynthesisError({
+          reason: "MissingSharedDatabaseBinding",
+        })
+      if (
+        (yield* Output.evaluate(databaseBinding.databaseId, upstream)) !==
+        "offline-acceptance-database"
+      )
+        return yield* new SynthesisError({
+          reason: "WrongSharedDatabaseBinding",
+        })
       const durableObjects = Object.fromEntries(
         namespaces.map((namespace) => [
           namespace.name,
@@ -183,19 +223,6 @@ export const synthesizeProductionPool = (directory: string) =>
           ? Redacted.value(environment.CLUSTER_ENV)
           : environment.CLUSTER_ENV,
       )
-      const application = compiled.bindings[worker.FQN]?.find((binding) =>
-        binding.sid.includes("ApplicationDatabase"),
-      )
-      const applicationBinding = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({ env: Schema.Struct({ DB: Schema.Unknown }) }),
-      )(application?.data)
-      if (
-        !Cloudflare.D1.isDatabase(applicationBinding.env.DB) ||
-        applicationBinding.env.DB.LogicalId !== "WorkspaceDatabase"
-      )
-        return yield* new SynthesisError({
-          reason: "MissingSharedDatabaseBinding",
-        })
       return {
         script:
           typeof entry.content === "string"

@@ -40,7 +40,11 @@ export default defineConfig({
         test: {
           name: "workers",
           include: ["test/**/*.test.ts"],
-          exclude: ["test/import-export.test.ts", "test/e2e-executor.test.ts"],
+          exclude: [
+            "test/import-export.test.ts",
+            "test/e2e-executor.test.ts",
+            "test/migrations-build.test.ts",
+          ],
           setupFiles: ["./test/setup.ts"],
         },
       },
@@ -48,7 +52,11 @@ export default defineConfig({
         test: {
           name: "node",
           environment: "node",
-          include: ["test/import-export.test.ts", "test/e2e-executor.test.ts"],
+          include: [
+            "test/import-export.test.ts",
+            "test/e2e-executor.test.ts",
+            "test/migrations-build.test.ts",
+          ],
         },
       },
     ],

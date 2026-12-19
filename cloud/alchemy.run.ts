@@ -45,9 +45,22 @@ export const makeStack = <
     },
     Effect.gen(function* () {
       const stage = yield* stageName
+      const migrations = yield* Build("DatabaseMigrations", {
+        command: "bun scripts/prepare-migrations.ts migrations dist/migrations",
+        cwd: ".",
+        outdir: "dist/migrations",
+        memo: {
+          include: [
+            "migrations/**/*.sql",
+            "migrations/meta/_journal.json",
+            "scripts/prepare-migrations.ts",
+          ],
+          lockfile: true,
+        },
+      })
       const database = yield* Cloudflare.D1.Database("WorkspaceDatabase", {
         name: `chad-${stage}-workspace`,
-        migrations: "./migrations",
+        migrations: migrations.outdir,
       })
       const pool = yield* makePool(database)
       const api = yield* PublicWorker(database, pool)

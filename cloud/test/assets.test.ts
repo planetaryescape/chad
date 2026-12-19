@@ -28,6 +28,7 @@ it("protects dashboard assets and strips credentials before the asset binding ho
   const assets = {
     fetch: async (request: Request) => {
       reads += 1
+      expect(new URL(request.url).pathname).toBe("/index.html")
       expect(request.headers.get("authorization")).toBeNull()
       expect(request.headers.get("cookie")).toBeNull()
       return new Response("<html></html>", {

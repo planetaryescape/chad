@@ -1,8 +1,61 @@
 # Cloud backend implementation progress
 
 Design: [approved cloud backend spec](./cloud-backend-spec.md).
-Status: implementation and local runtime acceptance complete; no Cloudflare
-deployment or live data handover.
+Status: implementation and local runtime acceptance complete; approved Cloudflare
+infrastructure deployed to `prod`. Live data handover has not started.
+
+## 20 December 2026: approved infrastructure deployment
+
+The initial deployment provisioned the new empty D1 database but stopped when
+Alchemy's SQL reader rejected Drizzle's metadata directory. Added the
+`DatabaseMigrations` build adapter without changing the published SQL or journal.
+Its filesystem tests verify byte-identical migrations with Alchemy's actual
+reader and rejection of invalid inventory, journal and stale output.
+
+The next deployment completed with the public API, dashboard assets, D1
+migrations and Cluster pool:
+
+- Public URL: `https://chad-prod-api.guideg6.workers.dev`.
+- D1: `chad-prod-workspace`, identity
+  `c47483f1-de8d-4236-8774-448aed2068fc`.
+- Eight migrations applied; zero registered machines, workspace tasks and
+  execution sessions at the initial read-only verification.
+- Owner API authentication passed; anonymous API and dashboard requests were
+  denied.
+
+Live verification also caught dashboard root resolution and an incorrectly
+serialized pool database binding. The follow-up maps authenticated `/` to
+`/index.html`, contributes a native D1 binding to the generated pool and
+explicitly disables its public hostname and previews. Generated-pool acceptance
+now checks the actual native binding and private endpoint policy.
+
+The correction deployment succeeded, and the unchanged `prod` plan reports
+`no changes`. Final read-only checks verified authenticated dashboard HTML, JS
+and CSS, owner machine listing and import status, anonymous rejection on the
+dashboard/API/MCP, native D1 bindings on both Workers and disabled pool hostname
+and previews. The database still has eight migrations and zero machines, tasks
+and sessions.
+
+MCP uses stateless protocol `2026-07-28`: `server/discover` and `tools/list`
+returned 200 and exposed 31 tools. Requests carry matching `Mcp-Method` and
+`MCP-Protocol-Version` headers plus protocol-version and client-capabilities
+metadata. Legacy `initialize` without that metadata is not the verification
+flow for this configured protocol.
+
+Follow-up validation passed the cloud static gate and frozen install, all 125
+workerd tests across 38 files, four generated-production-pool native scenarios,
+four export tests and two migration-build tests. The generated-pool scenarios
+completed together in 79.13 seconds. Evidence logs are retained locally under
+`~/.cache/chad-native-binding-*`, `~/.cache/chad-deploy-*` and
+`~/.cache/chad-live-*`; deployment logs do not contain owner credentials.
+
+The approved owner key stays in private, ignored `cloud/.env`; deployment state
+stays in protected `cloud/.alchemy`. Neither is committed. Cloudflare Access is
+not configured, so ordinary browser dashboard access remains locked. Owner
+bearer authentication is available.
+
+No live source export/import, machine registration, import release or existing
+responder switch is authorized by this infrastructure deployment.
 
 ## 18 December 2026: isolated Effect compatibility
 

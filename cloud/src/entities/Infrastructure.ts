@@ -93,6 +93,12 @@ export const makePool = Effect.fn("ChadCloud.makePool")(function* (
     Effect.provide(Layer.mergeAll(TimerLive, SessionLive, DirectoryLive)),
   )
   const worker = yield* Cloudflare.Worker("ChadCloudPool", {})
-  yield* worker.bind`ApplicationDatabase`({ env: { DB: database } })
+  yield* worker.bind`ApplicationDatabase`({
+    bindings: [{ type: "d1", name: "DB", databaseId: database.databaseId }],
+  })
+  worker.Props = {
+    ...worker.Props,
+    workersDev: { enabled: false, previewsEnabled: false },
+  }
   return worker
 })

@@ -1,5 +1,7 @@
 bun.lock
 ui/bun.lock
 cloud/bun.lock
+cloud/.alchemy
+cloud/.env
 ui/node_modules
 ui/dist

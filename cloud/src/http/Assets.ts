@@ -18,10 +18,8 @@ export const serveAssets = Effect.fn("DashboardAssets.serve")(function* (
   request: Request,
   assets: AssetBinding | undefined,
 ) {
-  if (
-    assets === undefined ||
-    !Schema.is(AssetPath)(new URL(request.url).pathname)
-  ) {
+  const url = new URL(request.url)
+  if (assets === undefined || !Schema.is(AssetPath)(url.pathname)) {
     return undefined
   }
   if (request.method !== "GET" && request.method !== "HEAD") {
@@ -33,10 +31,11 @@ export const serveAssets = Effect.fn("DashboardAssets.serve")(function* (
   const authenticated = yield* Authentication
   const credentials = yield* credentialsFromRequest(request)
   yield* authenticated.dashboard(credentials)
+  if (url.pathname === "/") url.pathname = "/index.html"
   return yield* Effect.tryPromise({
     try: () =>
       assets.fetch(
-        new Request(request.url, {
+        new Request(url, {
           method: request.method,
           redirect: "manual",
         }),
