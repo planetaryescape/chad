@@ -5,6 +5,12 @@ Date: 18 December 2026.
 Inspected source baseline: `1fb5356ab2acfa49b494b414281506572158db57`.
 Implementation evidence: [progress log](./cloud-backend-progress.md).
 
+Toolchain revision: the owner subsequently authorized Bun as the only package
+manager across the repository and released, current Effect dependencies instead
+of retaining the daemon's vendored snapshot. Earlier compatibility findings
+below record the investigation, not a requirement to retain obsolete pins.
+Infrastructure builds belong in Alchemy's resource graph.
+
 ## 1. Outcome and scope
 
 Move all durable state currently held in Chad's local SQLite database to a
@@ -42,7 +48,7 @@ to separate explicit approval.
 - Begin with bounded polling for assigned work and steering. Persistent
   connections are an optimization, not a correctness dependency.
 - Keep the existing Discord gateway on one designated machine initially.
-- Preserve the existing Node/Nix/pnpm application toolchain. Selecting Alchemy
+- Preserve the Node/Nix runtime toolchain, with Bun as the sole package manager. Selecting Alchemy
   does not implicitly authorize a package-manager migration.
 
 ### Non-goals

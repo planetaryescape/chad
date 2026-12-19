@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process"
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -18,28 +24,21 @@ writeFileSync(
       name: "chad-cloud-provider-compatibility",
       private: true,
       type: "module",
-      dependencies: {
-        alchemy: "2.0.0-beta.87",
-        "@alchemy.run/effect-cluster": "2.0.0-beta.87",
-        "@alchemy.run/cloudflare": "2.0.0-beta.87",
-        "@effect/platform-node": "4.2.0",
-        "@effect/platform-bun": "4.2.0",
-        "@effect/sql-d1": "4.2.0",
-        "@effect/sql-pg": "4.2.0",
-        effect: "4.2.0",
-        unenv: "2.0.0-rc.24",
-      },
-      devDependencies: {
-        typescript: "6.0.3",
-        "@types/node": "26.6.6",
-        tsx: "4.23.16",
-      },
+      dependencies: JSON.parse(
+        readFileSync(join(source, "cloud/package.json"), "utf8"),
+      ).dependencies,
+      devDependencies: JSON.parse(
+        readFileSync(join(source, "cloud/package.json"), "utf8"),
+      ).devDependencies,
+      overrides: JSON.parse(
+        readFileSync(join(source, "cloud/package.json"), "utf8"),
+      ).overrides,
     },
     null,
     2,
   ) + "\n",
 )
-writeFileSync(join(provider, "pnpm-workspace.yaml"), "packages: []\n")
+cpSync(join(source, "cloud/bunfig.toml"), join(provider, "bunfig.toml"))
 console.log(`Alchemy provider fixture: ${provider}`)
 
 const run = (command: string, args: ReadonlyArray<string>) => {
@@ -56,18 +55,10 @@ const run = (command: string, args: ReadonlyArray<string>) => {
   }
 }
 
-run("pnpm", [
-  "install",
-  "--ignore-scripts",
-  "--strict-peer-dependencies",
-  "--config.minimumReleaseAge=0",
-])
-run(process.execPath, [
-  "node_modules/typescript/bin/tsc",
-  "--project",
-  "tsconfig.json",
-])
-run(process.execPath, [
+run("bun", ["install", "--ignore-scripts"])
+run("bun", [join(source, "scripts/check-peers.ts"), provider])
+run("node", ["node_modules/typescript/bin/tsc", "--project", "tsconfig.json"])
+run("node", [
   "--import",
   "tsx",
   "--input-type=module",

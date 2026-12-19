@@ -1,0 +1,33 @@
+{
+  "name": "chad-latest-compatible-proof",
+  "private": true,
+  "type": "module",
+  "workspaces": [],
+  "dependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.87",
+    "@alchemy.run/effect-cluster": "2.0.0-beta.87",
+    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "@effect/sql-d1": "4.2.1",
+    "@effect/sql-pg": "4.2.1",
+    "alchemy": "2.0.0-beta.87",
+    "clanka": "0.30.0",
+    "drizzle-orm": "0.45.4",
+    "effect": "4.2.1",
+    "unenv": "2.0.0-rc.24"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261217.1",
+    "@effect/tsgo": "0.78.0",
+    "@types/bun": "1.4.5",
+    "@types/node": "26.6.12",
+    "@types/semver": "7.8.0",
+    "semver": "7.8.6",
+    "tsx": "4.23.16",
+    "typescript": "6.0.3",
+    "typescript7": "npm:typescript@7.1.2"
+  },
+  "overrides": {
+    "unenv": "2.0.0-rc.24"
+  }
+}

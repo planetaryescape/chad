@@ -1,0 +1,135 @@
+# Cloud-backed native executors
+
+The cloud backend owns application records in D1 and coordination in Effect
+Cluster Durable Objects. Registered native machines run model turns, tools and
+chat connections. Local files, credentials and process locks remain local.
+The separate Asphodel backend is unchanged.
+
+Implementation and local test results do not authorize deployment, reading the
+live SQLite database, importing records or restarting the current responder.
+See [implementation status](./cloud-backend-progress.md) before handover.
+
+## Install and validate
+
+Run commands from the repository root through Nix:
+
+```sh
+nix develop -c bun install --frozen-lockfile
+nix develop -c bun install --cwd ui --frozen-lockfile
+nix develop -c bun install --cwd cloud --frozen-lockfile
+nix develop -c bun scripts/check-peers.ts
+nix develop -c bun scripts/check-peers.ts ui
+nix develop -c bun scripts/check-peers.ts cloud
+nix develop -c bun run test
+nix develop -c bun run test:image
+nix develop -c bun run --cwd cloud test
+```
+
+Each install boundary has its own lockfile and compiler. Bun is the package
+manager; Node remains the daemon and test runtime.
+
+## Cloud configuration
+
+The Alchemy entrypoint is `cloud/alchemy.run.ts`. It declares D1 migrations, the
+private Cluster pool, the public API Worker and its authenticated dashboard
+assets. Dashboard compilation is an Alchemy build resource, not a separate
+pre-deploy shell step.
+
+Configure the owner API credential and dashboard origin through the deployment
+environment. Browser dashboard access also requires the matching Cloudflare
+Access issuer, audience and owner subject. Empty Access settings disable
+browser authentication; they do not make the dashboard public.
+
+The private pool gateway credential is server-only. Neither it nor the owner
+API credential belongs in dashboard assets or native executor environments.
+
+## Register machines
+
+An authenticated owner registers each machine through
+`POST /api/machines/register` with:
+
+```json
+{
+  "machineId": "desktop",
+  "name": "Desktop executor",
+  "capabilities": ["todos"]
+}
+```
+
+The response includes that machine's credential. Capture it in a private
+credential store without printing it in logs, chat or command history.
+Use a different identity and credential for every machine.
+
+The native daemon selects cloud mode when these variables are configured:
+
+- `CHAD_CLOUD_URL`: HTTPS public API origin. HTTP is accepted only for localhost.
+- `CHAD_CLOUD_MACHINE_ID`: the registered identity.
+- `CHAD_CLOUD_MACHINE_TOKEN`: that machine's credential, never the owner token.
+- `CHAD_CLOUD_WORKSPACE_ID`: the explicitly selected workspace for plugin state.
+
+Partial configuration fails closed. With none of these variables configured,
+the existing local daemon mode is unchanged.
+
+A machine that also runs chat ingress sets:
+
+- `CHAD_CLOUD_CONNECTOR_CONNECTIONS`: comma-separated configured connection IDs.
+
+The owner must designate each connection through
+`POST /api/connections/configure`, including its workspace, connector machine,
+connection ID, allowed actor IDs and expected policy revision. Local
+configuration alone grants no cloud connection authority.
+
+## Ownership and recovery
+
+Sessions stay assigned to a machine. An offline machine's work waits; another
+machine does not take it automatically. Explicit reassignment is fenced against
+unresolved attempts and pending cron work. Cancel pending cron work before
+reassigning its conversation; accepted work is not moved to the new machine.
+Owners can cancel a pending request through `POST /api/sessions/cancel-pending`
+with its `requestKey`.
+
+The chat gateway and session executor can be different machines. A cron job
+uses the conversation's existing session and history. Its target must match that
+session's assignment; changing a job must not silently move or fork the
+conversation. Reassign an existing conversation explicitly before targeting
+another executor.
+
+Cron definitions are shared workspace records with one explicit target machine
+per job. Cloudflare keeps the durable schedule; the assigned native machine runs
+the model and tools.
+
+The native executor holds its local process lock and reconciles an interrupted
+predecessor before resuming the same logical turn. Persisted checkpoints,
+history, usage and control receipts prevent successful work from being
+silently repeated after lost responses.
+
+Cloud mode does not start a local authoritative application SQLite store.
+Machine credentials authorize only machine-scoped operations. Workspace tool
+calls additionally carry a verified running execution reference.
+
+Chat resets are delivered to the assigned executor, including when a different
+machine handles the chat connection. The executor closes predecessor background
+resources before running reset hooks. An active predecessor finishes its
+`afterTurn` lifecycle before reset hooks and the successor's `beforeTurn`.
+
+## Local credentials and owner changes
+
+Secrets remain on their native machine. A request-secret form cannot save a
+credential on gateway A and resume a session assigned to executor B. Set the
+credential securely through the existing CLI on B, then send an ordinary
+continue message. No secret-value relay through the cloud is provided.
+
+Adding or removing an owner changes the local owner list only. An authorized
+owner must separately update the connection's cloud actor policy. A local owner
+removal is not confirmation that cloud access has been revoked.
+
+## Import and responder handover
+
+Follow [the import procedure](./cloud-import.md). A retained archive is not an
+operational migration. Normal application state must have a verified active
+mapping, and unknown or unsupported source records must block activation.
+
+Keep the old responder paused during the separately approved handover. Do not
+run two chat responders for the same connection while changing authority.
+Keep the source backup until the owner accepts reconciliation and the rollback
+boundary.

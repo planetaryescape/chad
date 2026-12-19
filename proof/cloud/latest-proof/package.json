@@ -1,0 +1,41 @@
+{
+  "name": "chad-latest-proof",
+  "private": true,
+  "type": "module",
+  "workspaces": [],
+  "dependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@alchemy.run/effect-cluster": "2.0.0-beta.88",
+    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "@effect/sql-d1": "4.2.1",
+    "@effect/sql-pg": "4.2.1",
+    "alchemy": "2.0.0-beta.88",
+    "clanka": "0.30.0",
+    "drizzle-orm": "0.45.4",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261216.1",
+    "@effect/tsgo": "0.78.0",
+    "@types/bun": "latest",
+    "@types/node": "26.6.12",
+    "@types/semver": "latest",
+    "semver": "latest",
+    "typescript": "7.1.2"
+  },
+  "overrides": {
+    "@distilled.cloud/acme": "1.0.0-rc.24",
+    "@distilled.cloud/aws": "1.0.0-rc.24",
+    "@distilled.cloud/aws4signer": "1.0.0-rc.24",
+    "@distilled.cloud/cloudflare": "1.0.0-rc.24",
+    "@distilled.cloud/core": "1.0.0-rc.24",
+    "@distilled.cloud/iceberg": "1.0.0-rc.24",
+    "@distilled.cloud/s3": "1.0.0-rc.24",
+    "@distilled.cloud/upload": "1.0.0-rc.24",
+    "unenv": "2.0.0-rc.24"
+  },
+  "patchedDependencies": {
+    "@alchemy.run/cloudflare-runtime@2.0.0-beta.88": "patches/cloudflare-runtime-distilled-rc24.patch"
+  }
+}

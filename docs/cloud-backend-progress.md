@@ -1,8 +1,8 @@
 # Cloud backend implementation progress
 
 Design: [approved cloud backend spec](./cloud-backend-spec.md).
-Status: compatibility/platform slice in progress; no cloud deployment or live
-data handover.
+Status: implementation and local runtime acceptance complete; no Cloudflare
+deployment or live data handover.
 
 ## 18 December 2026: isolated Effect compatibility
 
@@ -90,7 +90,159 @@ one-off value. Restoring only that temporary mutation makes it pass again.
 The red/green logs are `~/chad-cloud-redaction-red-20261218.log` and
 `~/chad-cloud-redaction-green-20261218.log`. No live data or credentials were used.
 
-Not yet verified: workerd restart, persisted-message deduplication, delayed
-delivery, timer storage/mailbox recovery, cloud authentication, data conversion,
-or live application behavior with the released dependencies. Image tests have
-not run. The source checkout's vendored dependency catalog is unchanged.
+At that milestone, workerd restart, persisted-message deduplication, delayed
+delivery, timer storage/mailbox recovery, cloud authentication and data
+conversion were not verified. Image tests have not run. The source checkout's
+vendored dependency catalog is unchanged.
+
+## Cloud implementation in progress
+
+The isolated `cloud/` package now uses the maintained
+`@cloudflare/vitest-plugin@1.13.0` with Vitest 5.1.0. The initially inspected
+`@cloudflare/vitest-pool-workers@0.23.0` is deprecated and uses an older
+Miniflare runtime. This is a tooling correction, not a runtime compatibility
+override.
+
+The first generated Drizzle migration includes workspace and execution tables.
+Real workerd tests pass six workspace scenarios and five authentication/input
+scenarios. These cover competing revisioned writes, rollback, record
+conversion, identity separation, revocation, secret redaction and bounded
+streamed JSON requests. Evidence: `~/chad-cloud-tests.log` and
+`~/chad-cloud-auth-tests.log`.
+
+Subsequent targeted runs pass seven execution scenarios and three HTTP scenarios,
+including the actual public Worker composition. The timer suite passes eleven
+real workerd scenarios covering persisted delivery, delayed delivery, eviction and
+hard restart at each scheduling checkpoint. Evidence:
+`~/chad-cloud-http-execution-tests.log` and `~/chad-cloud-tests-2.log`.
+
+Additional verified seams include scoped plugin/connector persistence, retained
+archives, actual RSA Access JWT verification, cross-request public-key caching,
+authenticated dashboard assets and cancellation cleanup for stalled input
+streams. The latter uses a demand-driven stream fixture, not a timer.
+
+The full gates are not yet green: schemas and native/import integration remain
+under active development. Earlier whole-suite failures must be rerun against the
+final generated migrations before claiming completion. Dashboard builds are now
+an Alchemy `Build` resource consumed by Worker assets, not chained package
+scripts.
+
+The previously pending work, through `53aa106`, was pushed to `origin/main`.
+No account changes, deployment, live database reads/imports or responder
+handover were performed.
+
+## Bun migration and integrated runtime verification
+
+The active dependency graph now uses published Effect 4.2.1 and Clanka 0.30.0.
+Bun 1.4.5 is the sole package manager, including the Nix environment, CI, image
+build and plugin installation. Node remains the daemon and test runtime.
+Root, UI and cloud retain independent frozen Bun lockfiles. Root and UI use
+TypeScript 7.0.2 with the supported Effect compiler patch; cloud uses
+TypeScript 6.0.3. Required and present optional physical peers pass the explicit
+peer gate. The rejected newer provider graph and selected versions are recorded
+in [the compatibility evidence](../proof/cloud/latest-compatibility.md).
+
+Verified integration evidence:
+
+- The separate-process native executor scenario uses real Miniflare D1 and a
+  private Cluster pool service binding. It survives native SIGKILL and cloud
+  restart, restores committed history and usage, reconciles lost checkpoint and
+  completion responses, and does not rerun completed work.
+- Six workspace scenarios pass alongside that cross-process scenario.
+- Sixteen Cluster runtime scenarios pass, including timer restart checkpoints,
+  machine-scoped scheduling and steering/stop/reset receipt replay.
+- Fourteen execution and activity scenarios pass after adding canonical thread
+  identity and original request payload to execution snapshots.
+- Managed MCP responses preserve resource scope through delayed completion,
+  failure and cancellation. The actual public Worker abort test passes.
+- Public Worker authorization, input, Access, dashboard assets and unavailable
+  private-pool boundaries pass. An unavailable pool does not enable direct-D1
+  session coordination.
+- Real connector admission tests cover concurrent duplicate ingress, source and
+  attachment metadata, steering, completed-message replay, stop and reset.
+
+These results do not yet establish complete native daemon composition or safe
+operational import activation. Those integrations remain under development,
+and the complete final root, cloud and image gates must be rerun after they
+freeze. Earlier root evidence was 240 passing tests, UI evidence was 20 passing
+tests plus typecheck and production build. Those counts are not a final gate
+for subsequently added native composition files.
+
+A subsequent integrated default-daemon run passes 247 tests across 107 files.
+The complete cloud suite passes 78 tests across 24 files. New generic plugin
+admission, background timer access, scoped native activity, import gating and
+the synthesized production-pool proof were still being added after these runs.
+The existing cross-process proof uses a fixture pool, not Alchemy's generated
+production entrypoint, so it is not evidence for that entrypoint's wiring.
+
+The container regression subsequently passes all eight scenarios. After wiring
+the owner import routes and durable application gate into the public Worker,
+eight public routing scenarios pass, including plugin admission without an
+active execution, receipt replay across reset, cancellation and pool outage.
+
+The state inventory audit found that the earlier importer rejected populated
+sessions, history, turns and timers. It also found normal large image and plugin
+records above its limits. This is an acceptance blocker, not a completed
+migration. Operational execution and timer import adapters, consumed-event
+receipts, large plugin values and bounded import transport are being integrated.
+The final full-suite results must cover these additions before handover.
+
+No deployment, live source export/import, credential changes or responder
+handover has occurred.
+
+## 19 December 2026: integrated application state and native execution
+
+Operational import now covers execution history, original turn identities,
+continuations, workspace records, plugin values, connector state, notices and
+shared cron definitions. Prepared HTTP import combines 10 MiB history with a
+1 MiB plugin value and ordinary application records, using bounded pages and
+standard coverage receipts. Missing coverage prevents activation.
+
+The actual Alchemy-generated production pool passes the original three runtime
+scenarios: native import and Gate release, 10 MiB crash/recovery, and two-machine
+timer isolation. These use persisted local D1 and real Native/Clanka composition
+where specified, with official ChatTest only at the external chat boundary.
+See [the exact acceptance boundaries](../cloud/test/fixtures/e2e-native-evidence.md).
+
+Recent full local gates pass:
+
+- Root: 264 tests across 113 files, build and TypeScript check.
+- Cloud workerd: 125 tests across 38 files.
+- Dashboard: 20 tests, TypeScript check and production build.
+- Container: eight scenarios.
+- Installed physical peer checks for all three package boundaries.
+- Root and cloud lint, plus repository-wide formatting.
+
+Logs are retained under `~/.cache/chad-final-*`, with dashboard evidence in
+`~/.cache/chad-ui-gate-resumed.log`.
+
+The full-cloud run exposed an unsafe dependency-composition collision: an import
+adapter constructed the same PluginTurns layer with local Sessions while public
+routes required private-pool Sessions. Public import targets now accept explicitly
+provided services and share the public authority. The pool-outage regression
+verifies a real binding call, HTTP 503 and no admitted work.
+
+Idle background-task changes now persist independently of foreground checkpoints.
+Task revision and producer incarnation prevent delayed checkpoints from restoring
+completed tasks. The assigned current machine alone can update this metadata.
+
+New reset pagination requires append-only migration
+`0007_petite_meteorite.sql`. Command tests now use generated migrations rather than
+creating missing tables themselves.
+
+All four generated-production-pool scenarios now pass together in 76.98 seconds:
+`~/.cache/chad-production-four-final-20261219.log`. The added shared-Cron scenario
+uses gateway A and executor B, chooses the trusted imported C2 connection over a
+C1 hint without forking, and verifies actual D1 task metadata. Active and idle
+resets close real background processes, run hooks once without an extra model
+turn, and preserve `after-end -> reset -> successor beforeTurn` ordering.
+
+The initial ordering failure was a fixture assumption, not a native runtime bug:
+plugin `afterTurn` queues work asynchronously, so foreground success may arrive
+before the hook finishes. The corrected fixture observes hook order separately
+and supplies the same reset handler to turn preparation and polling, matching
+the actual Daemon composition.
+
+The owner approved the final push including the repository's existing automatic
+image-publication workflow. That approval does not authorize Cloudflare deployment,
+live source reads/imports, credential changes or responder handover.

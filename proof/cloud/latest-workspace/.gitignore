@@ -1,0 +1,5 @@
+node_modules/
+cloud/node_modules/
+cloud/cloud-src/
+previous/
+*.log

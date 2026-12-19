@@ -1,0 +1,51 @@
+[
+  {
+    "name": "peer-audit",
+    "argv": ["bun", "audit-peers.ts"],
+    "exitCode": 0,
+    "stdout": "{\n  \"manifests\": 206,\n  \"requiredChecks\": 44,\n  \"optionalPresentChecks\": 25,\n  \"effectVersions\": [\n    \"4.2.1\"\n  ],\n  \"distilledVersions\": [\n    \"@distilled.cloud/acme@1.0.0-rc.20\",\n    \"@distilled.cloud/aws4signer@1.0.0-rc.20\",\n    \"@distilled.cloud/aws@1.0.0-rc.20\",\n    \"@distilled.cloud/cloudflare@1.0.0-rc.20\",\n    \"@distilled.cloud/core@1.0.0-rc.20\",\n    \"@distilled.cloud/iceberg@1.0.0-rc.20\",\n    \"@distilled.cloud/s3@1.0.0-rc.20\"\n  ],\n  \"failures\": []\n}\n",
+    "stderr": ""
+  },
+  {
+    "name": "typescript6",
+    "argv": ["bun", "run", "tsc", "--noEmit"],
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "typescript7",
+    "argv": ["bun", "node_modules/typescript7/bin/tsc", "--noEmit"],
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "bun-runtime",
+    "argv": ["bun", "entity-proof.ts"],
+    "exitCode": 0,
+    "stdout": "{\"cloudflareWorker\":\"function\",\"durableObjectPool\":\"function\",\"effectRuntime\":\"ok\",\"nativeAgent\":\"object\",\"session\":\"object\",\"timer\":\"object\",\"directory\":\"object\",\"makePool\":\"function\"}\n",
+    "stderr": ""
+  },
+  {
+    "name": "node-runtime",
+    "argv": ["node", "--import", "tsx", "entity-proof.ts"],
+    "exitCode": 0,
+    "stdout": "{\"cloudflareWorker\":\"function\",\"durableObjectPool\":\"function\",\"effectRuntime\":\"ok\",\"nativeAgent\":\"object\",\"session\":\"object\",\"timer\":\"object\",\"directory\":\"object\",\"makePool\":\"function\"}\n",
+    "stderr": ""
+  },
+  {
+    "name": "capnp-codegen",
+    "argv": ["bun", "capnp-codegen.ts"],
+    "exitCode": 0,
+    "stdout": "{\"typescript\":\"6.0.3\",\"files\":[\"proof.ts\"]}\n",
+    "stderr": ""
+  },
+  {
+    "name": "distilled-api",
+    "argv": ["bun", "api-comparison.ts", "../latest-proof/artifacts"],
+    "exitCode": 0,
+    "stdout": "{\"name\":\"@distilled.cloud/acme\",\"declarationsCompared\":9,\"declarationsChanged\":2,\"exportsAdded\":0,\"exportsRemoved\":0}\n{\"name\":\"@distilled.cloud/aws\",\"declarationsCompared\":516,\"declarationsChanged\":269,\"exportsAdded\":0,\"exportsRemoved\":0}\n{\"name\":\"@distilled.cloud/aws4signer\",\"declarationsCompared\":3,\"declarationsChanged\":1,\"exportsAdded\":0,\"exportsRemoved\":0}\n{\"name\":\"@distilled.cloud/cloudflare\",\"declarationsCompared\":143,\"declarationsChanged\":98,\"exportsAdded\":23,\"exportsRemoved\":23}\n{\"name\":\"@distilled.cloud/core\",\"declarationsCompared\":52,\"declarationsChanged\":5,\"exportsAdded\":0,\"exportsRemoved\":0}\n{\"name\":\"@distilled.cloud/iceberg\",\"declarationsCompared\":9,\"declarationsChanged\":2,\"exportsAdded\":0,\"exportsRemoved\":0}\n{\"name\":\"@distilled.cloud/s3\",\"declarationsCompared\":55,\"declarationsChanged\":8,\"exportsAdded\":0,\"exportsRemoved\":0}\n",
+    "stderr": ""
+  }
+]

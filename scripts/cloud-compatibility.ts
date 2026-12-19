@@ -1,11 +1,5 @@
 import { spawnSync } from "node:child_process"
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -13,7 +7,7 @@ import { fileURLToPath } from "node:url"
 const source = fileURLToPath(new URL("..", import.meta.url))
 const parent = join(homedir(), ".cache/chad/cloud-compatibility")
 mkdirSync(parent, { recursive: true })
-const fixture = mkdtempSync(join(parent, "effect-4.2.0-"))
+const fixture = mkdtempSync(join(parent, "released-effect-"))
 const entries = [
   "src",
   "test",
@@ -27,6 +21,8 @@ const entries = [
   "proof",
   "vendor",
   "package.json",
+  "bun.lock",
+  "bunfig.toml",
   "tsconfig.json",
   "tsconfig.build.json",
   "tsdown.config.ts",
@@ -41,11 +37,10 @@ for (const entry of entries) {
   cpSync(join(source, entry), join(fixture, entry), { recursive: true })
 }
 
-const workspace = readFileSync(
-  join(source, "pnpm-workspace.yaml"),
-  "utf8",
-).replace(/file:vendor\/[a-z-]+\.tgz/g, '"4.2.0"')
-writeFileSync(join(fixture, "pnpm-workspace.yaml"), workspace)
+mkdirSync(join(fixture, "cloud"))
+for (const entry of ["package.json", "bunfig.toml"]) {
+  cpSync(join(source, "cloud", entry), join(fixture, "cloud", entry))
+}
 writeFileSync(join(fixture, ".gitignore"), "node_modules/\ndist/\nplugins/\n")
 
 console.log(`Compatibility fixture: ${fixture}`)
@@ -65,23 +60,11 @@ const run = (command: string, args: ReadonlyArray<string>) => {
 }
 
 run("git", ["init", "--quiet"])
-run("pnpm", [
-  "install",
-  "--ignore-scripts",
-  "--strict-peer-dependencies",
-  "--config.minimumReleaseAge=0",
-])
-run("pnpm", ["build"])
-run("pnpm", ["exec", "tsc", "--noEmit"])
-run("pnpm", ["test"])
-console.log(`Effect 4.2.0 compatibility passed: ${fixture}`)
-run("pnpm", [
-  "exec",
-  "vitest",
-  "run",
-  "--config",
-  "proof/cloud/vitest.config.ts",
-])
-run(process.execPath, [
-  join(fixture, "scripts/cloud-provider-compatibility.ts"),
-])
+run("bun", ["install", "--frozen-lockfile"])
+run("bun", ["scripts/check-peers.ts"])
+run("bun", ["run", "build"])
+run("bun", ["run", "tsc", "--noEmit"])
+run("bun", ["run", "test"])
+console.log(`Released Effect compatibility passed: ${fixture}`)
+run("bun", ["run", "vitest", "run", "--config", "proof/cloud/vitest.config.ts"])
+run("bun", [join(fixture, "scripts/cloud-provider-compatibility.ts")])

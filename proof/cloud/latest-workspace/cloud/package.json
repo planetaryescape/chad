@@ -1,0 +1,20 @@
+{
+  "name": "chad-latest-workspace-cloud-proof",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.87",
+    "@alchemy.run/effect-cluster": "2.0.0-beta.87",
+    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "@effect/sql-d1": "4.2.1",
+    "@effect/sql-pg": "4.2.1",
+    "alchemy": "2.0.0-beta.87",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261217.1",
+    "typescript": "7.0.2"
+  }
+}

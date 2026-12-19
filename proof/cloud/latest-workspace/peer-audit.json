@@ -1,0 +1,92 @@
+{
+  "manifests": 230,
+  "requiredChecks": 45,
+  "optionalPresentChecks": 27,
+  "effectVersions": ["4.2.1"],
+  "distilledVersions": [
+    "@distilled.cloud/acme@1.0.0-rc.20",
+    "@distilled.cloud/aws4signer@1.0.0-rc.20",
+    "@distilled.cloud/aws@1.0.0-rc.20",
+    "@distilled.cloud/cloudflare@1.0.0-rc.20",
+    "@distilled.cloud/core@1.0.0-rc.20",
+    "@distilled.cloud/iceberg@1.0.0-rc.20",
+    "@distilled.cloud/s3@1.0.0-rc.20"
+  ],
+  "failures": [
+    {
+      "package": "capnp-es@0.0.16",
+      "peer": "typescript",
+      "declared": "^5.7.3 || ^6.0.0",
+      "installed": "7.0.2",
+      "optional": true
+    }
+  ],
+  "physicalResolutions": [
+    {
+      "requester": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/vite",
+      "name": "rolldown",
+      "path": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/vite/node_modules/rolldown/package.json",
+      "version": "1.5.1"
+    },
+    {
+      "requester": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/tsdown",
+      "name": "typescript",
+      "path": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/typescript/package.json",
+      "version": "7.0.2"
+    },
+    {
+      "requester": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/tsdown",
+      "name": "rolldown",
+      "path": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/tsdown/node_modules/rolldown/package.json",
+      "version": "1.5.1"
+    },
+    {
+      "requester": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/tsdown/node_modules/rolldown-plugin-dts",
+      "name": "rolldown",
+      "path": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/tsdown/node_modules/rolldown/package.json",
+      "version": "1.5.1"
+    },
+    {
+      "requester": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/tsdown/node_modules/rolldown-plugin-dts",
+      "name": "typescript",
+      "path": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/typescript/package.json",
+      "version": "7.0.2"
+    },
+    {
+      "requester": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/alchemy",
+      "name": "rolldown",
+      "path": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/rolldown/package.json",
+      "version": "1.2.16"
+    },
+    {
+      "requester": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/capnp-es",
+      "name": "typescript",
+      "path": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/typescript/package.json",
+      "version": "7.0.2"
+    },
+    {
+      "requester": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/@alchemy.run/cloudflare-runtime",
+      "name": "rolldown",
+      "path": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/rolldown/package.json",
+      "version": "1.2.16"
+    },
+    {
+      "requester": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/@alchemy.run/node-utils",
+      "name": "rolldown",
+      "path": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/rolldown/package.json",
+      "version": "1.2.16"
+    },
+    {
+      "requester": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/@alchemy.run/cloudflare",
+      "name": "rolldown",
+      "path": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/rolldown/package.json",
+      "version": "1.2.16"
+    },
+    {
+      "requester": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/@alchemy.run/docker",
+      "name": "rolldown",
+      "path": "/home/guidefari/source/oss/chad/proof/cloud/latest-workspace/node_modules/rolldown/package.json",
+      "version": "1.2.16"
+    }
+  ]
+}

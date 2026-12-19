@@ -6,18 +6,18 @@ World: **Engraved Note**. The private dashboard is an intaglio note issued to it
 
 Defined in `ui/src/styles/shell.css` on `:root`. Older token names (`--canvas`, `--raised`, `--attention`) alias the new ones so other panels inherit the world.
 
-| Token | Value | Job |
-| --- | --- | --- |
-| `--paper` | `#e3e8e0` | page ground (cool green-grey security paper, faint 4px line texture) |
-| `--slip` | `#f2f5ef` | cards, sheets, inputs |
-| `--ink` | `#15201b` | text, primary buttons, pressed toggles |
-| `--rail` | `#16221d` | navigation rail (inverted plate) |
-| `--line` | `#a9b5ad` | hairlines between records |
-| `--rule` | `#2c3b34` | 3px double rules under headers |
-| `--muted` | `#4a5952` | secondary text (6:1 on paper) |
-| `--accent` | `#1b5560` | plate teal: links, project names, selection, focus |
-| `--seal` | `#a3311a` | vermilion: only what needs the owner (waiting, failures, pressure, stale) |
-| `--settled` | `#2c6342` | done, answered, success notices |
+| Token       | Value     | Job                                                                       |
+| ----------- | --------- | ------------------------------------------------------------------------- |
+| `--paper`   | `#e3e8e0` | page ground (cool green-grey security paper, faint 4px line texture)      |
+| `--slip`    | `#f2f5ef` | cards, sheets, inputs                                                     |
+| `--ink`     | `#15201b` | text, primary buttons, pressed toggles                                    |
+| `--rail`    | `#16221d` | navigation rail (inverted plate)                                          |
+| `--line`    | `#a9b5ad` | hairlines between records                                                 |
+| `--rule`    | `#2c3b34` | 3px double rules under headers                                            |
+| `--muted`   | `#4a5952` | secondary text (6:1 on paper)                                             |
+| `--accent`  | `#1b5560` | plate teal: links, project names, selection, focus                        |
+| `--seal`    | `#a3311a` | vermilion: only what needs the owner (waiting, failures, pressure, stale) |
+| `--settled` | `#2c6342` | done, answered, success notices                                           |
 
 ## Type
 

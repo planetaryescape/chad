@@ -1,0 +1,8 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -782,3 +782,3 @@
+   "peerDependencies": {
+-    "@distilled.cloud/cloudflare": "1.0.0-rc.23",
++    "@distilled.cloud/cloudflare": "1.0.0-rc.24",
+     "@effect/platform-bun": "~4.2.0",

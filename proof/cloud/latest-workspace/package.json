@@ -1,0 +1,25 @@
+{
+  "name": "chad-latest-workspace-proof",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "cloud"
+  ],
+  "dependencies": {
+    "clanka": "0.30.0",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.78.0",
+    "rolldown": "1.2.16",
+    "semver": "7.8.6",
+    "tsdown": "0.23.10",
+    "vite": "8.4.4",
+    "typescript": "7.0.2"
+  },
+  "overrides": {
+    "unenv": "2.0.0-rc.24",
+    "capnp-es>typescript": "6.0.3"
+  }
+}

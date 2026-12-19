@@ -1,0 +1,25 @@
+{
+  "manifests": 203,
+  "requiredChecks": 47,
+  "optionalPresentChecks": 25,
+  "effectVersions": ["4.2.1"],
+  "distilledVersions": [
+    "@distilled.cloud/acme@1.0.0-rc.24",
+    "@distilled.cloud/aws4signer@1.0.0-rc.24",
+    "@distilled.cloud/aws@1.0.0-rc.24",
+    "@distilled.cloud/cloudflare@1.0.0-rc.24",
+    "@distilled.cloud/core@1.0.0-rc.24",
+    "@distilled.cloud/iceberg@1.0.0-rc.24",
+    "@distilled.cloud/s3@1.0.0-rc.24",
+    "@distilled.cloud/upload@1.0.0-rc.24"
+  ],
+  "failures": [
+    {
+      "package": "capnp-es@0.0.17",
+      "peer": "typescript",
+      "declared": "^5.7.3 || ^6.0.0",
+      "installed": "7.1.2",
+      "optional": true
+    }
+  ]
+}
