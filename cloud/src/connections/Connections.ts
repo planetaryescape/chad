@@ -1,0 +1,164 @@
+import { and, eq } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/d1"
+import { Context, Effect, Layer } from "effect"
+import * as P from "../execution/Protocol.ts"
+import type { Failure } from "../execution/Errors.ts"
+import { ConnectionStore } from "../persistence/ConnectionStore.ts"
+import * as M from "../persistence/Model.ts"
+import { D1Binding } from "../storage/D1.ts"
+import * as C from "./Model.ts"
+import { connectionPolicies } from "./schema.ts"
+import * as PluginTurns from "./PluginTurns.ts"
+import { Admission, Receive, type Receipt } from "./Admission.ts"
+import * as ImportedReceipts from "./ImportedReceipts.ts"
+
+export class Connections extends Context.Service<
+  Connections,
+  {
+    readonly configure: (
+      input: typeof C.Configure.Type,
+    ) => Effect.Effect<typeof C.Policy.Type, M.PersistenceError>
+    readonly ingest: (
+      machineId: P.MachineId,
+      input: typeof C.Incoming.Type,
+    ) => Effect.Effect<Receipt, M.PersistenceError | Failure>
+  }
+>()("chad/cloud/connections/Connections") {}
+
+const identity = (parts: ReadonlyArray<string>) =>
+  Effect.tryPromise({
+    try: async () => {
+      const bytes = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(JSON.stringify(parts)),
+      )
+      return Array.from(new Uint8Array(bytes), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join("")
+    },
+    catch: () => new M.PersistenceError({ reason: "storage" }),
+  })
+
+export const layer = Layer.effect(
+  Connections,
+  Effect.gen(function* () {
+    const binding = yield* D1Binding
+    const db = drizzle(binding)
+    const store = yield* ConnectionStore
+    const turns = yield* PluginTurns.PluginTurns
+    const admission = yield* Admission
+    const configure = Effect.fn("Connections.configure")(function* (
+      raw: typeof C.Configure.Type,
+    ) {
+      const input = yield* M.decode(C.Configure, raw)
+      yield* store.designate(
+        { workspaceId: input.workspaceId, connectorId: input.connectorId },
+        { connectionId: input.connectionId },
+      )
+      const values = {
+        workspaceId: input.workspaceId,
+        connectionId: input.connectionId,
+        actorIds: JSON.stringify(input.actorIds),
+        revision: input.expectedRevision + 1,
+      }
+      const rows = yield* M.query(() =>
+        input.expectedRevision === 0
+          ? db
+              .insert(connectionPolicies)
+              .values(values)
+              .onConflictDoNothing()
+              .returning()
+          : db
+              .update(connectionPolicies)
+              .set(values)
+              .where(
+                and(
+                  eq(connectionPolicies.workspaceId, input.workspaceId),
+                  eq(connectionPolicies.connectionId, input.connectionId),
+                  eq(connectionPolicies.revision, input.expectedRevision),
+                ),
+              )
+              .returning(),
+      )
+      if (rows[0] === undefined)
+        return yield* new M.PersistenceError({ reason: "conflict" })
+      return yield* M.decode(C.Policy, { ...values, actorIds: input.actorIds })
+    })
+    const ingest = Effect.fn("Connections.ingest")(function* (
+      machineId: P.MachineId,
+      raw: typeof C.Incoming.Type,
+    ) {
+      const input = yield* M.decode(C.Incoming, raw)
+      yield* store.get(
+        { workspaceId: input.workspaceId, connectorId: machineId },
+        {
+          connectionId: input.connectionId,
+          shardId: "authorization",
+        },
+      )
+      const rows = yield* M.query(() =>
+        db
+          .select()
+          .from(connectionPolicies)
+          .where(
+            and(
+              eq(connectionPolicies.workspaceId, input.workspaceId),
+              eq(connectionPolicies.connectionId, input.connectionId),
+            ),
+          )
+          .limit(1),
+      )
+      if (rows[0] === undefined)
+        return yield* new M.PersistenceError({ reason: "forbidden" })
+      const policy = yield* M.decode(
+        C.Policy,
+        {
+          ...rows[0],
+          actorIds: yield* M.readJson(
+            C.Policy.fields.actorIds,
+            rows[0].actorIds,
+          ),
+        },
+        "corrupt_store",
+      )
+      if (!policy.actorIds.includes(input.actorId))
+        return yield* new M.PersistenceError({ reason: "forbidden" })
+      const message = yield* identity([
+        input.workspaceId,
+        input.connectionId,
+        input.messageId,
+      ])
+      const session = yield* turns.ingress(machineId, input)
+      const imported = yield* ImportedReceipts.lookup(
+        session.machineId,
+        session,
+        input,
+      ).pipe(Effect.provideService(D1Binding, binding))
+      if (imported !== null) return imported
+      return yield* admission.receive(
+        yield* M.decode(Receive, {
+          sessionId: session.sessionId,
+          machineId: session.machineId,
+          ...(input.command === undefined ? {} : { command: input.command }),
+          requestKey: `chat-message:${message}`,
+          turnId: `chat-turn:${message}`,
+          payload: {
+            _tag: "Message",
+            source: `chat:${input.connectionId}`,
+            text: input.text,
+            metadata: C.ChatSource.make({
+              version: 1,
+              connection: input.connectionId,
+              platform: input.platform ?? "discord",
+              threadId: input.threadId,
+              messageId: input.messageId,
+              actorId: input.actorId,
+              attachments: input.attachments ?? [],
+            }),
+          },
+        }),
+      )
+    })
+    return Connections.of({ configure, ingest })
+  }),
+).pipe(Layer.provide(PluginTurns.layer))

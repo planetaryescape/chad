@@ -1,0 +1,88 @@
+import { Effect, Schema } from "effect"
+import { Authentication, AuthenticationError } from "../auth/Authentication.ts"
+import { credentialsFromRequest } from "../auth/Http.ts"
+import * as P from "../execution/Protocol.ts"
+import { jsonInput } from "../http/Input.ts"
+import { Connections } from "./Connections.ts"
+import * as C from "./Model.ts"
+
+export const makeConnectionsHandler = Effect.gen(function* () {
+  const auth = yield* Authentication
+  const connections = yield* Connections
+  return Effect.fn("ConnectionsHttp.handle")(function* (request: Request) {
+    const path = new URL(request.url).pathname
+    if (
+      path !== "/api/connections/configure" &&
+      path !== "/api/connections/ingest"
+    )
+      return undefined
+    return yield* Effect.gen(function* () {
+      const credentials = yield* credentialsFromRequest(request)
+      if (request.method !== "POST")
+        return Response.json(
+          { error: { reason: "method_not_allowed" } },
+          { status: 405 },
+        )
+      if (path === "/api/connections/configure") {
+        yield* auth.owner(credentials)
+        return Response.json(
+          yield* connections.configure(
+            yield* jsonInput(request, C.Configure, 128 * 1024),
+          ),
+        )
+      }
+      const principal = yield* auth.machine(credentials)
+      if (principal._tag !== "Machine")
+        return yield* new AuthenticationError({ reason: "forbidden" })
+      const machineId = yield* Schema.decodeUnknownEffect(P.MachineId)(
+        principal.machineId,
+      ).pipe(
+        Effect.mapError(() => new AuthenticationError({ reason: "forbidden" })),
+      )
+      return Response.json(
+        yield* connections.ingest(
+          machineId,
+          yield* jsonInput(request, C.Incoming, 128 * 1024),
+        ),
+      )
+    }).pipe(
+      Effect.catch((error) => {
+        let status = 409
+        if (
+          error.reason === "forbidden" ||
+          error.reason === "Forbidden" ||
+          error.reason === "WrongMachine"
+        )
+          status = 403
+        else if (error.reason === "unauthenticated") status = 401
+        else if (
+          error.reason === "invalid_input" ||
+          error.reason === "InvalidInput"
+        )
+          status = 400
+        else if (error.reason === "body_too_large") status = 413
+        else if (error.reason === "unsupported_media_type") status = 415
+        else if (error.reason === "not_found" || error.reason === "NotFound")
+          status = 404
+        else if (
+          error._tag === "ExecutionStorageError" ||
+          error.reason === "storage" ||
+          error.reason === "corrupt_store"
+        )
+          status = 503
+        return Effect.succeed(
+          Response.json(
+            {
+              error: { reason: status === 503 ? "unavailable" : error.reason },
+            },
+            { status },
+          ),
+        )
+      }),
+      Effect.map((response) => {
+        response.headers.set("cache-control", "no-store")
+        return response
+      }),
+    )
+  })
+})

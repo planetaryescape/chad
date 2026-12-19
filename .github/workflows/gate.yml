@@ -15,6 +15,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  cloud:
+    name: Cloud runtime, persistence and protocol gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: bun install --frozen-lockfile
+      - run: bun install --cwd cloud --frozen-lockfile
+      - run: bun scripts/check-peers.ts cloud
+      - run: bun run --cwd cloud check
+      - run: bun run --cwd cloud test
+
   ui:
     name: Effect UI type-check, tests and production build
     runs-on: ubuntu-24.04

@@ -1,0 +1,46 @@
+import { Schema } from "effect"
+import * as M from "../persistence/Model.ts"
+
+export const Address = Schema.Struct({
+  workspaceId: M.Identifier,
+  connectionId: M.Identifier,
+})
+export const Policy = Schema.Struct({
+  ...Address.fields,
+  actorIds: Schema.Array(M.Identifier).check(Schema.isMaxLength(100)),
+  revision: M.StoredRevision,
+})
+export const Configure = Schema.Struct({
+  ...Address.fields,
+  connectorId: M.Identifier,
+  actorIds: Policy.fields.actorIds,
+  expectedRevision: M.Revision,
+})
+export const ChatSource = Schema.TaggedStruct("ChatSource", {
+  version: Schema.Literal(1),
+  connection: M.Identifier,
+  platform: Schema.Literal("discord"),
+  threadId: M.Identifier,
+  messageId: M.Identifier,
+  actorId: M.Identifier,
+  attachments: Schema.Array(M.Identifier).check(Schema.isMaxLength(100)),
+})
+export const Incoming = Schema.Struct({
+  ...Address.fields,
+  actorId: M.Identifier,
+  threadId: M.Identifier,
+  messageId: M.Identifier,
+  text: Schema.String.check(Schema.isMaxLength(16_384)),
+  platform: Schema.optionalKey(Schema.Literal("discord")),
+  command: Schema.optionalKey(Schema.Literals(["stop", "reset"])),
+  attachments: Schema.optionalKey(
+    Schema.Array(M.Identifier).check(Schema.isMaxLength(100)),
+  ),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      input.text.length > 0 ||
+      (input.attachments?.length ?? 0) > 0 ||
+      input.command !== undefined,
+  ),
+)

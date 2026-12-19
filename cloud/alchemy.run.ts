@@ -1,0 +1,130 @@
+import * as Cloudflare from "@alchemy.run/cloudflare"
+import * as Cluster from "@alchemy.run/effect-cluster"
+import * as Alchemy from "alchemy"
+import { Build } from "alchemy/Command"
+import type { StackServices } from "alchemy/Stack"
+import { Config, Effect, Layer, Redacted, Schema } from "effect"
+import { gatewayToken, makePool } from "./src/entities/Infrastructure.ts"
+import { Origin } from "./src/auth/Configuration.ts"
+
+const Access = Schema.Union([
+  Schema.Struct({
+    CF_ACCESS_ISSUER: Schema.Literal(""),
+    CF_ACCESS_AUDIENCE: Schema.Literal(""),
+    CF_ACCESS_OWNER_SUBJECT: Schema.Literal(""),
+  }),
+  Schema.Struct({
+    CF_ACCESS_ISSUER: Origin,
+    CF_ACCESS_AUDIENCE: Schema.NonEmptyString,
+    CF_ACCESS_OWNER_SUBJECT: Schema.NonEmptyString,
+  }),
+])
+const parseConfig = <A>(schema: Schema.ConstraintDecoder<A>, input: unknown) =>
+  Schema.decodeUnknownEffect(schema)(input).pipe(
+    Effect.mapError((cause) => new Config.ConfigError(cause)),
+  )
+const stageName = Effect.flatMap(Alchemy.Stage, (stage) =>
+  parseConfig(
+    Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,39}$/)),
+    stage,
+  ),
+)
+
+export const makeStack = <
+  Requirements extends StackServices | Cloudflare.Providers | Cluster.Providers,
+>(
+  makePool: (
+    database: Cloudflare.D1.Database,
+  ) => Effect.Effect<Cloudflare.Worker, Config.ConfigError, Requirements>,
+) =>
+  Alchemy.Stack(
+    "ChadCloud",
+    {
+      providers: Layer.mergeAll(Cloudflare.providers(), Cluster.providers()),
+      state: Alchemy.localState(),
+    },
+    Effect.gen(function* () {
+      const stage = yield* stageName
+      const database = yield* Cloudflare.D1.Database("WorkspaceDatabase", {
+        name: `chad-${stage}-workspace`,
+        migrations: "./migrations",
+      })
+      const pool = yield* makePool(database)
+      const api = yield* PublicWorker(database, pool)
+      return {
+        apiUrl: api.url,
+        apiWorkerName: api.workerName,
+        databaseName: database.databaseName,
+        poolWorkerName: pool.workerName,
+      }
+    }),
+  )
+
+export const PublicWorker = (
+  database: Cloudflare.D1.Database,
+  pool: Cloudflare.Worker,
+) =>
+  Effect.gen(function* () {
+    const stage = yield* stageName
+    const ownerApiToken = yield* Config.Redacted("OWNER_API_TOKEN")
+    yield* parseConfig(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(32)),
+      Redacted.value(ownerApiToken).length,
+    )
+    const dashboardOrigin = yield* Config.schema(Origin, "DASHBOARD_ORIGIN")
+    const poolToken = yield* gatewayToken
+    const access = yield* parseConfig(Access, {
+      CF_ACCESS_ISSUER: yield* Config.String("CF_ACCESS_ISSUER").pipe(
+        Config.withDefault(""),
+      ),
+      CF_ACCESS_AUDIENCE: yield* Config.String("CF_ACCESS_AUDIENCE").pipe(
+        Config.withDefault(""),
+      ),
+      CF_ACCESS_OWNER_SUBJECT: yield* Config.String(
+        "CF_ACCESS_OWNER_SUBJECT",
+      ).pipe(Config.withDefault("")),
+    })
+    const dashboard = yield* Build("DashboardBuild", {
+      command: "bun run build",
+      cwd: "../ui",
+      outdir: "dist",
+      memo: {
+        include: ["**/*", "../bun.lock", "../package.json"],
+        lockfile: true,
+      },
+    })
+    return yield* Cloudflare.Worker("PublicApi", {
+      name: `chad-${stage}-api`,
+      main: "./src/worker.ts",
+      assets: {
+        directory: dashboard.outdir,
+        runWorkerFirst: true,
+        htmlHandling: "none",
+        notFoundHandling: "none",
+        headers: [
+          "/*",
+          "  Cache-Control: private, no-store",
+          "  X-Content-Type-Options: nosniff",
+          "  Referrer-Policy: no-referrer",
+          "  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        ].join("\n"),
+      },
+      compatibility: {
+        date: "2026-12-18",
+        flags: ["nodejs_compat", "enable_request_signal"],
+      },
+      workersDev: { enabled: true, previewsEnabled: false },
+      env: {
+        DB: database,
+        CLUSTER_POOL: pool,
+        CLUSTER_GATEWAY_TOKEN: poolToken,
+        OWNER_API_TOKEN: ownerApiToken,
+        DASHBOARD_ORIGIN: dashboardOrigin,
+        ...access,
+      },
+    })
+  })
+
+export type WorkerEnv = Cloudflare.InferEnv<ReturnType<typeof PublicWorker>>
+
+export default makeStack(makePool)

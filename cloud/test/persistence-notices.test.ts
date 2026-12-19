@@ -1,0 +1,270 @@
+import { env } from "cloudflare:workers"
+import { eq } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/d1"
+import { Effect, Layer } from "effect"
+import { expect, it } from "vitest"
+import { ConnectionStore } from "../src/persistence/ConnectionStore.ts"
+import * as Persistence from "../src/persistence/Live.ts"
+import { Notices, type Notice } from "../src/persistence/Notices.ts"
+import { noticeRecords } from "../src/persistence/schema.ts"
+import { D1Binding } from "../src/storage/D1.ts"
+
+const layer = Persistence.layer.pipe(
+  Layer.provide(Layer.succeed(D1Binding, env.DB)),
+)
+const run = <A, E>(effect: Effect.Effect<A, E, Notices | ConnectionStore>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(layer)))
+const owner = { workspaceId: "workspace", connectorId: "desktop" }
+const scope = {
+  _tag: "Workspace",
+  workspaceId: "workspace",
+} satisfies Notice["scope"]
+const target = { connectionId: "discord", threadId: "thread", direct: null }
+const intent = {
+  scope,
+  key: "usage-limit",
+  text: "Usage limit reached",
+  target,
+  mode: "Raise",
+} satisfies Parameters<Notices["Service"]["recordIntent"]>[1]
+const address = { scope, key: intent.key, connectionId: target.connectionId }
+
+it("persists notice conditions and permits only one reserved dispatch, preserving unknown outcomes until explicit reconciliation", async () => {
+  await run(
+    Effect.gen(function* () {
+      const notices = yield* Notices
+      const connections = yield* ConnectionStore
+      yield* connections.designate(owner, { connectionId: target.connectionId })
+      const [first, duplicate] = yield* Effect.all(
+        [
+          notices.recordIntent(owner, intent),
+          notices.recordIntent(owner, intent),
+        ],
+        { concurrency: 2 },
+      )
+      expect(duplicate).toEqual(first)
+      expect(first.holds).toBe(true)
+      expect(first.delivery).toEqual({ _tag: "Pending" })
+      expect(yield* notices.recordIntent(owner, intent)).toEqual(first)
+      const reservations = yield* Effect.all(
+        [
+          notices
+            .reserve(owner, {
+              ...address,
+              generation: first.generation,
+              expectedRevision: first.revision,
+              reservationId: "send-a",
+            })
+            .pipe(Effect.result),
+          notices
+            .reserve(owner, {
+              ...address,
+              generation: first.generation,
+              expectedRevision: first.revision,
+              reservationId: "send-b",
+            })
+            .pipe(Effect.result),
+        ],
+        { concurrency: 2 },
+      )
+      expect(
+        reservations.filter((result) => result._tag === "Success"),
+      ).toHaveLength(1)
+      expect(
+        reservations.filter((result) => result._tag === "Failure"),
+      ).toHaveLength(1)
+      const reserved = yield* notices.get(owner, address)
+      if (reserved === null || reserved.delivery._tag !== "Reserved")
+        throw new Error("Expected reserved notice")
+      const reservationId = reserved.delivery.reservationId
+      expect(
+        (yield* notices.reserve(owner, {
+          ...address,
+          generation: first.generation,
+          expectedRevision: first.revision,
+          reservationId,
+        }))._tag,
+      ).toBe("AlreadyReserved")
+      const edited = yield* notices.recordIntent(owner, {
+        ...intent,
+        text: "Updated condition",
+      })
+      expect(edited.text).toBe("Updated condition")
+      expect(edited.delivery).toEqual({
+        _tag: "Reserved",
+        reservationId,
+        text: intent.text,
+        target,
+      })
+      const uncertain = yield* notices.acknowledge(owner, {
+        ...address,
+        generation: first.generation,
+        reservationId,
+        result: "Unknown",
+      })
+      expect(uncertain.lastSentAt).toBeNull()
+      expect(uncertain.delivery._tag).toBe("Observed")
+      expect(
+        (yield* notices
+          .reserve(owner, {
+            ...address,
+            generation: first.generation,
+            expectedRevision: uncertain.revision,
+            reservationId: "automatic-retry",
+          })
+          .pipe(Effect.flip)).reason,
+      ).toBe("conflict")
+      expect(
+        (yield* notices
+          .acknowledge(owner, {
+            ...address,
+            generation: first.generation,
+            reservationId,
+            result: "Delivered",
+          })
+          .pipe(Effect.flip)).reason,
+      ).toBe("conflict")
+      const cleared = yield* notices.clear(owner, address)
+      expect(cleared.holds).toBe(false)
+      expect(
+        (yield* notices.recordIntent(owner, intent).pipe(Effect.flip)).reason,
+      ).toBe("conflict")
+      const resolved = yield* notices.resolve(owner, {
+        ...address,
+        generation: first.generation,
+        reservationId,
+        result: "NotDelivered",
+        evidence: "owner-confirmed-no-message",
+      })
+      expect(resolved.attempts).toBe(1)
+      const secondCondition = yield* notices.recordIntent(owner, intent)
+      expect(secondCondition.generation).toBe(2)
+      expect(
+        (yield* notices
+          .acknowledge(owner, {
+            ...address,
+            generation: first.generation,
+            reservationId,
+            result: "Unknown",
+          })
+          .pipe(Effect.flip)).reason,
+      ).toBe("conflict")
+      const second = yield* notices.reserve(owner, {
+        ...address,
+        generation: secondCondition.generation,
+        expectedRevision: secondCondition.revision,
+        reservationId: "confirmed-post",
+      })
+      expect(second._tag).toBe("Granted")
+      const delivered = yield* notices.acknowledge(owner, {
+        ...address,
+        generation: secondCondition.generation,
+        reservationId: "confirmed-post",
+        result: "Delivered",
+      })
+      expect(delivered.lastSentAt).not.toBeNull()
+      expect(
+        yield* notices.acknowledge(owner, {
+          ...address,
+          generation: secondCondition.generation,
+          reservationId: "confirmed-post",
+          result: "Delivered",
+        }),
+      ).toEqual(delivered)
+      yield* notices.clear(owner, address)
+      const quiet = yield* notices.recordIntent(owner, intent)
+      expect(quiet.delivery).toEqual({ _tag: "Suppressed", reason: "quiet" })
+      expect(
+        (yield* notices
+          .reserve(owner, {
+            ...address,
+            generation: quiet.generation,
+            expectedRevision: quiet.revision,
+            reservationId: "quiet-replay",
+          })
+          .pipe(Effect.flip)).reason,
+      ).toBe("conflict")
+      expect(
+        (yield* notices
+          .get({ ...owner, connectorId: "laptop" }, address)
+          .pipe(Effect.flip)).reason,
+      ).toBe("forbidden")
+    }),
+  )
+})
+
+it("bounds failed dispatch to two confirmed non-posts, keeps record-only intent suppressed, and rejects corrupt persisted delivery evidence", async () => {
+  await run(
+    Effect.gen(function* () {
+      const notices = yield* Notices
+      yield* (yield* ConnectionStore).designate(owner, {
+        connectionId: target.connectionId,
+      })
+      let notice = yield* notices.recordIntent(owner, intent)
+      for (const reservationId of ["attempt-1", "attempt-2"]) {
+        yield* notices.reserve(owner, {
+          ...address,
+          generation: notice.generation,
+          expectedRevision: notice.revision,
+          reservationId,
+        })
+        notice = yield* notices.acknowledge(owner, {
+          ...address,
+          generation: notice.generation,
+          reservationId,
+          result: "NotDelivered",
+        })
+      }
+      expect(notice.attempts).toBe(2)
+      expect(
+        (yield* notices
+          .reserve(owner, {
+            ...address,
+            generation: notice.generation,
+            expectedRevision: notice.revision,
+            reservationId: "attempt-3",
+          })
+          .pipe(Effect.flip)).reason,
+      ).toBe("conflict")
+      const recorded = yield* notices.recordIntent(owner, {
+        ...intent,
+        key: "record-only",
+        mode: "Record",
+      })
+      expect(recorded.delivery).toEqual({
+        _tag: "Suppressed",
+        reason: "recorded",
+      })
+      for (const key of ["b", "c"])
+        yield* notices.recordIntent(owner, { ...intent, key })
+      const page = yield* notices.list(owner, {
+        scope,
+        connectionId: "discord",
+        phase: "Pending",
+        limit: 1,
+      })
+      expect(page.items.map((row) => row.key)).toEqual(["b"])
+      expect(page.next).toBe("b")
+      expect(
+        (yield* notices.list(owner, {
+          scope,
+          connectionId: "discord",
+          phase: "Pending",
+          limit: 1,
+          after: "b",
+        })).items.map((row) => row.key),
+      ).toEqual(["c"])
+    }),
+  )
+  await drizzle(env.DB)
+    .update(noticeRecords)
+    .set({ phase: "Delivered" })
+    .where(eq(noticeRecords.key, intent.key))
+  await run(
+    Effect.gen(function* () {
+      expect(
+        (yield* (yield* Notices).get(owner, address).pipe(Effect.flip)).reason,
+      ).toBe("corrupt_store")
+    }),
+  )
+})

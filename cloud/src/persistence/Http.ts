@@ -1,0 +1,318 @@
+import { Effect, Schema } from "effect"
+import {
+  Authentication,
+  AuthenticationError,
+  type Principal,
+} from "../auth/Authentication.ts"
+import { credentialsFromRequest } from "../auth/Http.ts"
+import { InputError, jsonInput } from "../http/Input.ts"
+import * as Connections from "./ConnectionStore.ts"
+import * as Archives from "./ImportArchive.ts"
+import * as M from "./Model.ts"
+import * as Plugins from "./PluginStore.ts"
+import * as Notices from "./Notices.ts"
+
+type Failure = AuthenticationError | InputError | M.PersistenceError
+type Route = (
+  request: Request,
+  principal: Principal,
+) => Effect.Effect<unknown, Failure>
+
+const json = (
+  value: unknown,
+  status = 200,
+  headers?: Readonly<Record<string, string>>,
+) =>
+  Response.json(value, {
+    status,
+    headers: { ...headers, "cache-control": "no-store" },
+  })
+
+const errorResponse = (error: Failure) => {
+  switch (error.reason) {
+    case "unauthenticated":
+      return json({ error: error.reason }, 401)
+    case "forbidden":
+      return json({ error: error.reason }, 403)
+    case "not_found":
+      return json({ error: error.reason }, 404)
+    case "conflict":
+      return json({ error: error.reason }, 409)
+    case "invalid_input":
+      return json({ error: error.reason }, 400)
+    case "body_too_large":
+      return json({ error: error.reason }, 413)
+    case "unsupported_media_type":
+      return json({ error: error.reason }, 415)
+    default:
+      return json({ error: "unavailable" }, 503)
+  }
+}
+
+const ownerOnly = (principal: Principal) =>
+  principal._tag === "Owner"
+    ? Effect.void
+    : Effect.fail(new AuthenticationError({ reason: "forbidden" }))
+
+const pluginScope = (principal: Principal, scope: M.Scope) => {
+  if (principal._tag === "Owner") return Effect.void
+  if (
+    principal._tag === "Machine" &&
+    scope._tag === "Machine" &&
+    scope.machineId === principal.machineId
+  )
+    return Effect.void
+  return Effect.fail(new AuthenticationError({ reason: "forbidden" }))
+}
+
+const connectionOwner = (
+  principal: Principal,
+  owner: Connections.ConnectionOwner,
+) => {
+  if (principal._tag === "Owner") return Effect.void
+  if (principal._tag === "Machine" && owner.connectorId === principal.machineId)
+    return Effect.void
+  return Effect.fail(new AuthenticationError({ reason: "forbidden" }))
+}
+
+const ConnectionGet = Schema.Struct({
+  owner: Connections.ConnectionOwner,
+  ...Connections.Address.fields,
+})
+const ConnectionUpdate = Schema.Struct({
+  owner: Connections.ConnectionOwner,
+  ...Connections.Mutation.fields,
+})
+const ConnectionList = Schema.Struct({
+  owner: Connections.ConnectionOwner,
+  ...Connections.List.fields,
+})
+const ConnectionDesignate = Schema.Struct({
+  owner: Connections.ConnectionOwner,
+  connectionId: M.Identifier,
+})
+const NoticeIntent = Schema.Struct({
+  owner: Connections.ConnectionOwner,
+  ...Notices.Intent.fields,
+})
+const NoticeAddress = Schema.Struct({
+  owner: Connections.ConnectionOwner,
+  ...Notices.Address.fields,
+})
+const NoticeList = Schema.Struct({
+  owner: Connections.ConnectionOwner,
+  ...Notices.List.fields,
+})
+const NoticeReserve = Schema.Struct({
+  owner: Connections.ConnectionOwner,
+  ...Notices.Reserve.fields,
+})
+const NoticeAcknowledge = Schema.Struct({
+  owner: Connections.ConnectionOwner,
+  ...Notices.Acknowledge.fields,
+})
+const NoticeResolve = Schema.Struct({
+  owner: Connections.ConnectionOwner,
+  ...Notices.Resolve.fields,
+})
+
+export const makePersistenceHandler = Effect.gen(function* () {
+  const auth = yield* Authentication
+  const plugins = yield* Plugins.PluginStore
+  const connections = yield* Connections.ConnectionStore
+  const archives = yield* Archives.ImportArchive
+  const notices = yield* Notices.Notices
+
+  const command =
+    <A, B>(
+      schema: Schema.ConstraintDecoder<A>,
+      run: (input: A, principal: Principal) => Effect.Effect<B, Failure>,
+    ): Route =>
+    (request, principal) =>
+      jsonInput(request, schema, 128 * 1024).pipe(
+        Effect.flatMap((input) => run(input, principal)),
+      )
+  const ownerCommand =
+    <A, B>(
+      schema: Schema.ConstraintDecoder<A>,
+      run: (input: A) => Effect.Effect<B, Failure>,
+    ): Route =>
+    (request, principal) =>
+      ownerOnly(principal).pipe(
+        Effect.andThen(jsonInput(request, schema, 128 * 1024)),
+        Effect.flatMap(run),
+      )
+
+  const routes: Readonly<Record<string, Route>> = {
+    "/api/persistence/plugins/begin": command(
+      Plugins.Begin,
+      (input, principal) =>
+        pluginScope(principal, input.scope).pipe(
+          Effect.andThen(plugins.begin(input)),
+        ),
+    ),
+    "/api/persistence/plugins/put-chunk": command(
+      Plugins.PutChunk,
+      (input, principal) =>
+        pluginScope(principal, input.scope).pipe(
+          Effect.andThen(plugins.putChunk(input)),
+        ),
+    ),
+    "/api/persistence/plugins/commit": command(
+      Plugins.GenerationAddress,
+      (input, principal) =>
+        pluginScope(principal, input.scope).pipe(
+          Effect.andThen(plugins.commit(input)),
+        ),
+    ),
+    "/api/persistence/plugins/chunks": command(
+      Plugins.ChunkPage,
+      (input, principal) =>
+        pluginScope(principal, input.scope).pipe(
+          Effect.andThen(plugins.chunks(input)),
+        ),
+    ),
+    "/api/persistence/notices/record-intent": command(
+      NoticeIntent,
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner).pipe(
+          Effect.andThen(pluginScope(principal, input.scope)),
+          Effect.andThen(notices.recordIntent(owner, input)),
+        ),
+    ),
+    "/api/persistence/notices/clear": command(
+      NoticeAddress,
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner).pipe(
+          Effect.andThen(pluginScope(principal, input.scope)),
+          Effect.andThen(notices.clear(owner, input)),
+        ),
+    ),
+    "/api/persistence/notices/get": command(
+      NoticeAddress,
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner).pipe(
+          Effect.andThen(notices.get(owner, input)),
+        ),
+    ),
+    "/api/persistence/notices/list": command(
+      NoticeList,
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner).pipe(
+          Effect.andThen(notices.list(owner, input)),
+        ),
+    ),
+    "/api/persistence/notices/reserve": command(
+      NoticeReserve,
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner).pipe(
+          Effect.andThen(notices.reserve(owner, input)),
+        ),
+    ),
+    "/api/persistence/notices/acknowledge": command(
+      NoticeAcknowledge,
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner).pipe(
+          Effect.andThen(notices.acknowledge(owner, input)),
+        ),
+    ),
+    "/api/persistence/notices/resolve": ownerCommand(
+      NoticeResolve,
+      ({ owner, ...input }) => notices.resolve(owner, input),
+    ),
+    "/api/persistence/plugins/get": command(
+      Plugins.Address,
+      (input, principal) =>
+        pluginScope(principal, input.scope).pipe(
+          Effect.andThen(plugins.getHead(input)),
+        ),
+    ),
+    "/api/persistence/plugins/list": command(Plugins.List, (input, principal) =>
+      pluginScope(principal, input.scope).pipe(
+        Effect.andThen(plugins.listHeads(input)),
+      ),
+    ),
+    "/api/persistence/plugins/compare-and-set": command(
+      Plugins.Mutation,
+      (input, principal) =>
+        pluginScope(principal, input.scope).pipe(
+          Effect.andThen(plugins.compareAndSet(input)),
+        ),
+    ),
+    "/api/persistence/connections/designate": ownerCommand(
+      ConnectionDesignate,
+      ({ owner, connectionId }) =>
+        connections.designate(owner, { connectionId }),
+    ),
+    "/api/persistence/connections/get": command(
+      ConnectionGet,
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner).pipe(
+          Effect.andThen(connections.get(owner, input)),
+        ),
+    ),
+    "/api/persistence/connections/update": command(
+      ConnectionUpdate,
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner).pipe(
+          Effect.andThen(
+            principal._tag !== "Owner" &&
+              (input.shardId.startsWith("timer-target/") ||
+                input.shardId.startsWith("timer-original/"))
+              ? Effect.fail(new AuthenticationError({ reason: "forbidden" }))
+              : Effect.void,
+          ),
+          Effect.andThen(connections.update(owner, input)),
+        ),
+    ),
+    "/api/persistence/connections/list": command(
+      ConnectionList,
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner).pipe(
+          Effect.andThen(connections.list(owner, input)),
+        ),
+    ),
+    "/api/persistence/archive/register": ownerCommand(
+      Archives.Register,
+      archives.register,
+    ),
+    "/api/persistence/archive/source": ownerCommand(
+      Archives.Import,
+      archives.source,
+    ),
+    "/api/persistence/archive/retain": ownerCommand(
+      Archives.Retain,
+      archives.retain,
+    ),
+    "/api/persistence/archive/seal": ownerCommand(
+      Archives.Import,
+      archives.seal,
+    ),
+    "/api/persistence/archive/list-stores": ownerCommand(
+      Archives.ListStores,
+      archives.listStores,
+    ),
+    "/api/persistence/archive/export": ownerCommand(
+      Archives.Export,
+      archives.exportPage,
+    ),
+  }
+
+  return Effect.fn("PersistenceHttp.handle")(function* (request: Request) {
+    const path = new URL(request.url).pathname
+    const route = Object.hasOwn(routes, path) ? routes[path] : undefined
+    if (route === undefined) return undefined
+    return yield* Effect.gen(function* () {
+      const credentials = yield* credentialsFromRequest(request)
+      const principal =
+        credentials.machineId === undefined
+          ? yield* auth.owner(credentials)
+          : yield* auth.machine(credentials)
+      if (principal._tag === "Dashboard")
+        return yield* new AuthenticationError({ reason: "forbidden" })
+      if (request.method !== "POST")
+        return json({ error: "method_not_allowed" }, 405, { allow: "POST" })
+      return json((yield* route(request, principal)) ?? null)
+    }).pipe(Effect.catch((error) => Effect.succeed(errorResponse(error))))
+  })
+})
