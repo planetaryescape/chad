@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# browse, as `npm install -g @opencode/browse` puts it on chad's volume. A pairing is taken as entered at once.
+# browse, as `bun add --global @opencode/browse` puts it on chad's volume. A pairing is taken as entered at once.
 echo "browse $*" >>"$FAKE/calls"
 case "$1 $2" in
   "set hostname")

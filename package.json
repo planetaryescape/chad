@@ -3,7 +3,27 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.9.0",
+  "packageManager": "bun@1.4.5",
+  "workspaces": {
+    "packages": [],
+    "catalog": {
+      "effect": "4.2.1",
+      "@effect/ai-openai": "4.2.1",
+      "@effect/ai-openai-compat": "4.2.1",
+      "@effect/chat-discord": "4.2.1",
+      "@effect/platform-node": "4.2.1",
+      "@effect/platform-node-shared": "4.2.1",
+      "@effect/sql-sqlite-node": "4.2.1",
+      "@effect/vitest": "4.2.1"
+    }
+  },
+  "overrides": {
+    "effect": "catalog:",
+    "@effect/platform-node-shared": "catalog:"
+  },
+  "trustedDependencies": [
+    "esbuild"
+  ],
   "engines": {
     "node": "^26.0.0"
   },
@@ -44,11 +64,11 @@
     "starter-skills"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && tsdown && node scripts/examples.ts",
-    "check": "pnpm build && tsc --noEmit && oxlint && prettier --check .",
+    "build": "tsc -p tsconfig.build.json && tsdown && bun scripts/examples.ts",
+    "check": "bun run build && tsc --noEmit && oxlint && prettier --check .",
     "test": "node scripts/local.ts",
     "test:image": "node scripts/image.ts",
-    "vendor": "node scripts/vendor.ts",
+    "vendor": "bun scripts/vendor.ts",
     "prepare": "effect-tsgo patch --typescript --no-oxlint"
   },
   "dependencies": {
@@ -59,7 +79,7 @@
     "@effect/platform-node": "catalog:",
     "@effect/sql-sqlite-node": "catalog:",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "clanka": "0.29.0",
+    "clanka": "0.30.0",
     "dfx": "1.1.2",
     "effect": "catalog:",
     "esbuild": "0.28.2",
@@ -68,13 +88,13 @@
     "typescript": "7.0.2"
   },
   "devDependencies": {
-    "@effect/tsgo": "0.70.0",
+    "@effect/tsgo": "0.78.0",
     "@effect/vitest": "catalog:",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.12",
     "@types/semver": "7.8.0",
     "oxlint": "1.93.0",
-    "tsdown": "0.23.7",
-    "vitest": "5.1.0",
+    "tsdown": "0.23.10",
+    "vitest": "5.1.2",
     "yaml": "2.9.1"
   }
 }

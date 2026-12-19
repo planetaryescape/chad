@@ -1,5 +1,5 @@
 /**
- * The npm packages of the repo's plugins. `work/package.json` names them and `work/package-lock.json` pins them, both
+ * The registry packages of the repo's plugins. `work/package.json` names them and `work/bun.lock` pins them, both
  * committed with the code. chad installs what a tree's lockfile says under `repo/packages/<hash>/`, named by the hash
  * of the lockfile, and links it into the exported tree as `node_modules`, so `tsc` and esbuild find a plugin's
  * packages by walking up from its file. The installs are derived state, like `repo/versions/`: no backup holds them,
@@ -20,6 +20,7 @@ import {
   Stream,
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { Json5 } from "effect/encoding"
 import * as semver from "semver"
 import * as Messages from "../Messages.ts"
 import * as Version from "../Version.ts"
@@ -32,7 +33,8 @@ export class PackagesError extends Data.TaggedError("PackagesError")<{
 }> {}
 
 export const manifestName = "package.json"
-export const lockName = "package-lock.json"
+export const lockName = "bun.lock"
+export const legacyLockName = "package-lock.json"
 
 const Ranges = Schema.Record(Schema.String, Schema.String)
 
@@ -55,6 +57,7 @@ const Manifest = Schema.Struct({
 const Entry = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
   version: Schema.optionalKey(Schema.String),
+  integrity: Schema.optionalKey(Schema.String),
   link: Schema.optionalKey(Schema.Boolean),
   dependencies: Schema.optionalKey(Ranges),
   devDependencies: Schema.optionalKey(Ranges),
@@ -70,10 +73,52 @@ const Lock = Schema.Struct({
 })
 type Lock = typeof Lock.Type
 
-const decodeManifest = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Manifest),
-)
-const decodeLock = Schema.decodeUnknownEffect(Schema.fromJsonString(Lock))
+const decodeManifest = Schema.decodeEffect(Schema.fromJsonString(Manifest))
+const decodeLock = Schema.decodeEffect(Schema.fromJsonString(Lock))
+const BunRegistryPackage = Schema.Tuple([
+  Schema.String,
+  Schema.String,
+  Entry,
+  Schema.String,
+])
+const BunArchivePackage = Schema.Tuple([Schema.String, Entry, Schema.String])
+const BunLock = Schema.Struct({
+  lockfileVersion: Schema.Union([Schema.Literal(1), Schema.Literal(2)]),
+  workspaces: Schema.Record(Schema.String, Entry),
+  packages: Schema.Record(
+    Schema.String,
+    Schema.Union([BunRegistryPackage, BunArchivePackage]),
+  ),
+})
+const decodeBunLock = Effect.fnUntraced(function* (text: string) {
+  const value = yield* Effect.fromResult(Json5.parse(text))
+  const lock = yield* Schema.decodeUnknownEffect(BunLock)(value)
+  const packages: Record<string, Entry> = { "": lock.workspaces[""] ?? {} }
+  for (const [key, record] of Object.entries(lock.packages)) {
+    const [resolution] = record
+    const metadata = yield* Schema.decodeUnknownEffect(Entry)(
+      typeof record[1] === "string" ? record[2] : record[1],
+    )
+    const integrity = yield* Schema.decodeUnknownEffect(Schema.String)(
+      record.at(-1),
+    )
+    const match = /^((?:@[^/]+\/)?[^@/]+)@(.+)$/.exec(resolution)
+    if (match === null) {
+      return yield* new PackagesError({ message: Messages.lockStale })
+    }
+    const directory = key
+      .replace(/((?:@[^/]+\/)?[^/]+)(?:\/|$)/g, "node_modules/$1/")
+      .slice(0, -1)
+    const version = semver.valid(match[2]!)
+    packages[directory] = {
+      ...metadata,
+      name: match[1]!,
+      integrity,
+      ...(version === null ? {} : { version }),
+    }
+  }
+  return { lockfileVersion: 1, packages }
+})
 
 /** What a tree holds: no packages, or a lockfile that passed its checks. */
 export type Found =
@@ -84,6 +129,7 @@ export type Found =
       readonly hash: string
       readonly manifest: string
       readonly lock: string
+      readonly lockFile: string
       readonly packages: Lock["packages"]
     }
 
@@ -224,25 +270,66 @@ export const read = Effect.fnUntraced(function* (tree: string) {
   const declared = fields.some(
     (field) => Object.keys(manifest[field] ?? {}).length > 0,
   )
-  const lockText = yield* optionalText(join(tree, lockName)).pipe(
+  const bunText = yield* optionalText(join(tree, lockName)).pipe(
     Effect.catchTag("PlatformError", (error) =>
       fail(Messages.manifestUnreadable(error.message)),
     ),
   )
+  const lockFile = Option.isSome(bunText) ? lockName : legacyLockName
+  const lockText = Option.isSome(bunText)
+    ? bunText
+    : yield* optionalText(join(tree, legacyLockName)).pipe(
+        Effect.catchTag("PlatformError", (error) =>
+          fail(Messages.manifestUnreadable(error.message)),
+        ),
+      )
   if (Option.isNone(lockText)) {
     return declared ? yield* fail(Messages.lockMissing) : none
   }
-  const lock = yield* decodeLock(lockText.value).pipe(
-    Effect.catchTag("SchemaError", () => fail(Messages.lockStale)),
+  const decoding: Effect.Effect<Lock, unknown> =
+    lockFile === lockName
+      ? decodeBunLock(lockText.value)
+      : decodeLock(lockText.value)
+  const lock = yield* decoding.pipe(
+    Effect.catch(() => fail(Messages.lockStale)),
   )
+  if (
+    Object.keys(lock.packages).some(
+      (key) =>
+        key !== "" &&
+        (!key.startsWith("node_modules/") ||
+          key.includes("\\") ||
+          key
+            .split("/")
+            .some((segment) => segment === "." || segment === "..")),
+    )
+  ) {
+    return yield* fail(Messages.lockStale)
+  }
   const root = lock.packages[""] ?? {}
   if (fields.some((field) => !same(manifest[field], root[field]))) {
     return yield* fail(Messages.lockStale)
   }
   if (!declared) return none
-  const problems = yield* conflicts(lock.packages)
+  const packages: Record<string, Entry> = { ...lock.packages }
+  for (const [key, entry] of Object.entries(packages)) {
+    if (key === "" || entry.version !== undefined) continue
+    const installed = yield* optionalText(join(tree, key, "package.json"))
+    if (Option.isNone(installed)) continue
+    const pkg = yield* Schema.decodeEffect(
+      Schema.fromJsonString(
+        Schema.Struct({ name: Schema.String, version: Schema.String }),
+      ),
+    )(installed.value).pipe(Effect.catch(() => fail(Messages.lockStale)))
+    if (pkg.name !== nameOf(key, entry) || semver.valid(pkg.version) === null) {
+      return yield* fail(Messages.lockStale)
+    }
+    packages[key] = { ...entry, version: pkg.version }
+  }
+  const problems = yield* conflicts(packages)
   if (problems.length > 0) return yield* fail(Messages.hostConflict(problems))
   const hash = createHash("sha256")
+    .update("bun-hoisted-v1\0")
     .update(lockText.value)
     .update("\0")
     // An install leaves out the host's packages, so a chad with other direct dependencies installs again.
@@ -254,7 +341,8 @@ export const read = Effect.fnUntraced(function* (tree: string) {
     hash,
     manifest: manifestText.value,
     lock: lockText.value,
-    packages: lock.packages,
+    lockFile,
+    packages,
   } satisfies Found as Found
 })
 
@@ -289,13 +377,13 @@ export const changes = (
 
 const unique = () => randomBytes(6).toString("hex")
 
-/** The lines of npm's output that say why it failed, at most 10. */
-const npmLines = (output: string) => {
+/** The lines of Bun's output that say why it failed, at most 10. */
+const installLines = (output: string) => {
   const lines = output
     .split("\n")
     .map((line) => line.trimEnd())
     .filter((line) => line !== "")
-  const errors = lines.filter((line) => line.startsWith("npm error"))
+  const errors = lines.filter((line) => line.startsWith("error:"))
   return (errors.length > 0 ? errors : lines).slice(0, 10)
 }
 
@@ -328,22 +416,25 @@ export const make = (options: {
   readonly cache: string
   /** The longest an install runs. */
   readonly deadline: Duration.Duration
-  /** How long npm has to end after a SIGTERM before it gets a SIGKILL. */
+  /** How long Bun has to end after a SIGTERM before it gets a SIGKILL. */
   readonly stop: Duration.Duration
 }): Packages => {
   const root = join(options.repo, "packages")
 
-  /** Runs npm in a directory and gives what it printed and its exit code. */
-  const npm = (cwd: string, args: ReadonlyArray<string>) =>
+  /** Runs Bun in a directory and gives what it printed and its exit code. */
+  const bun = (cwd: string, args: ReadonlyArray<string>) =>
     Effect.scoped(
       Effect.gen(function* () {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
         const handle = yield* spawner.spawn(
-          ChildProcess.make("npm", args, {
+          ChildProcess.make("bun", args, {
             cwd,
             forceKillAfter: options.stop,
             extendEnv: true,
-            env: { npm_config_update_notifier: "false" },
+            env: {
+              BUN_INSTALL_CACHE_DIR: options.cache,
+              NODE_ENV: "development",
+            },
           }),
         )
         return yield* Effect.all(
@@ -368,18 +459,25 @@ export const make = (options: {
     yield* Effect.gen(function* () {
       yield* fs.makeDirectory(temporary, { recursive: true })
       yield* fs.writeFileString(join(temporary, manifestName), found.manifest)
-      yield* fs.writeFileString(join(temporary, lockName), found.lock)
-      const [output, code] = yield* npm(temporary, [
-        "ci",
-        "--ignore-scripts",
-        "--include=dev",
-        "--prefer-offline",
-        "--no-audit",
-        "--no-fund",
-        "--loglevel=error",
-        "--cache",
-        options.cache,
-      ]).pipe(
+      yield* fs.writeFileString(join(temporary, found.lockFile), found.lock)
+      yield* fs.writeFileString(
+        join(temporary, "bunfig.toml"),
+        '[install]\nlinker = "hoisted"\n',
+      )
+      const [output, code] = yield* Effect.gen(function* () {
+        if (found.lockFile === legacyLockName) {
+          const migrated = yield* bun(temporary, ["pm", "migrate"])
+          if (migrated[1] !== 0) return migrated
+        }
+        return yield* bun(temporary, [
+          "install",
+          "--frozen-lockfile",
+          "--ignore-scripts",
+          "--linker=hoisted",
+          "--prefer-offline",
+          "--no-env-file",
+        ])
+      }).pipe(
         Effect.timeoutOrElse({
           duration: options.deadline,
           orElse: () =>
@@ -394,11 +492,35 @@ export const make = (options: {
       )
       if (code !== 0) {
         return yield* new PackagesError({
-          message: Messages.installFailed(npmLines(output)),
+          message: Messages.installFailed(installLines(output)),
         })
       }
+      const installed = yield* read(temporary)
+      if (installed._tag !== "Lock") {
+        return yield* new PackagesError({ message: Messages.lockStale })
+      }
+      const pinned = (packages: Lock["packages"]) =>
+        Object.entries(packages)
+          .filter(([key, entry]) => key !== "" && entry.link !== true)
+          .map(([key, entry]) => ({ ...entry, name: nameOf(key, entry) }))
+      const expected = pinned(found.packages)
+      const actual = pinned(installed.packages)
+      const matches = (before: Entry, after: Entry) =>
+        before.name === after.name &&
+        (before.version === undefined || before.version === after.version) &&
+        (before.integrity === undefined || before.integrity === after.integrity)
+      if (
+        expected.some(
+          (entry) => !actual.some((candidate) => matches(entry, candidate)),
+        ) ||
+        actual.some(
+          (entry) => !expected.some((candidate) => matches(candidate, entry)),
+        )
+      ) {
+        return yield* new PackagesError({ message: Messages.lockStale })
+      }
       // The host's packages resolve past the install, to the host's own copy.
-      for (const [key, entry] of Object.entries(found.packages)) {
+      for (const [key, entry] of Object.entries(installed.packages)) {
         if (key !== "" && isHost(key, entry)) {
           yield* fs.remove(join(temporary, key), {
             recursive: true,
@@ -457,7 +579,7 @@ export const make = (options: {
       }
       const installed = yield* install(found)
       yield* link(tree, found.hash)
-      const packages = topLevel(found)
+      const packages = topLevel(yield* read(tree))
       if (installed) {
         yield* Logger.event(
           "packages.installed",

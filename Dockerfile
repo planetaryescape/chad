@@ -1,74 +1,46 @@
 # syntax=docker/dockerfile:1
 ARG NODE=docker.io/library/node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
 ARG UV=ghcr.io/astral-sh/uv:0.13.8
+ARG BUN=docker.io/oven/bun:1.4.5
 # pandoc and typst come from their projects' own images as one static binary each. Debian's pandoc is 3.1 and larger,
 # and Debian has no typst.
 ARG PANDOC=docker.io/pandoc/minimal:3.14-static@sha256:652137d4297489195e767ab364849c905932de5e4e1a65442b94cede6bf7603e
 ARG TYPST=ghcr.io/typst/typst:0.15.1@sha256:032e292249bcd378480cc7c142cfa324b63ef8aadeb88d7e7230320c4c9c422f
 
 FROM ${UV} AS uv
+FROM ${BUN} AS bun
 FROM ${PANDOC} AS pandoc
 FROM ${TYPST} AS typst
 
 FROM ${NODE} AS ui-build
-RUN npm install -g --no-audit --no-fund pnpm@12.9.0
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /opt/chad-ui
-COPY ui/package.json ui/pnpm-workspace.yaml ui/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
+COPY ui/package.json ui/bunfig.toml ui/bun.lock ./
+RUN bun install --frozen-lockfile
 COPY ui/index.html ui/tsconfig.json ui/vite.config.ts ./
 COPY ui/src ./src
-RUN pnpm typecheck && pnpm build
+RUN bun run typecheck && bun run build
 
 FROM ${NODE} AS build
-RUN npm install -g --no-audit --no-fund pnpm@12.9.0
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /opt/chad
-COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
-COPY vendor ./vendor
-RUN pnpm install --frozen-lockfile
-# effect's AGENTS.md and ai-docs/ come with the vendored snapshot. When a snapshot lacks either, this takes effect's
-# source at the commit vendor/manifest.json names and runs the step of effect's build that puts both into each
-# package before a publish. It never reads another published version, and it fails when either is still missing.
-COPY <<'EOF' /opt/effect-docs.sh
-set -eu
-package=/opt/chad/node_modules/effect
-present() {
-  test -s "$package/AGENTS.md" && test -n "$(find "$package/ai-docs" -type f 2>/dev/null | head -n 1)"
-}
-if ! present; then
-  manifest=/opt/chad/vendor/manifest.json
-  repository=$(node -p 'require(process.argv[1]).repository' "$manifest")
-  commit=$(node -p 'require(process.argv[1]).commit' "$manifest")
-  work=$(mktemp -d)
-  node --input-type=module -e '
-    const [url, file] = process.argv.slice(1)
-    const response = await fetch(url)
-    if (!response.ok) throw new Error(url + " answered " + response.status)
-    await (await import("node:fs/promises")).writeFile(file, response.body)
-  ' "https://codeload.github.com/$repository/tar.gz/$commit" "$work/effect.tgz"
-  mkdir "$work/effect"
-  tar -xzf "$work/effect.tgz" -C "$work/effect" --strip-components=1
-  # The step imports glob and nothing else that is not part of Node. It resolves from the directory above the source.
-  glob=$(node -p 'require(process.argv[1]).devDependencies.glob' "$work/effect/package.json")
-  npm install --prefix "$work" --no-audit --no-fund --no-save "glob@$glob"
-  (cd "$work/effect" && node scripts/copy-ai-docs.mjs)
-  rm -rf "$package/AGENTS.md" "$package/ai-docs"
-  cp "$work/effect/packages/effect/AGENTS.md" "$package/AGENTS.md"
-  cp -R "$work/effect/packages/effect/ai-docs" "$package/ai-docs"
-  rm -rf "$work"
-fi
-present
-EOF
-RUN sh /opt/effect-docs.sh
+COPY package.json bunfig.toml bun.lock ./
+RUN bun install --frozen-lockfile \
+ && for platform in linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl darwin-x64 darwin-arm64 win32-x64 win32-arm64; do \
+      rm -rf "node_modules/@anthropic-ai/claude-agent-sdk-$platform"; \
+    done
+RUN test -s node_modules/effect/AGENTS.md \
+ && test -n "$(find node_modules/effect/ai-docs -type f | head -n 1)"
 COPY tsconfig.json tsconfig.build.json tsdown.config.ts ./
 COPY bin ./bin
 COPY src ./src
 COPY scripts/examples.ts ./scripts/examples.ts
 # The build's last step writes the examples to plugins/ and makes the self-link node_modules/chad -> .., which is what
 # makes `import { Plugin } from "chad"` resolve from /data/repo/node_modules.
-RUN pnpm run build && chmod +x bin/chad.js
+RUN bun run build && chmod +x bin/chad.js
 # The checks the image's CI makes: one effect, no Claude platform binary, and clanka's Claude module still imports.
-RUN test "$(find node_modules -name package.json -path '*/node_modules/effect/package.json' | wc -l)" = 1 \
- && test -z "$(find node_modules/.pnpm -maxdepth 1 -name '@anthropic-ai+claude-agent-sdk-*')" \
+RUN test "$(find ./node_modules -name package.json -path '*/node_modules/effect/package.json' | wc -l)" = 1 \
+ && test -z "$(find node_modules/@anthropic-ai -maxdepth 1 -name 'claude-agent-sdk-*')" \
  && node --input-type=module -e 'await import("clanka/ClaudeAgent"); console.log("clanka/ClaudeAgent imports")'
 
 FROM ${NODE}
@@ -106,6 +78,7 @@ RUN set -eu; \
     chmod 755 /usr/local/bin/claude; \
     claude --version
 COPY --from=uv /uv /uvx /usr/local/bin/
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 # pandoc converts between document formats, and typst is the engine it makes a PDF with: `--pdf-engine=typst`.
 COPY --from=pandoc /usr/local/bin/pandoc /usr/local/bin/
 COPY --from=typst /bin/typst /usr/local/bin/
@@ -124,7 +97,7 @@ COPY skills /opt/chad/skills
 COPY starter-skills /opt/chad/starter-skills
 RUN ln -s /opt/chad/bin/chad.js /usr/local/bin/chad && install -d -o node -g node /data
 # A login shell resets PATH from /etc/profile. This puts the volume's bin directories back, last, and only once.
-RUN printf '%s\n' 'for d in /data/home/.npm-global/bin /data/home/.local/bin /data/repo/live/node_modules/.bin; do case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac; done; export PATH' > /etc/profile.d/chad.sh
+RUN printf '%s\n' 'for d in /data/home/.bun/bin /data/home/.npm-global/bin /data/home/.local/bin /data/repo/live/node_modules/.bin; do case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac; done; export PATH' > /etc/profile.d/chad.sh
 # The volume's bin directories come last, so nothing installed there shadows the image's tools. The last one holds the
 # commands of the packages work/package.json names. `live` is repointed by each apply and revert, so it follows them.
 ENV CHAD_DATA=/data \
@@ -132,9 +105,11 @@ ENV CHAD_DATA=/data \
     DISABLE_UPDATES=1 \
     HOME=/data/home \
     XDG_CACHE_HOME=/data/cache \
+    BUN_INSTALL=/data/home/.bun \
+    BUN_INSTALL_CACHE_DIR=/data/cache/bun \
     NPM_CONFIG_CACHE=/data/cache/npm \
     NPM_CONFIG_PREFIX=/data/home/.npm-global \
-    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/home/.npm-global/bin:/data/home/.local/bin:/data/repo/live/node_modules/.bin
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/home/.bun/bin:/data/home/.npm-global/bin:/data/home/.local/bin:/data/repo/live/node_modules/.bin
 USER node
 WORKDIR /data
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=60s --start-interval=2s CMD ["chad", "health"]

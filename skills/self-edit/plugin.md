@@ -103,13 +103,13 @@ export default Plugin.make(NotesTools)
 
 ## npm packages
 
-- All plugins share a single `work/package.json` and `work/package-lock.json` (there are no per-plugin manifests). `package.json` must have `"type": "module"` or `chad check` fails.
-- Add a package with `npm install --package-lock-only --ignore-scripts <name>` in `work/`, and remove one with `npm uninstall --package-lock-only <name>`. Then run `chad check` and `chad apply`. Both files are committed with your code, so reverting a plugin also reverts its dependencies.
-- chad installs strictly from the lockfile with install scripts disabled and bundles imported packages into each plugin. Any `node_modules` created inside `work/` is ignored and never committed, so never run `npm install` without `--package-lock-only` there.
-- Packages without TypeScript types fail type-checking with `TS7016`. Install their types with `npm install --package-lock-only --ignore-scripts --save-dev @types/<name>`, or add a `declare module` file under `plugins/`.
+- All plugins share a single `work/package.json` and `work/bun.lock` (there are no per-plugin manifests). `package.json` must have `"type": "module"` or `chad check` fails.
+- Add a package with `bun add --lockfile-only --ignore-scripts <name>` in `work/`, and remove one with `bun remove --lockfile-only --ignore-scripts <name>`. Then run `chad check` and `chad apply`. Both files are committed with your code, so reverting a plugin also reverts its dependencies.
+- chad installs strictly from the Bun lockfile with all lifecycle scripts disabled and bundles imported packages into each plugin. Existing npm lockfiles are migrated only in disposable install directories before a frozen install, with pinned versions and integrity hashes checked for changes; user worktrees are never rewritten. Any `node_modules` created inside `work/` is ignored and never committed, so never install without `--lockfile-only` there.
+- Packages without TypeScript types fail type-checking with `TS7016`. Install their types with `bun add --lockfile-only --ignore-scripts --dev @types/<name>`, or add a `declare module` file under `plugins/`.
 - Applying a changed lockfile downloads packages over the network and can take a minute. If the lockfile didn't change, nothing is installed.
 - `chad`, `effect`, and chad's other direct dependencies always resolve to chad's own copies regardless of the lockfile, so packages using Effect share the same Effect instance as your plugin. If a package requires an incompatible version of one of those dependencies, or specifies it via a URL or path, `chad check` fails and names the package. npm aliases using any of those names on either side also fail (for example `fx` -> `npm:effect@...` or `semver` -> `npm:another-package@...`), except self-aliases like `effect` -> `npm:effect@^4.0.0`, which are range-checked normally. Pick a compatible version or drop the package.
-- `chad check` lists packages that an apply will add, remove, or change. If installation fails, the check fails with npm's error and currently loaded plugins stay untouched.
+- `chad check` lists packages that an apply will add, remove, or change. If installation fails, the check fails with Bun's error and currently loaded plugins stay untouched.
 - A package can also provide CLI tools instead of imports. Its binaries are added to `PATH` on apply and removed on revert (provided it doesn't require install scripts). See "Command line tools" in `SKILL.md`.
 - Unsupported packages: native addons (`.node` files), packages that rely on install scripts, packages that read sibling files from disk (plugins are bundled in memory with an empty `import.meta`), and packages using top-level `await`.
 

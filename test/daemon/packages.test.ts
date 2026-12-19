@@ -1,7 +1,13 @@
 // A plugin's own npm packages: work/package.json and its lockfile, installed by chad from a registry stand-in, bundled
 // into the plugin with the host's effect, and loaded again by a boot that has no network. An install that would bring
 // an effect the host does not satisfy is refused.
-import { existsSync, readdirSync, rmSync, symlinkSync } from "node:fs"
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect, test } from "vitest"
@@ -114,9 +120,12 @@ test("a check refuses a package that needs another effect and an alias of effect
     "plugins/hello.ts": hello,
   })
   symlinkSync(own, join(work, "plugins", "node_modules"))
-  await registry.lock(work)
+  registry.legacyLock(work)
+  const legacy = readFileSync(join(work, "package-lock.json"), "utf8")
   const applied = await running.chad(["apply", "-m", "Add hello"])
   expect(applied.code, applied.stderr).toBe(0)
+  expect(readFileSync(join(work, "package-lock.json"), "utf8")).toBe(legacy)
+  expect(existsSync(join(work, "bun.lock"))).toBe(false)
   expect(applied.stdout).toContain("Packages added: greet 1.0.0, words 1.0.0.")
   expect(applied.stdout).toContain(
     Messages.mcpServerLine({ name: "server", state: "connected", tools: 1 }),

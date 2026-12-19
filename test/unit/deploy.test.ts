@@ -190,7 +190,7 @@ it("an upgrade from before browse is applied once as the tree it worked out, kee
     writeFileSync(join(work, path), text)
   }
   const asphodel = JSON.parse(read("chad.json")).plugins.asphodel
-  const files = { command: "npx", args: ["-y", "files-server"] }
+  const files = { command: "bun", args: ["x", "files-server"] }
   const withoutBrowse = JSON.stringify({ mcpServers: { files } }) + "\n"
 
   // A volume an earlier install seeded: the stale-tabs entry, the owner's own MCP server and no browse, and an applied

@@ -43,6 +43,7 @@ const onPath = (names: ReadonlyArray<string>, options?: Options) =>
 
 const manifest = json("package.json")
 const volumeBins = [
+  "/data/home/.bun/bin",
   "/data/home/.npm-global/bin",
   "/data/home/.local/bin",
   "/data/repo/live/node_modules/.bin",
@@ -59,19 +60,19 @@ const installGlobal = [
   "mkdir /tmp/tool && cd /tmp/tool",
   'printf \'%s\' \'{"name":"chad-tool","version":"1.0.0","bin":{"chad-tool":"tool.js"}}\' > package.json',
   "printf '%s\\n' '#!/usr/bin/env node' 'console.log(\"an npm global\")' > tool.js",
-  "npm pack --silent > /dev/null",
-  "npm install --global --no-audit --no-fund --silent ./chad-tool-1.0.0.tgz",
+  "bun pm pack --ignore-scripts --quiet > /dev/null",
+  "bun add --global --ignore-scripts --silent ./chad-tool-1.0.0.tgz",
   "cd /data",
 ].join(" && ")
 
 describe("installs, PATH and the caches", () => {
   it("what is installed on the volume is there in the next container, and nothing there shadows a tool of the image", () => {
     const flags = ["--volume", volume() + ":/data"]
-    const tools = ["git", "chad", "node", "npm", "rg", "claude"]
+    const tools = ["git", "chad", "node", "bun", "rg", "claude"]
     output(
       [
         installGlobal,
-        "mkdir -p /data/home/.local/bin /data/repo/live/node_modules/.bin",
+        "mkdir -p /data/home/.npm-global/bin /data/home/.local/bin /data/repo/live/node_modules/.bin",
         "printf '%s\\n' '#!/bin/sh' 'echo a dropped binary' > /data/home/.local/bin/dropped",
         "chmod +x /data/home/.local/bin/dropped",
         ...volumeBins.flatMap((directory) =>
@@ -98,7 +99,7 @@ describe("installs, PATH and the caches", () => {
       "/usr/bin/git",
       "/usr/local/bin/chad",
       "/usr/local/bin/node",
-      "/usr/local/bin/npm",
+      "/usr/local/bin/bun",
       "/usr/bin/rg",
       "/usr/local/bin/claude",
     ])
@@ -180,9 +181,7 @@ describe("the image booted on an empty named volume, and then stopped", () => {
 
 /**
  * Names a package with one command, repo-tool, in `work/package.json` and applies it. The daemon's network reaches
- * nothing but the fakes, so the package is packed in the container and put in npm's cache on the volume, and the
- * lockfile is written as `npm install --package-lock-only` would write it for the registry. The install reads the
- * tarball from the cache by its integrity.
+ * nothing but the fakes, so a temporary loopback registry serves its packed fixture until the apply finishes.
  */
 const applyTool = [
   "set -e",
@@ -195,8 +194,7 @@ const applyTool = [
   }),
   "EOF",
   "printf '%s\\n' '#!/usr/bin/env node' 'console.log(\"a command of work/package.json\")' > tool.js",
-  "integrity=$(npm pack --json 2>/dev/null | jq -r '.[0].integrity')",
-  "npm cache add ./repo-tool-1.0.0.tgz --loglevel=error",
+  "bun pm pack --ignore-scripts --quiet > /dev/null",
   "cd /data/repo/work",
   "cat > package.json <<'EOF'",
   JSON.stringify({
@@ -205,22 +203,32 @@ const applyTool = [
     dependencies: { "repo-tool": "1.0.0" },
   }),
   "EOF",
-  "cat > package-lock.json <<EOF",
-  JSON.stringify({
-    lockfileVersion: 3,
-    requires: true,
-    packages: {
-      "": { dependencies: { "repo-tool": "1.0.0" } },
-      "node_modules/repo-tool": {
-        version: "1.0.0",
-        resolved: "https://registry.npmjs.org/repo-tool/-/repo-tool-1.0.0.tgz",
-        integrity: "$integrity",
-        bin: { "repo-tool": "tool.js" },
-      },
-    },
-  }),
+  "node --input-type=module <<'EOF'",
+  'import { createServer } from "node:http"',
+  'import { readFileSync } from "node:fs"',
+  'import { createHash } from "node:crypto"',
+  'import { execFile } from "node:child_process"',
+  'import { promisify } from "node:util"',
+  'const tarball = readFileSync("/tmp/repo-tool/repo-tool-1.0.0.tgz")',
+  'const manifest = JSON.parse(readFileSync("/tmp/repo-tool/package.json", "utf8"))',
+  'const integrity = "sha512-" + createHash("sha512").update(tarball).digest("base64")',
+  'let url = ""',
+  "const registry = createServer((request, response) => {",
+  '  if (request.url?.includes("/-/")) return response.end(tarball)',
+  '  response.setHeader("content-type", "application/json")',
+  '  response.end(JSON.stringify({ name: "repo-tool", "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": { ...manifest, dist: { tarball: url + "/repo-tool/-/repo-tool-1.0.0.tgz", integrity } } } }))',
+  "})",
+  'await new Promise(resolve => registry.listen(0, "127.0.0.1", resolve))',
+  'url = "http://127.0.0.1:" + registry.address().port',
+  "try {",
+  '  await promisify(execFile)("bun", ["install", "--lockfile-only", "--ignore-scripts", "--registry=" + url])',
+  '  const applied = await promisify(execFile)("chad", ["apply", "-m", "Add repo-tool"])',
+  "  process.stdout.write(applied.stdout)",
+  "  process.stderr.write(applied.stderr)",
+  "} finally {",
+  "  await new Promise(resolve => registry.close(resolve))",
+  "}",
   "EOF",
-  'chad apply -m "Add repo-tool"',
 ].join("\n")
 
 describe("the owner talks to the image", () => {

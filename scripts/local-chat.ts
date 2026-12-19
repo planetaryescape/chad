@@ -2,7 +2,7 @@
 // the adapter client of a daemon with a `local` connection looks for its chat platform, and it is no part of chad.
 // Each line typed is a direct message from the user id given with `--as`, and what chad posts is printed.
 //
-//   pnpm build && CHAD_DATA=/path/to/data node scripts/local-chat.ts --as <user id>
+//   bun run build && CHAD_DATA=/path/to/data node scripts/local-chat.ts --as <user id>
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { Effect, Layer, Stream } from "effect"

@@ -54,7 +54,7 @@ Before it writes, the recorder looks for the key, the endpoint and each part of 
 2. Run it, with the raw copy outside the repository:
 
    ```sh
-   nix develop -c pnpm build
+   nix develop -c bun run build
    nix develop -c node scripts/record-codex.ts --raw ../raw-capture/raw.json > ../raw-capture/run.txt 2>&1
    ```
 
@@ -69,4 +69,4 @@ Before it writes, the recorder looks for the key, the endpoint and each part of 
    ```
 
 4. Read the stripped file. Then delete `../raw-capture/`.
-5. Run [`test/unit/recording.test.ts`](../test/unit/recording.test.ts). It compares the fake's frames with the recording's on each transport. Where the shapes differ, change `responses` in [`test/support/model.ts`](../test/support/model.ts) to match. Never change the recording to match the fake. Then run the full `pnpm test` with both variables unset.
+5. Run [`test/unit/recording.test.ts`](../test/unit/recording.test.ts). It compares the fake's frames with the recording's on each transport. Where the shapes differ, change `responses` in [`test/support/model.ts`](../test/support/model.ts) to match. Never change the recording to match the fake. Then run the full `bun run test` with both variables unset.

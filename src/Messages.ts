@@ -975,7 +975,7 @@ export const pluginName = (name: string, file: string) =>
 
 /** The line after a TS2307 for a package, and after esbuild's error for one it could not resolve. */
 export const importable =
-  "A plugin can import chad, effect, Node's built-in modules, such as node:fs, and the packages work/package.json names. To add one, run `npm install --package-lock-only --ignore-scripts <name>` in work/ and apply."
+  "A plugin can import chad, effect, Node's built-in modules, such as node:fs, and the packages work/package.json names. To add one, run `bun add --lockfile-only --ignore-scripts <name>` in work/ and apply."
 
 /** `work/package.json` that cannot be read or is not JSON. */
 export const manifestUnreadable = (detail: string) =>
@@ -987,11 +987,11 @@ export const manifestNotModule =
 
 /** A manifest that names packages, with no lockfile. */
 export const lockMissing =
-  "work/package.json names packages and work/package-lock.json is missing. Run `npm install --package-lock-only --ignore-scripts` in work/ and apply again."
+  "work/package.json names packages and work/bun.lock is missing. Run `bun install --lockfile-only --ignore-scripts` in work/ and apply again."
 
 /** A lockfile that does not match the manifest, or that npm 6 or older wrote. */
 export const lockStale =
-  "work/package-lock.json does not match work/package.json. Run `npm install --package-lock-only --ignore-scripts` in work/ and apply again."
+  "The dependency lockfile does not match work/package.json. Run `bun install --lockfile-only --ignore-scripts` in work/ and apply again."
 
 /** One package that asks for a version of a host package that chad does not have. */
 export const hostConflictLine = (
@@ -1016,21 +1016,21 @@ export const hostConflict = (lines: ReadonlyArray<string>) =>
   [
     "A plugin's packages get chad's own copy of chad, effect and chad's other dependencies, and these ask for a version chad does not have, or ask in a way chad cannot check:",
     ...lines,
-    "Pick versions of them that work with chad's, ask for a host package by its own name and a version range, or remove them from work/package.json, and run `npm install --package-lock-only --ignore-scripts` in work/.",
+    "Pick versions of them that work with chad's, ask for a host package by its own name and a version range, or remove them from work/package.json, and run `bun install --lockfile-only --ignore-scripts` in work/.",
   ].join("\n")
 
-/** An install that npm failed, with the lines of npm's output that say why. */
+/** An install that Bun failed, with the lines of Bun's output that say why. */
 export const installFailed = (lines: ReadonlyArray<string>) =>
   [
-    "The packages of work/package-lock.json could not be installed:",
+    "The packages of the dependency lockfile could not be installed:",
     ...lines.map((line) => `  ${line}`),
-    "A package that npm's cache does not hold is fetched from the registry, which needs the network.",
+    "A package that Bun's cache does not hold is fetched from the registry, which needs the network.",
   ].join("\n")
 
 /** An install that ran past its deadline. */
 export const installTimedOut = (seconds: number) =>
   installFailed([
-    `npm ci did not finish in ${seconds} seconds and was stopped.`,
+    `bun install did not finish in ${seconds} seconds and was stopped.`,
   ])
 
 /** The lines of a check or an apply about the packages its lockfile adds, removes and changes. */
@@ -1071,7 +1071,7 @@ export const notBundled = (name: string, errors: ReadonlyArray<string>) =>
 /** A plugin that imports a package of a tree whose packages could not be installed, with esbuild's errors and why. */
 export const notInstalled = (name: string, errors: ReadonlyArray<string>) =>
   [
-    `${name}: imports a package that is not installed, because the packages of work/package-lock.json could not be installed. chad logs has npm's error.`,
+    `${name}: imports a package that is not installed, because the packages of the dependency lockfile could not be installed. chad logs has Bun's error.`,
     ...errors,
   ].join("\n")
 

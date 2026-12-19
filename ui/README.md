@@ -10,11 +10,11 @@ and cursor pagination. Notes remain reference material, separate from todos.
 
 ## Package boundary
 
-Use Node 26 and pnpm 12.9.0 through the repository's Nix environment. This package has its own workspace configuration and committed `pnpm-lock.yaml`. Do not install its dependencies into the core workspace or replace the core Effect catalog.
+Use Node 26 and Bun 1.4.5 through the repository's Nix environment. This package has its own committed `bun.lock` and hoisted install configuration. Do not install its dependencies into the core workspace. Published Effect dependencies use 4.2.1; the unpublished UI and UI-kit packages retain their compatible snapshot.
 
 The browser uses `effect@4.1.5`. UI, UI Kit, and DevTools are pinned together to snapshot `03ad588`. The production image should receive only this package's built `dist/`, never its dependency tree. No backend modules are imported.
 
-From the repository root, the parent can install with `nix develop -c pnpm --dir ui install`, then validate with `nix develop -c pnpm --dir ui check`. Commit the generated frontend lockfile only after checking that the root lock and core dependency graph are unchanged.
+From the repository root, install with `nix develop -c bun install --cwd ui`, then validate with `nix develop -c bun run --cwd ui check`. Check peer contracts with `nix develop -c bun scripts/check-peers.ts ui`. Keep the frontend lockfile separate from the root dependency graph.
 
 Vite listens on loopback port 4320. `/api/todos`, `/api/notes`, `/api/activity`, `/api/host`, and `/api/sentry` must be served on the same origin, either by the native server serving built assets or an explicitly configured development proxy. There is no guessed backend port, token configuration, or authentication UI.
 

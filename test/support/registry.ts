@@ -3,12 +3,19 @@
 import { execFile, execFileSync } from "node:child_process"
 import { promisify } from "node:util"
 import { createHash } from "node:crypto"
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs"
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { createServer, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { onTestFinished } from "vitest"
+import * as semver from "semver"
 import { path } from "./repo.ts"
 
 const fixtures = path("test/fixtures/packages")
@@ -17,6 +24,8 @@ interface Packed {
   readonly manifest: Record<string, unknown> & {
     readonly name: string
     readonly version: string
+    readonly dependencies?: Record<string, string>
+    readonly peerDependencies?: Record<string, string>
   }
   readonly tarball: Buffer
 }
@@ -29,14 +38,13 @@ const packed = () => {
     .filter((entry) => entry.isDirectory())
     .map((entry) => join(fixtures, entry.name))
   const out = mkdtempSync(join(tmpdir(), "chad-registry-"))
-  execFileSync(
-    "npm",
-    ["pack", "--ignore-scripts", "--pack-destination", out, ...directories],
-    {
-      stdio: "ignore",
-      env: { ...process.env, npm_config_cache: join(out, "cache") },
-    },
-  )
+  for (const directory of directories) {
+    execFileSync(
+      "bun",
+      ["pm", "pack", "--ignore-scripts", "--destination", out],
+      { cwd: directory, stdio: "ignore" },
+    )
+  }
   packing = directories.map((directory) => {
     const manifest = JSON.parse(
       readFileSync(join(directory, "package.json"), "utf8"),
@@ -62,10 +70,10 @@ export interface Registry {
     readonly release: () => void
   }
   /**
-   * Writes `work/package-lock.json` for the `package.json` there, as the agent does with
-   * `npm install --package-lock-only`, against this registry and with a cache of its own.
+   * Writes `work/bun.lock` for the `package.json` there, against this registry with a cache of its own.
    */
   readonly lock: (work: string) => Promise<void>
+  readonly legacyLock: (work: string) => void
   /** Stops answering, as a registry that cannot be reached. */
   readonly close: () => Promise<void>
 }
@@ -159,17 +167,42 @@ export const start = async (): Promise<Registry> => {
     // Asynchronous, because the registry answers from this same process.
     lock: async (work) => {
       await promisify(execFile)(
-        "npm",
-        [
-          "install",
-          "--package-lock-only",
-          "--ignore-scripts",
-          "--no-audit",
-          "--no-fund",
-          `--registry=${url}`,
-          `--cache=${cache}`,
-        ],
-        { cwd: work },
+        "bun",
+        ["install", "--lockfile-only", "--ignore-scripts", `--registry=${url}`],
+        { cwd: work, env: { ...process.env, BUN_INSTALL_CACHE_DIR: cache } },
+      )
+    },
+    legacyLock: (work) => {
+      const manifest = JSON.parse(
+        readFileSync(join(work, "package.json"), "utf8"),
+      )
+      const entries: Record<string, unknown> = { "": manifest }
+      const add = (name: string, range: string): void => {
+        if (entries[`node_modules/${name}`] !== undefined) return
+        const found = packages.find(
+          ({ manifest }) =>
+            manifest.name === name && semver.satisfies(manifest.version, range),
+        )
+        if (found === undefined)
+          throw new Error(`Missing fixture ${name}@${range}`)
+        entries[`node_modules/${name}`] = {
+          ...found.manifest,
+          resolved: `${url}/${name}/-/${name}-${found.manifest.version}.tgz`,
+          integrity: `sha512-${createHash("sha512").update(found.tarball).digest("base64")}`,
+        }
+        for (const [dependency, spec] of Object.entries({
+          ...found.manifest.dependencies,
+          ...found.manifest.peerDependencies,
+        })) {
+          add(dependency, spec)
+        }
+      }
+      const dependencies: Record<string, string> = manifest.dependencies ?? {}
+      for (const [name, range] of Object.entries(dependencies)) add(name, range)
+      rmSync(join(work, "bun.lock"), { force: true })
+      writeFileSync(
+        join(work, "package-lock.json"),
+        JSON.stringify({ lockfileVersion: 3, packages: entries }),
       )
     },
     close,

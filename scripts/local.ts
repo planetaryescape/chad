@@ -1,4 +1,4 @@
-// The local test command, `pnpm test`. It checks for the tools the scenarios call,
+// The local test command, `bun run test`. It checks for the tools the scenarios call,
 // names the ones that are missing, checks Node against the Dockerfile, and then runs layers 1 to 4.
 import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 /** The tools a test starts as a process. */
-export const tools = ["git", "pnpm"]
+export const tools = ["git", "bun"]
 
 /** The vitest projects of layers 1 to 4. The image layer has its own command. */
 export const layers = ["types", "unit", "daemon", "process"]

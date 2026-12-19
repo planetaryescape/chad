@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# npm, as the installer asks it whether browse is on chad's volume and installs it there.
+# Bun, as the installer asks it whether browse is on chad's volume and installs it there.
 if [ "$1" = ls ]; then
   [ -e "$FAKE/container/browse" ]
 else

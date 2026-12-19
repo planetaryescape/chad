@@ -6,9 +6,9 @@ with the code they describe.
 
 ## Code
 
-- Read `node_modules/effect/AGENTS.md` before writing Effect code. It is how Effect is written in the version chad pins. If the installed package does not ship the file, read it from the effect repo at the commit the manifest under [`vendor/`](./vendor/) names.
+- Read `node_modules/effect/AGENTS.md` before writing Effect code. Use the installed version's documentation and source, not the historical snapshot under `vendor/`.
 - Code under [`src/`](./src/) reads and writes files through Effect's `FileSystem` service, never through `node:fs`. A failed call is then a `PlatformError` in the error channel, and [`src/Errno.ts`](./src/Errno.ts) gives its errno code. The exceptions are the log file's appender, because a `Logger` writes synchronously, [`src/Version.ts`](./src/Version.ts), which reads at module load, the `existsSync` in front of a `node:sqlite` open, and a call `FileSystem` does not have, such as `statfs`. Tests and [`scripts/`](./scripts/) may use `node:fs`.
-- Run every command through the repo's own [`flake.nix`](./flake.nix): `nix develop -c pnpm install`, and the same for every later command. If you need a new tool, add it to the flake.
+- Run every command through the repo's own [`flake.nix`](./flake.nix): `nix develop -c bun install`, and the same for every later command. Bun is the package manager; Node remains the daemon and test runtime. Root, `ui/` and `cloud/` are separate install boundaries, each with a committed `bun.lock`. Do not merge their compiler or runtime dependency graphs. If you need a new tool, add it to the flake.
 - The repo uses oxlint and prettier, and the type-check is `tsc`. The gate runs all three.
 - Never edit a migration once it is on `main`, because a volume may already have run it. A change to the schema is a new migration under [`src/daemon/migrations/`](./src/daemon/migrations/), and its hash goes in [`test/unit/fixtures/migrations.json`](./test/unit/fixtures/migrations.json).
 - What chad posts, prints and tells the model lives in [`src/Messages.ts`](./src/Messages.ts), and its durations in [`src/Timings.ts`](./src/Timings.ts).
@@ -22,7 +22,7 @@ with the code they describe.
   3. `daemon`, scenarios that run one daemon in the test's own process against the fakes ([`test/support/driver.ts`](./test/support/driver.ts)).
   4. `process`, scenarios that run the daemon and the built CLI as child processes, so a scenario can kill, stop and start them ([`test/support/process.ts`](./test/support/process.ts)).
   5. `image`, the Docker image built and run in containers.
-- `pnpm test` runs layers 1 to 4. `pnpm test:image` runs the image layer on Docker, or on podman. The gate ([`.github/workflows/gate.yml`](./.github/workflows/gate.yml)) runs all five layers, the type-check, oxlint and prettier.
+- `bun run test` runs layers 1 to 4. `bun run test:image` runs the image layer on Docker, or on podman. The gate ([`.github/workflows/gate.yml`](./.github/workflows/gate.yml)) runs all five layers, the type-check, oxlint and prettier.
 - Tests are chosen by what chad does. A feature gets scenarios that run it the way the owner, a plugin, the model or the CLI reaches it: its main path and the one or two failures that would hurt most. No number of tests is set.
 - Three kinds of behaviour always have a test that fails when they break:
   - who chad obeys and what it keeps secret;

@@ -55,7 +55,7 @@ docker build --platform linux/amd64 -t "ghcr.io/tim-smart/chad:$version" .
 docker push "ghcr.io/tim-smart/chad:$version"
 ```
 
-The image runs as the `node` user, uid 1000, and has no sudo and no apt. A tool the agent needs is installed with npm
+The image runs as the `node` user, uid 1000, and has no sudo and no apt. A tool the agent needs is installed with Bun
 or uv, which keep what they install on the volume, or is a single binary in `/data/home/.local/bin`.
 
 What needs root to install is in the image already:
@@ -92,11 +92,11 @@ are on PATH, from `/data/repo/live/node_modules/.bin`, which follows the applied
 a revert takes it away, with no restart. That directory comes last on PATH, after the volume's other bin directories,
 so no package can shadow a tool of the image. Install scripts never run, so a tool that needs one does not work.
 
-A plugin can import npm packages that `work/package.json` in the repo names. chad installs them with `npm ci` into
-`/data/repo/packages/`, one directory for each lockfile, with npm's cache in `/data/cache/npm`. An apply or a revert
+A plugin can import npm-registry packages that `work/package.json` in the repo names. chad installs them with Bun into
+`/data/repo/packages/`, one directory for each lockfile, with its install cache in the existing `/data/cache/npm` directory. New plugin dependencies use `work/bun.lock`; existing npm locks are imported only in disposable install directories without rewriting the worktree. An apply or a revert
 whose lockfile changed needs the network unless the cache holds every package it names, and so does the first start
 after a restore. One whose lockfile did not change installs nothing. A start waits for the install before it loads the repo's
-plugins. With no network npm gives up after about a minute, and the start then skips the plugins that import a
+plugins. With no network an install eventually fails, and the start then skips the plugins that import a
 missing package, with the reason in `chad status`, and loads the rest. An install that runs for five minutes is stopped.
 
 ## Docker

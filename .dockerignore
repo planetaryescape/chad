@@ -2,9 +2,8 @@
 # reach the image.
 *
 !package.json
-!pnpm-workspace.yaml
-!pnpm-lock.yaml
-!vendor
+!bunfig.toml
+!bun.lock
 !tsconfig.json
 !tsconfig.build.json
 !tsdown.config.ts
@@ -16,8 +15,8 @@
 !ui
 ui/*
 !ui/package.json
-!ui/pnpm-workspace.yaml
-!ui/pnpm-lock.yaml
+!ui/bunfig.toml
+!ui/bun.lock
 !ui/tsconfig.json
 !ui/vite.config.ts
 !ui/index.html

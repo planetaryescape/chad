@@ -84,7 +84,7 @@ Follow `/data/repo/node_modules/effect/AGENTS.md` strictly when writing Effect p
 A plugin isn't done until `chad check` passes and a sub-agent review has no open valid findings. See "Reviewing a plugin" in `plugin.md` for the review prompt and rules.
 
 - Repo plugins can't reuse a bundled plugin's name, and `chad plugin new` rejects taken or bundled names.
-- Plugins can use npm packages listed in `work/package.json`. Add them with `npm install --package-lock-only --ignore-scripts <name>` in `work/`, never plain `npm install`. See `plugin.md` for how installation works and which packages aren't supported.
+- Plugins can use npm-registry packages listed in `work/package.json`. Add them with `bun add --lockfile-only --ignore-scripts <name>` in `work/`, never an install that creates `node_modules`. See `plugin.md` for how installation works and which packages aren't supported.
 - `chad plugin reload <name>` rebuilds a plugin whose code hasn't changed (for example, after an upstream service comes back online). It builds the new instance first and keeps the old one if the build fails.
 - Deleting a plugin's file unloads it while keeping its stored data and timers. `chad plugin purge <name>` permanently deletes that data and those timers. It only works after the deletion is applied, and refuses any plugin still in the applied repo (even if disabled). Bundled plugins can't be deleted, so they can be purged while disabled, not while enabled.
 
@@ -100,9 +100,9 @@ A skill is `skills/<name>/SKILL.md` with `name` and `description` in its YAML fr
 
 - The container image includes standard dev tools (including `nvim`), document and image tools (`pandoc`, `typst`, poppler tools like `pdftotext` and `pdftoppm`, `qpdf`, ImageMagick's `magick`, `rsvg-convert`, `pngquant`, `jpegoptim`, `gifsicle`), and video/audio tools (`ffmpeg`, `ffprobe`). `pandoc` generates PDFs with `--pdf-engine=typst`. `yt-dlp` isn't preinstalled; see the `video` skill (or `/opt/chad/starter-skills/video/SKILL.md`) for installing and using it. Check with `command -v` before installing anything.
 - Packages in `work/package.json` can provide CLI binaries. Once applied, their commands are added to `PATH` for every session's next command, and reverting the package removes them from `PATH`, with no restart needed.
-- This is the best way to install a tool the owner wants to keep, since it's committed, checked, and reverted with the repo. Add it with `npm install --package-lock-only --ignore-scripts --save-exact <name>@<version>` in `work/`, then run `chad check` and `chad apply`.
+- This is the best way to install a tool the owner wants to keep, since it's committed, checked, and reverted with the repo. Add it with `bun add --lockfile-only --ignore-scripts --exact <name>@<version>` in `work/`, then run `chad check` and `chad apply`.
 - Install scripts never run, so packages that rely on postinstall scripts won't work. Packages that ship prebuilt binaries via platform-specific optional dependencies do work.
-- Repo-installed binaries sit at the end of `PATH` (after `npm install -g`, `uv tool install`, and `~/.local/bin`), so they can't shadow image tools or user-installed tools. Binaries from chad's own dependencies (like `tsc` or `semver`) aren't exposed here.
+- Repo-installed binaries sit at the end of `PATH` (after `bun add --global`, `uv tool install`, and `~/.local/bin`), so they can't shadow image tools or user-installed tools. Binaries from chad's own dependencies (like `tsc` or `semver`) aren't exposed here.
 - A stdio MCP server in `mcp.json` can run one of these binaries by name in the same apply that adds its package.
 - Safe mode skips package installation on startup. Applied repo binaries stay on `PATH` if already installed on disk, but will be missing after a safe-mode start on a clean install directory until safe mode is turned off.
 
@@ -114,9 +114,9 @@ Edit `mcp.json` and apply. There is no CLI command to add a server.
 {
   "mcpServers": {
     "files": {
-      "command": "npx",
+      "command": "bun",
       "args": [
-        "-y",
+        "x",
         "@modelcontextprotocol/server-filesystem",
         "/data/home/notes"
       ]
@@ -129,7 +129,7 @@ Edit `mcp.json` and apply. There is no CLI command to add a server.
 }
 ```
 
-- stdio servers can use `npx`, `uvx`, or `node`, all of which are in the image. The image has `python3` without packages or `pip`, and has no `apt` or `sudo`. Tools installed via `npm install -g`, `uv tool install`, or `~/.local/bin` persist on the volume and sit at the end of `PATH`, so they can't shadow image tools. Binaries from `work/package.json` also work by name.
+- stdio servers can use `bun x`, `uvx`, or `node`, all of which are in the image. The image has `python3` without packages or `pip`, and has no `apt` or `sudo`. Tools installed via `bun add --global`, `uv tool install`, or `~/.local/bin` persist on the volume and sit at the end of `PATH`, so they can't shadow image tools. Binaries from `work/package.json` also work by name.
 - `chad check` validates `mcp.json`, confirms every `${NAME}` secret resolves, and prints which servers an apply would add, remove, or change, without connecting to them. A malformed `mcp.json` fails the apply.
 - A server that fails to connect doesn't fail the apply. Apply prints each server's status and tool count.
 - Restarting MCP servers interrupts all in-flight MCP calls, and stdio servers lose any in-memory state. An apply that changes `mcp.json` or `package-lock.json`, running `chad mcp restart`, or updating a secret referenced in `mcp.json` restarts every server. Interrupted calls fail with: `"mcp.<server>.<tool> was interrupted by an MCP restart. It may have run in part or in full."`

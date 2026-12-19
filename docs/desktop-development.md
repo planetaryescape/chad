@@ -7,20 +7,26 @@ account blockers and safe stop procedure.
 
 ## Build and checks
 
-Run from the repository root through its Nix environment. Keep Node 26, pnpm 12
-and the vendored Effect snapshot; do not substitute Bun or upgrade the snapshot.
+Run from the repository root through its Nix environment. Use Node 26 for the
+daemon and its tests, Bun for package management, and the published Effect
+versions declared in the root catalog.
+
+Root and UI use TypeScript 7.0.2, the newest stable compiler supported by
+`@effect/tsgo` 0.78.0. Its supported newer compilers are prerelease or development
+builds, and stable 7.1.2 is unsupported. The root prepare script keeps Effect
+diagnostics enabled. Recheck the supported compiler table before upgrading.
 
 ```sh
 nix develop -c node --version
-nix develop -c pnpm --version
-nix develop -c pnpm install --frozen-lockfile
-nix develop -c pnpm check
-nix develop -c pnpm test
-nix develop -c pnpm test:image
+nix develop -c bun --version
+nix develop -c bun install --frozen-lockfile
+nix develop -c bun run check
+nix develop -c bun run test
+nix develop -c bun run test:image
 ```
 
-`pnpm check` builds, type-checks, runs oxlint and checks Prettier formatting.
-`pnpm test` builds and runs the types, unit, daemon and process layers.
+`bun run check` builds, type-checks, runs oxlint and checks Prettier formatting.
+`bun run test` builds and runs the types, unit, daemon and process layers.
 The image layer uses Docker or Podman. Tests use fakes and temporary state, not
 real Discord credentials or model accounts. They do not prove live account access.
 Installation and checks write dependency and build artifacts.

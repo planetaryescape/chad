@@ -11,7 +11,6 @@ import { spawnSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { parse } from "yaml"
 
 export interface Manifest {
   readonly repository: string
@@ -32,8 +31,13 @@ export const url = (repository: string, name: string, commit: string) =>
 /** The vendored packages, which are the names of the workspace's catalog. */
 export const packages = (root: string): ReadonlyArray<string> =>
   Object.keys(
-    parse(readFileSync(join(root, "pnpm-workspace.yaml"), "utf8")).catalog,
-  )
+    JSON.parse(readFileSync(join(root, "package.json"), "utf8")).workspaces
+      .catalog,
+  ).filter((name) => {
+    const spec = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
+      .workspaces.catalog[name]
+    return typeof spec === "string" && spec.startsWith("file:vendor/")
+  })
 
 /** What the script does outside the checkout's files. A test passes its own. */
 export interface Steps {
@@ -48,7 +52,7 @@ export interface Steps {
 const changed = (root: string, names: ReadonlyArray<string>) => [
   ...names.map((name) => join(root, "vendor", file(name))),
   join(root, "vendor/manifest.json"),
-  join(root, "pnpm-lock.yaml"),
+  join(root, "bun.lock"),
 ]
 
 /**
@@ -85,20 +89,12 @@ export const replace = async (
   return false
 }
 
-/** Names a clanka version in the two files that name one, package.json and the pnpm settings. */
+/** Names a clanka version in package.json. */
 export const clanka = (root: string, version: string) => {
   const manifest = join(root, "package.json")
   const pkg = JSON.parse(readFileSync(manifest, "utf8"))
   pkg.dependencies.clanka = version
   writeFileSync(manifest, JSON.stringify(pkg, null, 2) + "\n")
-  const workspace = join(root, "pnpm-workspace.yaml")
-  writeFileSync(
-    workspace,
-    readFileSync(workspace, "utf8").replace(
-      /clanka@[^\s"']+/,
-      `clanka@${version}`,
-    ),
-  )
 }
 
 const github = async (path: string) => {
@@ -132,6 +128,12 @@ export const request = (argv: ReadonlyArray<string>): Request | undefined => {
 
 const main = async (argv: ReadonlyArray<string>) => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+  if (packages(root).length === 0) {
+    console.error(
+      "The catalog uses published packages; snapshot vendoring is inactive.",
+    )
+    return 1
+  }
   const manifest: Manifest = JSON.parse(
     readFileSync(join(root, "vendor/manifest.json"), "utf8"),
   )
@@ -143,8 +145,8 @@ const main = async (argv: ReadonlyArray<string>) => {
     return 1
   }
   const { commit: named, clanka: wanted } = asked
-  const pnpm = (...args: ReadonlyArray<string>) =>
-    spawnSync("pnpm", args, { cwd: root, stdio: "inherit" }).status === 0
+  const bun = (...args: ReadonlyArray<string>) =>
+    spawnSync("bun", args, { cwd: root, stdio: "inherit" }).status === 0
 
   if (wanted !== undefined) {
     const version =
@@ -169,9 +171,10 @@ const main = async (argv: ReadonlyArray<string>) => {
       if (!response.ok) throw new Error(`${from} answered ${response.status}`)
       return new Uint8Array(await response.arrayBuffer())
     },
-    install: () => pnpm("install", "--no-frozen-lockfile"),
+    install: () => bun("install"),
     scenario: () =>
-      pnpm(
+      bun(
+        "run",
         "vitest",
         "run",
         "--project",

@@ -63,6 +63,6 @@ Exit code 0 means sign-in succeeded and the output names the GitHub account; tel
 - **Fetching**: `curl`, `wget`
 - **Archives**: `tar`, `zip`, `unzip`, `gzip`, `bzip2`, `xz`, `zstd`
 - **Building**: `make`
-- **Languages**: `node` (`npm`, `npx`), `python3` (stdlib only, no `pip`), and `uv` (installs Python versions, packages, and tools)
+- **Languages**: `node`, `bun` (JavaScript packages and tools), `python3` (stdlib only, no `pip`), and `uv` (installs Python versions, packages, and tools)
 
 There is no C compiler, no `apt`, and no `sudo`. Check for anything else with `command -v <tool>`.

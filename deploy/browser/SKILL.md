@@ -36,6 +36,6 @@ Take a snapshot before acting and another one after. Element refs go stale as so
 
 Call `status` first to see what's wrong and what to do next.
 
-- **`browse` server missing or disconnected**: check `mcp` in `chad status`. If `browse` isn't installed, install it with `npm install -g @opencode/browse` and run `chad mcp restart`.
+- **`browse` server missing or disconnected**: check `mcp` in `chad status`. If `browse` isn't installed, install it with `bun add --global @opencode/browse` and run `chad mcp restart`.
 - **No browser connected or extension unpaired**: the owner has to pair it. Ask them to run `docker compose exec chad browse pair` in `/opt/chad` on the server and enter the printed code under browse's Options in the desktop Chromium.
 - **Chromium is down**: ask the owner to run `docker compose restart chromium` in `/opt/chad` on the server.

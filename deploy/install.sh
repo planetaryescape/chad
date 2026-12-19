@@ -303,7 +303,7 @@ seed() {
 install_browse() {
   # Asked of npm, since another command can be named browse: xdg-utils puts one on Ubuntu.
   if ! in_chad npm ls -g --depth=0 @opencode/browse >/dev/null </dev/null; then
-    in_chad npm install -g --no-audit --no-fund --no-update-notifier @opencode/browse </dev/null
+    in_chad bun add --global @opencode/browse </dev/null
   fi
   # The extension reaches the relay from the Chromium container, so the relay listens beyond chad's loopback. Setting
   # this restarts a relay that runs, so it is set only when it is not so already. What it prints is for a browser on

@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { parse, parseAllDocuments } from "yaml"
+import { parse } from "yaml"
+import { Json5 } from "effect/encoding"
+import { Result } from "effect"
 
 /** The root of the checkout. */
 export const root = fileURLToPath(new URL("../..", import.meta.url))
@@ -11,9 +13,8 @@ export const read = (file: string) => readFileSync(path(file), "utf8")
 export const json = (file: string) => JSON.parse(read(file))
 export const yaml = (file: string) => parse(read(file))
 
-/** The lockfile. pnpm writes the package manager's own packages as a first document, ahead of the project's. */
-export const lockfile = () =>
-  parseAllDocuments(read("pnpm-lock.yaml")).at(-1)?.toJS()
+/** The Bun text lockfile, which permits comments and trailing commas. */
+export const lockfile = () => Result.getOrThrow(Json5.parse(read("bun.lock")))
 
 /** Every `run` line of the gate's workflow, by job. */
 export const gateRuns = (): Record<string, ReadonlyArray<string>> => {
