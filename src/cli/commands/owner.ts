@@ -30,6 +30,8 @@ const add = Command.make(
         ? Messages.ownerAdded(id, connection)
         : Messages.ownerListed(id, connection),
     )
+    if (made.policyGrantRequired)
+      yield* Console.error(Messages.ownerCloudPolicyRequired())
   }),
 ).pipe(Command.withDescription("Let a user talk to chad on a connection"))
 
@@ -48,6 +50,8 @@ const remove = Command.make(
         ? Messages.ownerRemoved(id, connection)
         : Messages.ownerUnlisted(id, connection),
     )
+    if (made.policyGrantRequired)
+      yield* Console.error(Messages.ownerCloudPolicyRequired())
   }),
 ).pipe(Command.withDescription("Take a user off a connection's owner list"))
 

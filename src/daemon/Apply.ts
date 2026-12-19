@@ -69,6 +69,9 @@ export interface Caller {
   readonly session: string | undefined
   /** Whether it was typed in chat, as `/safe` is, whose own output is already in the thread. */
   readonly chat?: boolean
+  readonly guard?: () => boolean
+  readonly verify?: Effect.Effect<boolean>
+  readonly refusal?: string
 }
 
 /** The requests of the commands, as the CLI sends them. */
@@ -657,7 +660,9 @@ export const make = Effect.fnUntraced(function* (options: {
           changes.some(
             ({ path }) =>
               path === McpFile.fileName ||
-              (path === Packages.lockName && mcpRead.file.size > 0),
+              ((path === Packages.lockName ||
+                path === Packages.legacyLockName) &&
+                mcpRead.file.size > 0),
           )
         if (mcpChanged) {
           options.mcp.set(mcpRead.file)
@@ -1296,13 +1301,20 @@ export const make = Effect.fnUntraced(function* (options: {
 
   const commands: Commands = {
     run: Effect.fnUntraced(function* (request, caller, waiting, print) {
+      if (caller.guard?.() === false) return failed(Messages.commandNotOwner)
       // `chad safe` with no argument only reads.
       if (request._tag === "Safe" && request.to === undefined)
         return done(Messages.safeState(safe))
       const busy = options.queue.busy()
       if (busy !== undefined) yield* waiting(Messages.queueWaiting(busy))
       const { mcp, ...output }: Performed = yield* options.queue.run(
-        perform(request, caller).pipe(
+        Effect.gen(function* () {
+          if (caller.guard?.() === false)
+            return failed(Messages.commandNotOwner)
+          if (caller.verify !== undefined && !(yield* caller.verify))
+            return failed(caller.refusal ?? Messages.commandNotOwner)
+          return yield* perform(request, caller)
+        }).pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.interrupt

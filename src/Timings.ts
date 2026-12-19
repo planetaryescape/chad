@@ -23,7 +23,7 @@ export interface Timings {
    */
   readonly prettierFormat: Duration.Duration
   /**
-   * One install of the packages of a lockfile, `npm ci` from start to end. A boot waits for it before it loads the
+   * One install of the packages of a lockfile, `bun install` from start to end. A boot waits for it before it loads the
    * repo's plugins, and an apply before its type-check.
    */
   readonly packageInstall: Duration.Duration

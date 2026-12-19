@@ -2169,6 +2169,29 @@ export const backupWritten = (path: string) => `Backup written to ${path}.`
 export const backupFailed = (error: string) =>
   `chad backup: failed: ${firstLine(error)}`
 
+export const backupCloudRequiresOperator = () =>
+  "chad backup: refused: cloud state requires an authorized owner or operator export. Request a machine-scoped cloud export through the secure owner workflow. No local database backup was created."
+
+export const backupStoragePending = () =>
+  "chad backup: refused: the daemon has not confirmed its storage mode. Wait for startup to finish and try again. No local database backup was created."
+
+export const ownerCloudPolicyRequired = () =>
+  "The owner list changed locally. Cloud access was not updated; an authorized owner must update this connection's actor policy through the secure owner workflow."
+
+export const cloudSecretExecutorHandoff = (
+  name: string,
+  machineId?: string,
+) => {
+  const executor =
+    machineId === undefined
+      ? "the assigned executor"
+      : `the assigned executor (${machineId})`
+  return `No value form was opened. Save ${name} on ${executor} using the existing secure CLI input: \`chad secret set ${name}\`. Then send an ordinary continue message in this thread.`
+}
+
+export const cloudSecretStoredNoResume = (name: string) =>
+  `${name} was saved locally, but the session or target changed. The session was not resumed. Follow the assigned executor instructions, then send an ordinary continue message in this thread.`
+
 /** `chad restore` with a daemon holding the lock. */
 export const restoreDaemon = (data: string) =>
   `chad restore: refused: a chad serve holds the lock on ${data}. Stop it and restore from a one-off container.`

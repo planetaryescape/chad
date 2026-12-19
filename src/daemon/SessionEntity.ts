@@ -52,6 +52,32 @@ import * as Spawner from "./Spawner.ts"
 import * as TurnLog from "./TurnLog.ts"
 import { Volume } from "./Volume.ts"
 
+export const makeNativeAgent = Agent.makeWith
+
+export const nativeExecutor = (options: {
+  readonly sessionId: string
+  readonly directory: string
+  readonly home: string
+  readonly timezone: () => string
+  readonly redactor?: (() => Spawner.Redactor | undefined) | undefined
+  readonly excludeTools?: AgentExecutor.LocalOptions["excludeTools"]
+}) =>
+  AgentExecutor.layerLocal({
+    directory: options.directory,
+    ...(options.excludeTools === undefined
+      ? {}
+      : { excludeTools: options.excludeTools }),
+  }).pipe(
+    Layer.provide(
+      Spawner.layer(
+        options.sessionId,
+        options.home,
+        options.timezone,
+        options.redactor,
+      ),
+    ),
+  )
+
 const ChatMessageJson = Schema.toCodecJson(ChatMessage.ChatMessage)
 const encodeChatMessage = Schema.encodeSync(ChatMessageJson)
 const decodeChatMessage = Schema.decodeUnknownExit(ChatMessageJson)
@@ -652,20 +678,18 @@ export const layer = Layer.unwrap(
               ? undefined
               : (line: string) => once.scrub(id, line)
           const built = yield* Layer.buildWithScope(
-            AgentExecutor.layerLocal({ directory }).pipe(
-              Layer.provide(
-                Spawner.layer(
-                  id,
-                  volume.home,
-                  support.timezone,
-                  // A command's output is masked before clanka buffers it, keeps it with the task or saves it to a
-                  // temporary file, from the first value the session is given on.
-                  once === undefined
-                    ? undefined
-                    : () => (once.holds(id) ? once.redactor(id) : undefined),
-                ),
-              ),
-            ),
+            nativeExecutor({
+              sessionId: id,
+              directory,
+              home: volume.home,
+              timezone: support.timezone,
+              // A command's output is masked before clanka buffers it, keeps it with the task or saves it to a
+              // temporary file, from the first value the session is given on.
+              redactor:
+                once === undefined
+                  ? undefined
+                  : () => (once.holds(id) ? once.redactor(id) : undefined),
+            }),
             own,
           ).pipe(
             Effect.provideService(Logger.CurrentLogIds, ids),
@@ -834,7 +858,7 @@ export const layer = Layer.unwrap(
               subagents,
               () => tasks.size,
             )
-            const made = Agent.makeWith({
+            const made = makeNativeAgent({
               ...(tools === undefined ? {} : { loopTools: tools.toolkit }),
               skills: skills
                 .list()

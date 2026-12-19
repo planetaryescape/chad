@@ -135,6 +135,7 @@ export const commandOf = (change: Change): string =>
 export const Changed = Schema.Struct({
   /** False for an owner or channel id that was already on the list, or already off it. */
   changed: Schema.Boolean,
+  policyGrantRequired: Schema.optionalKey(Schema.Boolean),
   /** The id of the Discord application a checked token belongs to, which the invite URL is made from. */
   application: Schema.optionalKey(Schema.String),
 })

@@ -234,6 +234,44 @@ export const layer = (connection: Connection) => {
     ),
     Layer.provide(KeyValueStore.layerSql({ table: shardTable })),
   )
+  return layerWithState(connection, shardState)
+}
+
+export function layerWithState<E, R>(
+  connection: Connection,
+  shardState: Layer.Layer<ShardStateStore, E, R>,
+  options: { readonly catchUp: false },
+): ReturnType<
+  typeof makeLayerWithState<
+    E,
+    R,
+    Layer.Services<typeof DiscordChat.layerDispatchHook>
+  >
+>
+export function layerWithState<E, R>(
+  connection: Connection,
+  shardState: Layer.Layer<ShardStateStore, E, R>,
+  options?: { readonly catchUp: true },
+): ReturnType<typeof makeLayerWithState<E, R, Layer.Services<typeof caughtUp>>>
+export function layerWithState<E, R>(
+  connection: Connection,
+  shardState: Layer.Layer<ShardStateStore, E, R>,
+  options?: { readonly catchUp: boolean },
+) {
+  if (options?.catchUp === false)
+    return makeLayerWithState(
+      connection,
+      shardState,
+      DiscordChat.layerDispatchHook,
+    )
+  return makeLayerWithState(connection, shardState, caughtUp)
+}
+
+const makeLayerWithState = <E, R, RHook>(
+  connection: Connection,
+  shardState: Layer.Layer<ShardStateStore, E, R>,
+  dispatchHook: Layer.Layer<never, never, RHook>,
+) => {
   // A click comes over the gateway, as `INTERACTION_CREATE`, and goes to `ChatInteraction.Handler`.
   const gateway = (refused: Deferred.Deferred<number>) =>
     DiscordChat.layerGatewayInteractions.pipe(
@@ -243,7 +281,7 @@ export const layer = (connection: Connection) => {
     Layer.merge(connected(connection), commands(connection)).pipe(
       Layer.provideMerge(DiscordGatewayLive),
       Layer.provide([
-        caughtUp,
+        dispatchHook,
         shardState,
         MemoryShardStoreLive,
         MemoryRateLimitStoreLive,

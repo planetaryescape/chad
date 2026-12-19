@@ -310,6 +310,11 @@ export const HoldEvent = Schema.Union([
 ])
 export type HoldEvent = typeof HoldEvent.Type
 
+export class BackupRequiresOperator extends Schema.TaggedError<BackupRequiresOperator>()(
+  "BackupRequiresOperator",
+  { backend: Schema.Literals(["pending", "cloud"]) },
+) {}
+
 /**
  * Every other call. A call is declared here, and is then refused to a CLI of another version. No call returns a
  * stored secret: a connection comes back without its token.
@@ -380,7 +385,11 @@ const checked = RpcGroup.make(
    * `chad backup` with a daemon running. The call takes a place in the queue and holds it until the CLI ends the call,
    * or goes away.
    */
-  Rpc.make("Backup", { success: HoldEvent, stream: true }),
+  Rpc.make("Backup", {
+    success: HoldEvent,
+    error: BackupRequiresOperator,
+    stream: true,
+  }),
   /** A `chad backup` that failed while it held its place, which the daemon logs as `backup.failed`. */
   Rpc.make("BackupFailed", { payload: { error: Schema.String } }),
 ).middleware(VersionCheck)

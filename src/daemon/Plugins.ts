@@ -24,6 +24,7 @@ import { SqlClient } from "effect/sql"
 import * as Activity from "../Activity.ts"
 import * as Messages from "../Messages.ts"
 import * as Plugin from "../Plugin.ts"
+import * as CronJobs from "../plugins/cron/Jobs.ts"
 import * as Settings from "../Settings.ts"
 import {
   CurrentSession,
@@ -318,11 +319,7 @@ export const empty: Plugins["Service"] = {
 
 /** The services the host supplies to every plugin, apart from its own `PluginContext` and `Turns`. */
 export type Supplied =
-  | Chat.Chat
-  | HttpClient.HttpClient
-  | FileSystem.FileSystem
-  | Path.Path
-  | SqlClient.SqlClient
+  Chat.Chat | HttpClient.HttpClient | FileSystem.FileSystem | Path.Path
 
 /** The names clanka gives its own tools, which no plugin tool may take. */
 const clankaTools: ReadonlySet<string> = new Set([
@@ -368,13 +365,24 @@ export const make = Effect.fnUntraced(function* (options: {
   readonly trial?: (
     tools: NonNullable<ReturnType<Plugins["Service"]["tools"]>>,
   ) => Effect.Effect<void, string>
+  readonly persistence?: {
+    readonly activity: Activity.Activity["Service"]
+    readonly store: (
+      plugin: string,
+    ) => Layer.Layer<KeyValueStore.KeyValueStore, unknown>
+  }
 }) {
   const outer = yield* Effect.scope
   // The plugins' scopes and their queues' workers live in a scope of their own. It is forked before the drain's
   // finalizer is added, so a stop runs the drain first and closes them only after it.
   const scope = yield* Scope.fork(outer)
   const supplied = yield* Effect.context<Supplied>()
-  const activity = yield* Activity.make.pipe(Effect.provideContext(supplied))
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient)
+  const activity =
+    options.persistence?.activity ??
+    (yield* Activity.make.pipe(
+      Effect.provideService(SqlClient.SqlClient, Option.getOrThrow(sql)),
+    ))
   const timings = options.timings
   /** The running version of each plugin, by name. */
   const current = new Map<string, Loaded>()
@@ -745,9 +753,18 @@ export const make = Effect.fnUntraced(function* (options: {
       Effect.gen(function* () {
         // The table is named after the plugin and quoted by `layerSql`.
         const store = yield* Layer.buildWithScope(
-          KeyValueStore.layerSql({ table: `plugin_kv_${entry.name}` }),
+          options.persistence?.store(entry.name) ??
+            KeyValueStore.layerSql({ table: `plugin_kv_${entry.name}` }).pipe(
+              Layer.provide(
+                Layer.succeed(SqlClient.SqlClient, Option.getOrThrow(sql)),
+              ),
+            ),
           own,
         ).pipe(Effect.provideContext(supplied))
+        const cronPersistence =
+          entry.name === "cron"
+            ? Context.getOption(store, CronJobs.Persistence)
+            : Option.none()
         const context = {
           name: entry.name,
           store: Context.get(store, KeyValueStore.KeyValueStore),
@@ -767,6 +784,9 @@ export const make = Effect.fnUntraced(function* (options: {
           )(supplied),
           Context.make(Plugin.PluginContext, context),
           Context.make(Activity.Activity, activity),
+          Option.isSome(cronPersistence)
+            ? Context.make(CronJobs.Persistence, cronPersistence.value)
+            : Context.empty(),
           Context.make(
             Turns,
             Turns.of({

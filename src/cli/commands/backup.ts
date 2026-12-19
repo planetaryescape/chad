@@ -57,7 +57,20 @@ const holdQueue = Effect.fnUntraced(function* (
   command: string,
   client: Daemon.Client,
 ) {
-  const pull = yield* Stream.toPull(client.Backup())
+  const pull = yield* Stream.toPull(
+    client.Backup().pipe(
+      Stream.mapError((error) => {
+        if (error._tag !== "BackupRequiresOperator") return error
+        return new Failure({
+          code: ExitCode.failed,
+          message:
+            error.backend === "cloud"
+              ? Messages.backupCloudRequiresOperator()
+              : Messages.backupStoragePending(),
+        })
+      }),
+    ),
+  )
   const next = Daemon.call(
     command,
     pull.pipe(
@@ -100,6 +113,16 @@ export const backup = Command.make(
   Effect.fn("backup")(function* ({ path, noHome, sessions }) {
     const command = "backup"
     const environment = yield* Environment
+    if (
+      Object.entries(environment.inherited).some(
+        ([name, value]) =>
+          name.startsWith("CHAD_CLOUD_") && value !== undefined,
+      )
+    )
+      return yield* new Failure({
+        code: ExitCode.failed,
+        message: Messages.backupCloudRequiresOperator(),
+      })
     const stdout = path === "-"
     if (stdout) {
       yield* Owner.only(command)

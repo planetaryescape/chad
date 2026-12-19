@@ -37,18 +37,20 @@ class Cron extends Context.Service<
     readonly locked: <A, E, R>(
       effect: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>
-    readonly get: (name: string) => Effect.Effect<Jobs.Job | undefined>
-    readonly all: Effect.Effect<ReadonlyArray<Jobs.Job>>
-    readonly set: (job: Jobs.Job) => Effect.Effect<void>
-    readonly remove: (name: string) => Effect.Effect<void>
+    readonly get: (name: string) => Effect.Effect<Jobs.Job | undefined, string>
+    readonly all: Effect.Effect<ReadonlyArray<Jobs.Job>, string>
+    readonly set: (job: Jobs.Job) => Effect.Effect<void, string>
+    readonly remove: (name: string) => Effect.Effect<void, string>
+    readonly assigned: (job: Jobs.Job) => Effect.Effect<boolean, string>
+    readonly target: (job: Jobs.Job) => string | undefined
     /** The owner's timezone, which a job without one of its own follows. */
     readonly zone: string
     /** Schedules the job's timer, then writes the record. */
-    readonly enable: (job: Jobs.Job) => Effect.Effect<void>
+    readonly enable: (job: Jobs.Job) => Effect.Effect<void, string>
     /** Writes the record, then cancels the job's timer. */
-    readonly disable: (job: Jobs.Job) => Effect.Effect<void>
+    readonly disable: (job: Jobs.Job) => Effect.Effect<void, string>
     /** Deletes the record, then cancels the job's timer. */
-    readonly delete: (job: Jobs.Job) => Effect.Effect<void>
+    readonly delete: (job: Jobs.Job) => Effect.Effect<void, string>
   }
 >()("chad/plugins/cron/Cron") {
   static readonly layer = Layer.effect(
@@ -57,30 +59,59 @@ class Cron extends Context.Service<
       const { name, store } = yield* Plugin.PluginContext
       const turns = yield* Turns
       const zone = DateTime.zoneToString(yield* DateTime.CurrentTimeZone)
+      const persistence = yield* Effect.serviceOption(Jobs.Persistence)
+      const port = Option.getOrUndefined(persistence)
+      const remote = <A>(
+        effect: Effect.Effect<A, KeyValueStore.KeyValueStoreError>,
+      ) =>
+        effect.pipe(
+          Effect.mapError(
+            () =>
+              "Cron storage unavailable or job assigned to another machine.",
+          ),
+        )
       const jobs = KeyValueStore.toSchemaStore(store, Jobs.Job)
       const lock = yield* Semaphore.make(1)
       const get = (key: string) =>
-        jobs.get(key).pipe(Effect.map(Option.getOrUndefined), Effect.orDie)
-      const set = (job: Jobs.Job) => jobs.set(job.name, job).pipe(Effect.orDie)
-      const remove = (key: string) => jobs.remove(key).pipe(Effect.orDie)
+        port === undefined
+          ? jobs.get(key).pipe(Effect.map(Option.getOrUndefined), Effect.orDie)
+          : remote(port.get(key))
+      const set = (job: Jobs.Job) =>
+        port === undefined
+          ? jobs.set(job.name, job).pipe(Effect.orDie)
+          : remote(port.set(job))
+      const remove = (key: string) =>
+        port === undefined
+          ? jobs.remove(key).pipe(Effect.orDie)
+          : remote(port.remove(key))
       return Cron.of({
         name,
         locked: (effect) => Semaphore.withPermit(lock, effect),
         get,
-        all: jobs.keys.pipe(
-          Effect.orDie,
-          Effect.flatMap((keys) => Effect.forEach(keys, get)),
-          Effect.map((found) =>
-            found
-              .filter((job) => job !== undefined)
-              .sort((a, b) => a.name.localeCompare(b.name)),
-          ),
-        ),
+        all:
+          port === undefined
+            ? jobs.keys.pipe(
+                Effect.orDie,
+                Effect.flatMap((keys) => Effect.forEach(keys, get)),
+                Effect.map((found) =>
+                  found
+                    .filter((job) => job !== undefined)
+                    .sort((a, b) => a.name.localeCompare(b.name)),
+                ),
+              )
+            : remote(port.all),
         set,
         remove,
+        assigned: (job) =>
+          port === undefined
+            ? Effect.succeed(true)
+            : remote(port.assigned(job)),
+        target: (job) => port?.target(job),
         zone,
         enable: (job) =>
-          Effect.andThen(turns.schedule(Jobs.timerOf(job, zone)), set(job)),
+          port === undefined
+            ? Effect.andThen(turns.schedule(Jobs.timerOf(job, zone)), set(job))
+            : Effect.andThen(set(job), turns.schedule(Jobs.timerOf(job, zone))),
         disable: (job) =>
           Effect.andThen(set(job), turns.cancel(Jobs.timerName(job))),
         delete: (job) =>
@@ -129,6 +160,7 @@ const Listed = Schema.Struct({
   pausedBy: Schema.optionalKey(Schema.String),
   nextRun: Schema.optionalKey(Schema.String),
   note: Schema.optionalKey(Schema.String),
+  targetMachineId: Schema.optionalKey(Schema.String),
 })
 
 const name = Schema.String.annotate({ description: "The job's name." })
@@ -151,6 +183,7 @@ const tools = Toolkit.make(
   Tool.make("cronList", {
     description: "List each job, its next run, and whether cron paused it.",
     success: Schema.Array(Listed),
+    failure: Schema.String,
     dependencies: [CurrentSession],
   }),
   Tool.make("cronUpdate", {
@@ -263,6 +296,7 @@ const handlers = tools.toLayer(
             return jobs.map((job) => {
               const zone = Jobs.zoneOf(job, cron.zone)
               const timer = timers.get(Jobs.timerName(job))
+              const targetMachineId = cron.target(job)
               // An enabled one-shot past its time with no timer fired, and its outcome never reached cron.
               const fired =
                 job.enabled &&
@@ -271,6 +305,7 @@ const handlers = tools.toLayer(
                 timer === undefined
               return {
                 name: job.name,
+                ...(targetMachineId === undefined ? {} : { targetMachineId }),
                 prompt: Jobs.unwrap(job),
                 ...(job.at === undefined
                   ? {}
@@ -355,6 +390,8 @@ const handlers = tools.toLayer(
           Effect.gen(function* () {
             const job = yield* cron.get(name)
             if (job === undefined) return yield* Effect.fail(unknown(name))
+            if (!(yield* cron.assigned(job)))
+              return yield* Effect.fail("Job is assigned to another machine.")
             // The schedule is left alone, so a paused job runs too. The run is queued for the job's
             // timer, behind the job's runs that are queued or in progress wherever they are, and runs in the job's
             // thread. The one request is all that is saved.
@@ -388,7 +425,11 @@ const jobOf = Effect.fnUntraced(function* (cron: Cron["Service"], turn: Turn) {
   }
   const job = yield* cron.get(origin.label)
   const timer = origin.timer?.name ?? origin.queuedFor
-  return job !== undefined && Jobs.timerName(job) === timer ? job : undefined
+  return job !== undefined &&
+    Jobs.timerName(job) === timer &&
+    (yield* cron.assigned(job))
+    ? job
+    : undefined
 })
 
 /** When a scheduled run was due and how late it started. */
@@ -512,7 +553,8 @@ const settle = Effect.fnUntraced(function* (
  */
 const reconcile = Effect.fnUntraced(function* (cron: Cron["Service"]) {
   const turns = yield* Turns
-  const jobs = new Map((yield* cron.all).map((job) => [job.name, job]))
+  const assigned = yield* Effect.filter(yield* cron.all, cron.assigned)
+  const jobs = new Map(assigned.map((job) => [job.name, job]))
   const timers = yield* turns.scheduled()
   const now = DateTime.toEpochMillis(yield* DateTime.now)
   const wanted = new Set(

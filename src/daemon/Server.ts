@@ -24,6 +24,7 @@ import * as Paths from "../Paths.ts"
 import type { LoginKind } from "../ModelText.ts"
 import {
   AntigravityLoginFailed,
+  BackupRequiresOperator,
   type HoldEvent,
   type LoginEvent,
   type RepoEvent,
@@ -53,6 +54,7 @@ import type { Volume } from "./Volume.ts"
 
 /** What the daemon knows about itself as it boots and runs. The boot writes it and the `Status` call reads it. */
 export interface State {
+  backend: "pending" | "local" | "cloud"
   phase: Phase
   /** When the stop began, in milliseconds since the epoch, or nothing before a stop. */
   stopping: number | undefined
@@ -205,6 +207,7 @@ export const modelCommand = (
 export type RecentTurns = Exclude<Recent, { readonly unavailable: string }>
 
 export const makeState = (): State => ({
+  backend: "pending",
   phase: "starting",
   stopping: undefined,
   filesystem: [],
@@ -517,9 +520,14 @@ const handlers = (state: State) => {
       ),
     // The place in the queue is held until the CLI ends the call, or goes away, which interrupts it.
     Backup: () =>
-      Stream.callback<HoldEvent>((events) =>
+      Stream.callback<HoldEvent, BackupRequiresOperator>((events) =>
         tracked(
           Effect.gen(function* () {
+            if (state.backend !== "local")
+              return yield* Mailbox.fail(
+                events,
+                new BackupRequiresOperator({ backend: state.backend }),
+              )
             const queue = yield* Deferred.await(state.queue)
             const busy = queue.busy()
             if (busy !== undefined) {

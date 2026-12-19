@@ -1,7 +1,17 @@
 // A cron job as cron stores it, one entry per job in the plugin's key-value store, and the texts
 // cron puts around a job's prompt.
-import { Cron, DateTime, Duration, Option, Result, Schema } from "effect"
+import {
+  Context,
+  Cron,
+  DateTime,
+  Duration,
+  Effect,
+  Option,
+  Result,
+  Schema,
+} from "effect"
 import { ChatThread } from "effect/chat"
+import type { KeyValueStore } from "effect/persistence"
 import type { FailedReason } from "../../Session.ts"
 import type { Timer } from "../../Turns.ts"
 
@@ -37,6 +47,29 @@ export const Job = Schema.Struct({
   ),
 })
 export type Job = typeof Job.Type
+
+export class Persistence extends Context.Service<
+  Persistence,
+  {
+    readonly get: (
+      name: string,
+    ) => Effect.Effect<Job | undefined, KeyValueStore.KeyValueStoreError>
+    readonly all: Effect.Effect<
+      ReadonlyArray<Job>,
+      KeyValueStore.KeyValueStoreError
+    >
+    readonly set: (
+      job: Job,
+    ) => Effect.Effect<void, KeyValueStore.KeyValueStoreError>
+    readonly remove: (
+      name: string,
+    ) => Effect.Effect<void, KeyValueStore.KeyValueStoreError>
+    readonly assigned: (
+      job: Job,
+    ) => Effect.Effect<boolean, KeyValueStore.KeyValueStoreError>
+    readonly target: (job: Job) => string | undefined
+  }
+>()("chad/plugins/cron/Persistence") {}
 
 /** The wrapper lines that never change, stored with the prompt. */
 export const wrap = (name: string, prompt: string) =>

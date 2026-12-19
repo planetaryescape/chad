@@ -80,6 +80,8 @@ import * as Sessions from "./Sessions.ts"
 import * as Spawner from "./Spawner.ts"
 import * as Storage from "./Storage.ts"
 import * as Volume from "./Volume.ts"
+import * as CloudConfig from "../executor/Config.ts"
+import * as CloudRuntime from "../executor/Daemon.ts"
 
 /** The daemon's outside world. Everything else is read from the process environment when `runDaemon` starts. */
 export interface DaemonInputs {
@@ -251,6 +253,17 @@ const boot = Effect.fnUntraced(function* (
     ),
     scope,
   )
+  const cloud = yield* CloudConfig.read(environment.variables)
+  if (cloud !== undefined) {
+    return yield* CloudRuntime.run({
+      config: cloud,
+      inputs,
+      environment,
+      volume,
+      state,
+      world,
+    }).pipe(Effect.provide(world))
+  }
 
   // Steps 6 to 8. The guard runs before the migrations, so a boot it refuses changes nothing in the database. A
   // database that cannot be opened or migrated for any other reason keeps chad up without sessions.
@@ -887,6 +900,7 @@ const boot = Effect.fnUntraced(function* (
   )
   yield* Deferred.succeed(loaded, host)
   const queue = Queue.make()
+  state.backend = "local"
   yield* Deferred.succeed(state.queue, queue)
   const announce = PluginTurns.chat(running.chats, running.list)
   repository = yield* Apply.make({
