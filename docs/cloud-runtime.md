@@ -51,6 +51,7 @@ Run deployment commands in a named Rex terminal from the repository root:
 umask 077
 nix develop -c bun run --cwd cloud plan --stage prod --profile default --no-input
 nix develop -c bun run --cwd cloud deploy --stage prod --profile default --yes --no-input
+nix develop -c find cloud/.alchemy/state/ChadCloud/prod -type f -exec chmod 600 {} +
 ```
 
 Deploy only after reviewing the plan and obtaining approval. Replacements,
@@ -59,6 +60,8 @@ deletions, adoption and live-data handover need their own review.
 Keep the existing `cloud/.env` private, mode `0600`, and outside Git. It holds
 the owner key and deployment settings; do not regenerate the key on each deploy.
 Protect `cloud/.alchemy` with mode `0700` and its state files with mode `0600`.
+The pinned state writer recreates updated files as `0644` even with `umask 077`,
+so reapply the file modes after every deployment.
 Retain a secure backup of that state, which includes deployment identity and
 generated credentials. Do not delete it to fix a failed deployment.
 
