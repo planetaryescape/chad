@@ -122,6 +122,14 @@ private Cluster pool, the public API Worker and its authenticated dashboard
 assets. Dashboard compilation is an Alchemy build resource, not a separate
 pre-deploy shell step.
 
+The public API declares the Cloudflare placement hint `aws:eu-west-1` so its
+default fetch handler runs near the Western Europe D1 primary, rather than doing
+each database round trip from the incoming request's edge location. This is a
+Cloudflare execution hint, not an AWS deployment or a database migration. It does
+not move existing Durable Objects or change machine assignment. Regional placement
+is an experiment until live settings, the `cf-placement` response header and
+before/after request timings confirm its effect.
+
 Configure the owner API credential and dashboard origin through the deployment
 environment. Browser dashboard access also requires the matching Cloudflare
 Access issuer, audience and owner subject. Empty Access settings disable

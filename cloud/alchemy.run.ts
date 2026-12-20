@@ -109,6 +109,7 @@ export const PublicWorker = (
     return yield* Cloudflare.Worker("PublicApi", {
       name: `chad-${stage}-api`,
       main: "./src/worker.ts",
+      placement: { region: "aws:eu-west-1" },
       assets: {
         directory: dashboard.outdir,
         runWorkerFirst: true,
