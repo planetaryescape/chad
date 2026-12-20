@@ -4,6 +4,38 @@ Design: [approved cloud backend spec](./cloud-backend-spec.md).
 Status: approved live handover released on 20 December 2026. Cloud application
 state is authoritative; the Nix desktop runs the cloud-backed executor.
 
+## 20 December 2026: approved regional API placement experiment
+
+After the native wake-up measurements, the owner separately approved testing
+and deploying public API execution nearer the Western Europe database, provided
+the plan changed no data, schemas, credentials, bindings or resource identities.
+
+Source `c2fc326` adds only `placement: { region: "aws:eu-west-1" }` to the
+existing Alchemy PublicApi declaration. The cloud static gate and all 136 workerd
+tests across 41 files passed. The plan and deployment updated only PublicApi:
+the private pool, D1, migrations, dashboard assets and every binding were noops.
+Deployment followed an idle-session check. The existing Alchemy state was backed
+up privately, then state-file permissions were restored after deployment.
+
+Live settings report targeted placement in `aws:eu-west-1`. Requests still enter
+`JNB`, but `cf-placement: remote-LHR` confirms execution moved to London.
+The D1 identity remains `c47483f1-de8d-4236-8774-448aed2068fc`. Owner reads and
+native machine-authenticated reads both work, and the same connected machine
+still reports its nine capabilities. The native container stayed healthy on its
+original boot, without execution pauses or delivery/status warnings.
+
+The exact same read-only snapshot request returned revision 632, 67 records,
+cursor 66 and 599,021 response bytes both before and after deployment. Two
+baseline reads took 2.036 and 1.774 seconds; after placement they took 1.716 and
+1.413 seconds. The two-read average fell from 1.905 to 1.565 seconds, about 18%.
+Simple machine-list reads averaged 465 milliseconds before and 386 after.
+These small samples show lower request latency, not an established full-turn
+speedup. Admission/history round trips, repeated history transfer and model
+latency remain separate optimization targets.
+
+Private baseline, fixed-request probe results, live settings and state backup
+are under `~/.local/state/chad-placement-rollout-20261220/`.
+
 ## 20 December 2026: executor wake-up and startup timings
 
 The owner approved measuring and reducing admission and history-loading overhead.

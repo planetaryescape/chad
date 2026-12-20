@@ -126,9 +126,15 @@ The public API declares the Cloudflare placement hint `aws:eu-west-1` so its
 default fetch handler runs near the Western Europe D1 primary, rather than doing
 each database round trip from the incoming request's edge location. This is a
 Cloudflare execution hint, not an AWS deployment or a database migration. It does
-not move existing Durable Objects or change machine assignment. Regional placement
-is an experiment until live settings, the `cf-placement` response header and
-before/after request timings confirm its effect.
+not move existing Durable Objects or change machine assignment. Live settings
+confirm targeted placement, and requests entering `JNB` return
+`cf-placement: remote-LHR`.
+
+The placement experiment repeated the same read-only snapshot request before and
+after deployment. Revision 632, 67 records, cursor 66 and the 599,021-byte response
+were unchanged. Two-read averages fell from 1.905 to 1.565 seconds, about 18%.
+Machine-list read averages fell from 465 to 386 milliseconds. These small samples
+show lower request latency, not a measured improvement in full reply time.
 
 Configure the owner API credential and dashboard origin through the deployment
 environment. Browser dashboard access also requires the matching Cloudflare
