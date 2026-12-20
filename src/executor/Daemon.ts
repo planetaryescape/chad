@@ -476,6 +476,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
   let repository: Apply.Commands | undefined
   let servers: McpServers.McpServers["Service"] | undefined
   let commandMcp: Pick<Mcp.Mcp, "login"> | undefined
+  let deliverNotice: RemoteNotices.Send | undefined
   if (connector !== undefined) {
     const notices = yield* RemoteNotices.make({
       config,
@@ -486,6 +487,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
       post: Notices.post(connector.chats, connector.connections),
       direct: Notices.directMessage(connector.chats, connector.connections),
     })
+    deliverNotice = notices.send
     connector.arrivals.arrived = notices.service.arrived
     state.problems.push(notices.service.problems)
     const workspace = yield* Workspace.plugin(config).pipe(
@@ -983,8 +985,10 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     secrets,
     delivered: Effect.fnUntraced(
       function* (execution, snapshot, outcome) {
+        const send = deliverNotice
         if (
           connector === undefined ||
+          send === undefined ||
           outcome._tag !== "Answered" ||
           outcome.summary === "[SILENT]"
         )
@@ -1003,29 +1007,21 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
             ChatThread.make(source.platform, source.threadId),
           ),
         }
-        const notices = yield* RemoteNotices.make({
-          config,
-          workspaceId: connector.workspaceId,
-          connections: () => connector.connections().map((entry) => entry.name),
-          destination,
-          redact: (text) =>
-            redaction.scrub(
-              execution.sessionId,
-              redaction.scrub("cloud-executor", text),
-            ),
-          post: Notices.post(connector.chats, connector.connections),
-          direct: Notices.directMessage(connector.chats, connector.connections),
-        })
         const intent = createHash("sha256")
           .update(execution.turnId)
           .digest("hex")
         for (let offset = 0; offset < outcome.summary.length; offset += 8000) {
-          yield* notices.service.raise({
+          yield* send(destination, {
             key: `turn-answer/${intent}/${offset / 8000}`,
-            text: outcome.summary.slice(offset, offset + 8000),
+            text: redaction.scrub(
+              execution.sessionId,
+              redaction.scrub(
+                "cloud-executor",
+                outcome.summary.slice(offset, offset + 8000),
+              ),
+            ),
           })
         }
-        yield* notices.flush()
       },
       Effect.mapError(() => new TurnError({ reason: "Unavailable" })),
       Effect.provide(world),

@@ -53,6 +53,11 @@ const Reserved = Schema.Union([
   Schema.TaggedStruct("AlreadyObserved", { notice: Notice }),
 ])
 
+export type Send = (
+  destination: Native.Destination,
+  notice: Native.Notice,
+) => Effect.Effect<void, CloudError>
+
 export const make = Effect.fn("CloudExecutor.Notices.make")(
   function* (options: {
     readonly config: Config
@@ -244,6 +249,32 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
         ),
       ),
     )
+    const send: Send = Effect.fnUntraced(function* (at, input) {
+      const direct = yield* options.direct(at)
+      const notice = yield* post(
+        "/api/persistence/notices/record-intent",
+        {
+          owner,
+          scope,
+          key: input.key,
+          target: {
+            connectionId: at.connection,
+            threadId: at.thread,
+            direct: direct ?? null,
+          },
+          text: redact(input.text),
+          mode: "Raise",
+        },
+        Notice,
+      )
+      yield* deliver(notice).pipe(
+        Effect.catch(() =>
+          Effect.logWarning(
+            "Cloud notices await persistence or delivery acknowledgement",
+          ),
+        ),
+      )
+    }, mutex.withPermits(1))
     yield* safeFlush.pipe(
       Effect.andThen(Effect.sleep("2 seconds")),
       Effect.forever,
@@ -291,6 +322,6 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
       }),
       announce: () => Effect.undefined,
     })
-    return { service, flush }
+    return { service, flush, send }
   },
 )

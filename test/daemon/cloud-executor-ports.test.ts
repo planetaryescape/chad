@@ -1,5 +1,14 @@
 import { createServer } from "node:http"
-import { DateTime, Effect, Exit, Layer, Redacted, Schema } from "effect"
+import {
+  DateTime,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Redacted,
+  Schema,
+} from "effect"
 import { FetchHttpClient } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { ChatThread } from "effect/chat"
@@ -172,6 +181,7 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
   let notice: typeof Notices.Notice.Type | undefined
   let loseAck = true
   let posts = 0
+  let postGate: Effect.Effect<void> = Effect.void
   const cloud = await fixture((path, raw) => {
     if (path.endsWith("/list")) {
       const { phase } = Schema.decodeUnknownSync(
@@ -265,7 +275,7 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
           expect(text).not.toContain("fixture-machine-token")
           expect(text).not.toContain("submitted-secret")
           posts++
-        }),
+        }).pipe(Effect.andThen(Effect.suspend(() => postGate))),
       direct: () => Effect.succeed(true),
       redact: (text) => text.replaceAll("submitted-secret", "[redacted]"),
     })
@@ -282,6 +292,30 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
     if (notice?.delivery._tag !== "Observed") {
       throw new Error("acknowledgement was not persisted")
     }
+    const posting = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    postGate = Effect.andThen(
+      Deferred.succeed(posting, undefined),
+      Deferred.await(release),
+    )
+    loseAck = true
+    const sending = yield* remote
+      .send(
+        { connection: "discord", thread: "discord:other-thread" },
+        { key: "turn-answer/test/0", text: "answer submitted-secret" },
+      )
+      .pipe(Effect.forkScoped)
+    yield* Deferred.await(posting)
+    const flushing = yield* remote.flush().pipe(Effect.forkScoped)
+    yield* Effect.yieldNow
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(sending)
+    yield* Fiber.join(flushing)
+    expect(posts).toBe(2)
+    expect(notice).toMatchObject({
+      target: { threadId: "discord:other-thread" },
+      delivery: { _tag: "Observed", result: "Delivered" },
+    })
     notice = {
       ...notice,
       revision: 4,
@@ -304,7 +338,7 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
       direct: () => Effect.succeed(true),
     })
     yield* inherited.flush()
-    expect(posts).toBe(1)
+    expect(posts).toBe(2)
     expect(notice?.delivery).toMatchObject({
       _tag: "Observed",
       result: "Unknown",
