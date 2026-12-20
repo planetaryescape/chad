@@ -39,6 +39,16 @@ Settings parse strictly. Unknown table/namespace ownership blocks classification
 Custom KV scopes require exact source SQL, exact source plugin identity and
 explicit machine scope. Known todos and cron stores cannot be downgraded to arbitrary KV.
 
+The small-text importer also accepts explicit `archivedSessions` entries:
+`{ sessionId, evidence }`. Use them only after the owner approves archive-only
+retention of those exact sessions. Their history, turns, linked steers, prompts,
+commands and updates remain in the unchanged source archive, not normal cloud
+conversations. Duplicate or unknown selections, shared live thread identities,
+unfinished turns, background resources and pending session requests fail closed.
+Operational and historical receipt counts split mixed tables and must sum to
+the exact original table inventory. The prepared paged protocol rejects this
+option; it must not silently claim support for archive-only session coverage.
+
 `operationalTables` and `historicalTables` are separate. Operational source rows
 are decoded into `source`, session contexts, timer definitions, cron jobs,
 workspace snapshots, scoped records and connector records. Historical framework

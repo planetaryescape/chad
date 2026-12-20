@@ -13,6 +13,7 @@ import { convertSnapshots } from "../workspace/Snapshots.ts"
 import { ImportInvalid } from "./Envelope.ts"
 import type { ExportEnvelope } from "./Envelope.ts"
 import { parseExport, previewEnvelope, RetainedArchive } from "./Preview.ts"
+import { ArchivedSession, selectOperationalSource } from "./ArchivedSessions.ts"
 import {
   CronJob,
   decodeKeyValues,
@@ -27,6 +28,7 @@ export const ImportSettings = Schema.Struct({
   workspaceId: Persistence.Identifier,
   importId: Persistence.Identifier,
   sourceId: Persistence.Identifier,
+  archivedSessions: Schema.optionalKey(Schema.Array(ArchivedSession)),
   sessions: Schema.Array(
     Schema.Struct({
       sessionId: Execution.SessionId,
@@ -189,7 +191,11 @@ export const planImport = Effect.fnUntraced(function* (
   })(rawSettings).pipe(
     Effect.mapError(() => new ImportInvalid({ reason: "Classification" })),
   )
-  const source = yield* decodeSource(envelope)
+  const selected = yield* selectOperationalSource(
+    yield* decodeSource(envelope),
+    settings.archivedSessions ?? [],
+  )
+  const source = selected.operational
   const historicalIdentities = new Set<string>()
   for (const binding of settings.historicalBindings ?? []) {
     const identity = JSON.stringify([binding.table, binding.key])
@@ -1591,7 +1597,13 @@ export const planImport = Effect.fnUntraced(function* (
   ])
   const operationalTables = envelope.tables
     .filter((table) => mappedTables.has(table.name))
-    .map((table) => ({ table: table.name, rows: table.rowCount }))
+    .map((table) => ({
+      table: table.name,
+      rows:
+        table.rowCount -
+        (selected.historical.find((entry) => entry.table === table.name)
+          ?.rows ?? 0),
+    }))
   const executionTables = operationalTables.filter((table) =>
     executionTableNames.has(table.table),
   )
@@ -1614,9 +1626,12 @@ export const planImport = Effect.fnUntraced(function* (
     operationalTables,
     executionTables,
     applicationTables,
-    historicalTables: envelope.tables
-      .filter((table) => !mappedTables.has(table.name))
-      .map((table) => ({ table: table.name, rows: table.rowCount })),
+    historicalTables: [
+      ...envelope.tables
+        .filter((table) => !mappedTables.has(table.name))
+        .map((table) => ({ table: table.name, rows: table.rowCount })),
+      ...selected.historical,
+    ],
     reconciliations,
     pendingIntents,
     pendingRequests,

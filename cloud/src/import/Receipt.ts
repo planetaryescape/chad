@@ -94,15 +94,17 @@ export const makeReceipt = Effect.fnUntraced(function* (
   )
   const classified = [...plan.operationalTables, ...plan.historicalTables]
   if (
-    classified.length !== plan.envelope.tables.length ||
     new Set(classified.map((table) => table.table)).size !==
-      classified.length ||
+      plan.envelope.tables.length ||
+    new Set(plan.operationalTables.map((table) => table.table)).size !==
+      plan.operationalTables.length ||
+    new Set(plan.historicalTables.map((table) => table.table)).size !==
+      plan.historicalTables.length ||
     plan.envelope.tables.some(
       (table) =>
-        !classified.some(
-          (entry) =>
-            entry.table === table.name && entry.rows === table.rowCount,
-        ),
+        classified
+          .filter((entry) => entry.table === table.name)
+          .reduce((sum, entry) => sum + entry.rows, 0) !== table.rowCount,
     )
   )
     return yield* new ImportInvalid({ reason: "Classification" })
@@ -120,7 +122,7 @@ export const makeReceipt = Effect.fnUntraced(function* (
       (sum, table) => sum + table.rows,
       0,
     ),
-    tableCount: operational.length + historical.length,
+    tableCount: new Set(classified.map((table) => table.table)).size,
     operational,
     historical,
     operationalMigrationComplete: true,
@@ -151,7 +153,11 @@ export const loadReceipt = Effect.fnUntraced(function* (raw: unknown) {
     receipt.historicalSourceRows !==
       receipt.historical.reduce((sum, table) => sum + table.rows, 0) ||
     receipt.tableCount !==
-      receipt.operational.length + receipt.historical.length ||
+      new Set(
+        [...receipt.operational, ...receipt.historical].map(
+          (table) => table.sourceStore,
+        ),
+      ).size ||
     receipt.verifiedOperationalSourceRows !== receipt.operationalSourceRows ||
     !receipt.operationalMigrationComplete ||
     record.provenance.sourceStore !== "import-activation" ||

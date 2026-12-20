@@ -271,6 +271,8 @@ export const prepareNativePagedImport = Effect.fnUntraced(function* (
   settings: unknown,
 ) {
   const plan = yield* planImport(text, settings)
+  if ((plan.settings.archivedSessions?.length ?? 0) > 0)
+    return yield* new ImportInvalid({ reason: "Classification" })
   if (
     plan.pendingIntents.some(
       (entry) => entry.disposition === "requires-reconciliation",

@@ -24,6 +24,7 @@ import { WorkspaceStore } from "../src/workspace/WorkspaceStore.ts"
 import { ImportInvalid } from "../src/import/Envelope.ts"
 import type { Cell } from "../src/import/Envelope.ts"
 import { planImport } from "../src/import/Plan.ts"
+import { prepareNativePagedImport } from "../src/import/Prepared.ts"
 import { nativeTargets } from "../src/import/NativeTargets.ts"
 import { gateLayer, ImportGate } from "../src/import/Gate.ts"
 import { executionTargets } from "../src/import/ExecutionTargets.ts"
@@ -205,6 +206,176 @@ const run = <A, E>(
     | Notices
   >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(app)))
+
+it("archives explicitly selected proof sessions without losing source rows or creating cloud conversations", async () => {
+  const text = fixture({
+    sessions: [
+      { ...session, thread: "discord:thread-1" },
+      { ...session, id: "proof", thread: "coding-proof:thread" },
+    ],
+    session_messages: [
+      { seq: 1, session_id: session.id, message: message("live history") },
+      {
+        seq: 2,
+        session_id: "proof",
+        message: message("archived proof history"),
+      },
+    ],
+    turns: [
+      { ...turn, ended_at: 2, outcome: "answered" },
+      {
+        ...turn,
+        request_key: "proof-request",
+        turn_id: "proof-turn",
+        session_id: "proof",
+        ended_at: 2,
+        outcome: "answered",
+      },
+    ],
+    prompts: [
+      { request_key: turn.request_key, session_id: session.id },
+      { request_key: "proof-request", session_id: "proof" },
+    ],
+    steers: [{ request_key: "proof-steer", turn_id: "proof-turn" }],
+    commands: [
+      { event_key: "proof-command", thread: "coding-proof:thread", ran_at: 1 },
+    ],
+    session_updates: [
+      {
+        session_id: "proof",
+        seq: 1,
+        turn_id: "proof-turn",
+        outcome: "answered",
+        failure: null,
+        notice_key: null,
+        text: "proof result",
+      },
+    ],
+  })
+  const chosen = {
+    ...settings,
+    sessions: [
+      {
+        sessionId: session.id,
+        machineId: "machine-1",
+        connectionId: "discord",
+        actorId: "owner",
+      },
+    ],
+    archivedSessions: [
+      {
+        sessionId: "proof",
+        evidence: "Owner approved archive-only proof retention",
+      },
+    ],
+  }
+  await env.DB.prepare(
+    `INSERT INTO execution_machines
+    (machine_id,name,capabilities,credential_hash,presence,last_seen_at)
+    VALUES ('machine-1','Fixture','[]','sha256:fixture','ContactLost',1)`,
+  ).run()
+  await env.DB.prepare(
+    "INSERT INTO persistence_connection_owners (workspace_id,connection_id,connector_id) VALUES ('workspace','discord','machine-1')",
+  ).run()
+  await env.DB.prepare(
+    "INSERT INTO connection_policies (workspace_id,connection_id,actor_ids,revision) VALUES ('workspace','discord','[\"owner\"]',1)",
+  ).run()
+  await run(
+    Effect.gen(function* () {
+      const plan = yield* planImport(text, chosen)
+      expect(plan.sourceReady).toBe(true)
+      expect(plan.source.sessions.map((entry) => entry.id)).toEqual([
+        session.id,
+      ])
+      expect(plan.source.steers).toEqual([])
+      expect(
+        plan.historicalTables.reduce((sum, entry) => sum + entry.rows, 0),
+      ).toBe(7)
+      expect(
+        (yield* prepareNativePagedImport(text, chosen).pipe(Effect.flip))
+          .reason,
+      ).toBe("Classification")
+      for (const archivedSessions of [
+        [{ sessionId: "missing", evidence: "Invalid fixture" }],
+        [...chosen.archivedSessions, ...chosen.archivedSessions],
+      ]) {
+        expect(
+          (yield* planImport(text, { ...chosen, archivedSessions }).pipe(
+            Effect.flip,
+          )).reason,
+        ).toBe("Classification")
+      }
+      const busy = fixture({
+        sessions: [
+          {
+            ...session,
+            tasks: JSON.stringify([{ id: "running", kind: "process" }]),
+          },
+        ],
+      })
+      expect(
+        (yield* planImport(busy, {
+          ...settings,
+          archivedSessions: [
+            {
+              sessionId: session.id,
+              evidence: "Cannot discard active resources",
+            },
+          ],
+        }).pipe(Effect.flip)).reason,
+      ).toBe("Classification")
+      const input = {
+        text,
+        settings: chosen,
+        expectedPlanDigest: plan.planDigest,
+      }
+      let staged = yield* stageImport(input)
+      for (let count = 0; staged.nextCursor !== null && count < 100; count++)
+        staged = yield* stageImport({ ...input, cursor: staged.nextCursor })
+      expect(staged.state).toBe("Staged")
+      const archive = yield* ImportArchive
+      const page = yield* archive.exportPage({
+        workspaceId: settings.workspaceId,
+        importId: settings.importId,
+        sourceStore: "sqlite-envelope",
+        limit: 50,
+      })
+      const restored = page.items
+        .map((record) => {
+          if (record.payload._tag !== "Bytes")
+            throw new Error("Expected archived source")
+          return atob(record.payload.base64)
+        })
+        .join("")
+      expect(
+        new TextDecoder().decode(
+          Uint8Array.from(restored, (character) => character.charCodeAt(0)),
+        ),
+      ).toBe(text)
+      let activated = yield* activateImport(input)
+      for (let count = 0; activated.nextCursor !== null && count < 100; count++)
+        activated = yield* activateImport(input)
+      expect(activated.state).toBe("Activated")
+      expect(activated.receipt).toMatchObject({
+        historicalSourceRows: 7,
+        operationalSourceRows: 4,
+        tableCount: 7,
+        archiveVerified: true,
+      })
+      expect(
+        yield* loadReceipt({
+          workspaceId: settings.workspaceId,
+          importId: settings.importId,
+        }),
+      ).toEqual(activated.receipt)
+      expect((yield* (yield* ImportGate).status)?.phase).toBe("CompletePaused")
+    }),
+  )
+  const sessions = await env.DB.prepare(
+    "SELECT session_id FROM execution_sessions",
+  ).all()
+  expect(sessions.results).toEqual([{ session_id: session.id }])
+})
 
 it("decodes all current application rows without reexecuting unresolved work", async () => {
   const text = fixture({

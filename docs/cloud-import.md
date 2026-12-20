@@ -142,6 +142,12 @@ machine, connector, namespace and reconciliation settings. Unknown tables,
 ambiguous ownership and unresolved source work block activation. A retained
 archive alone cannot satisfy operational coverage.
 
+For owner-approved proof sessions that must not become normal cloud
+conversations, the small-text route supports exact `archivedSessions` selections
+with evidence. All original bytes remain archived, and receipts distinguish
+those rows from operational records. This option is not supported by the
+prepared paged route.
+
 For exports larger than the small-text route's 4 MiB limit, prepare private
 bounded artifacts locally:
 
