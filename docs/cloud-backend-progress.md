@@ -4,6 +4,41 @@ Design: [approved cloud backend spec](./cloud-backend-spec.md).
 Status: approved live handover released on 20 December 2026. Cloud application
 state is authoritative; the Nix desktop runs the cloud-backed executor.
 
+## 20 December 2026: executor wake-up and startup timings
+
+The owner approved measuring and reducing admission and history-loading overhead.
+Source `27a9391` signals the local executor immediately after durable Discord
+admission, independently of receipt I/O. Pending signals coalesce, cloud authority
+checks remain intact, and the two-second recovery poll remains. Clock-controlled
+scenarios cover both wake-up and missed-signal recovery without duplicate work.
+The static gate, all 267 non-image tests and all eight image scenarios passed.
+
+After separate rollout approval and idle checks before and after stopping, the
+tested image `localhost/chad-desktop:discord-wake-27a9391` replaced the native
+executor. The prior container is retained, stopped, as
+`chad-desktop-receipt-before-wake-20261220`. Environment and data-volume identity
+are unchanged; the cloud Worker and database schema were not deployed.
+
+The fresh owner message received a receipt in 757 milliseconds. The same message
+became working status with Stop, then disappeared before the final reply. The
+request and attempt finished, the correlated answer notice was Delivered, and
+the runtime did not restart or log receipt, status or notice errors. This short
+turn had no observed progress-text edit.
+
+Native timings measured admission at 3.968 seconds, claim at 2.004 seconds and
+history restoration at 3.270 seconds. Two snapshot requests returned 131 encoded
+records totaling 837,387 bytes, taking 1.804 and 1.462 seconds. Local decoding
+added only a few milliseconds. Persisted message-to-admission time was 4.146
+seconds and admission-to-claim was 3.802 seconds. The full reply took 62.790
+seconds, so this run does not show an end-to-end latency improvement.
+
+Read-only placement diagnostics found no public-Worker placement configuration,
+D1 running in `WEUR`, and incoming requests routed through `JNB`. Two simple
+machine-list reads took 476 and 453 milliseconds. Worker/database proximity is a
+candidate to investigate before adding a history cache, not a verified cause or
+an approved infrastructure change. Private rollout and measurement evidence is
+under `~/.local/state/chad-wake-rollout-20261220/`.
+
 ## 20 December 2026: Discord feedback regression
 
 The owner reported that a Discord request had no acknowledgement while the

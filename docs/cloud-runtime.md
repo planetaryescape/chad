@@ -19,7 +19,7 @@ unchanged.
 
 The Nix desktop retains the systemd user service, Nix, visible Rex and Podman
 launch path. `chad-desktop.service` supervises image
-`localhost/chad-desktop:discord-receipt-df1e0c3` in the Rex tab
+`localhost/chad-desktop:discord-wake-27a9391` in the Rex tab
 `Chad · desktop runtime`.
 The live container is `chad-desktop-20261129`, with the separate
 `chad-cloud-data-20261220` volume and a machine-only cloud credential.
@@ -76,6 +76,19 @@ timings to avoid recording every idle poll at info level. Timing logs include no
 request bodies, credentials or conversation contents. These are local timing
 measurements, not exported distributed traces. History is still restored from
 the cloud on each claim; no local history cache has been introduced.
+
+The first live wake-up run measured 3.968 seconds for the admission request,
+2.004 seconds for the claim request and 3.270 seconds for history restoration.
+History required two snapshot requests, returning 131 encoded records totaling
+837,387 bytes; the requests took 1.804 and 1.462 seconds. Decoding and local
+restoration overhead was only a few milliseconds. The initial receipt appeared
+in 757 milliseconds. Persisted admission-to-claim time was still 3.802 seconds:
+removing the poll delay does not remove discovery, authority and claim requests.
+This run does not establish an end-to-end speedup. Further optimization needs
+to reduce cloud round trips and repeated history transfer without weakening
+revision or ownership checks.
+The full reply took 62.790 seconds in that run, with a Finished attempt,
+a Delivered answer notice and no runtime restart.
 
 Final answers use the machine's single notice dispatcher and its delivery lock.
 Once an answer intent is durable, a lost delivery acknowledgement stays with
