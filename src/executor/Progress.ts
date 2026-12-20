@@ -8,6 +8,7 @@ import * as StatusMessage from "../daemon/StatusMessage.ts"
 import { authorizedChat, type TimerTarget } from "./LocalSessionLive.ts"
 import { ChatSource } from "../cloud-connectors/Client.ts"
 import type * as P from "./Protocol.ts"
+import type { Feedback } from "./ReceiptFeedback.ts"
 import { TurnError } from "./TurnExecutor.ts"
 
 export interface Progress {
@@ -21,13 +22,13 @@ export const make = (options: {
   readonly sources: ReadonlyMap<string, typeof TimerTarget.Type>
   readonly interval: Duration.Duration
   readonly scrub: (sessionId: string, text: string) => string
+  readonly takeReceipt?: Feedback["take"]
 }) =>
   Effect.fnUntraced(function* (turn: PublicSession.Turn, snapshot: P.Snapshot) {
+    const parsed = Schema.decodeUnknownOption(ChatSource)(snapshot.metadata)
     const source =
       options.sources.get(turn.session.id)?.source ??
-      Option.getOrUndefined(
-        Schema.decodeUnknownOption(ChatSource)(snapshot.metadata),
-      )
+      Option.getOrUndefined(parsed)
     if (source === undefined)
       return yield* new TurnError({ reason: "InvalidHistory" })
     const chat = yield* authorizedChat(
@@ -37,12 +38,15 @@ export const make = (options: {
     )
     yield* options.chats.ready(source.connection)
     const format = yield* options.chats.format(source.connection)
+    const stored = Option.isSome(parsed)
+      ? yield* options.takeReceipt?.(parsed.value.messageId) ?? Effect.undefined
+      : undefined
     const status = yield* StatusMessage.open({
       chat,
       thread: turn.session.thread,
       format,
       at: DateTime.toEpochMillis(turn.startedAt),
-      stored: undefined,
+      stored,
       interval: options.interval,
       scope: yield* Effect.scope,
     })
@@ -51,6 +55,7 @@ export const make = (options: {
     yield* Effect.addFinalizer(() => status.remove)
     const add = (line: string) =>
       status.add(options.scrub(turn.session.id, line))
+    if (stored !== undefined) yield* add(Messages.receiptWorking)
     if (turn.resumed) yield* add(Messages.statusRestarted())
     let retries = 0
     return {

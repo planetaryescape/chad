@@ -10,10 +10,12 @@ import {
   DateTime,
   Deferred,
   Effect,
+  Fiber,
   FileSystem,
   Layer,
   Option,
   Redacted,
+  Schedule,
   Schema,
   Stream,
 } from "effect"
@@ -27,9 +29,8 @@ import {
 } from "effect/ai"
 import {
   Chat,
+  ChatError,
   ChatHandler,
-  ChatMessage,
-  ChatThread,
   ChatTest,
 } from "effect/chat"
 import { KeyValueStore } from "effect/persistence"
@@ -45,6 +46,8 @@ import * as Volume from "../../src/daemon/Volume.ts"
 import * as Format from "../../src/daemon/Format.ts"
 import * as Connector from "../../src/cloud-connectors/Client.ts"
 import * as Daemon from "../../src/executor/Daemon.ts"
+import * as ReceiptFeedback from "../../src/executor/ReceiptFeedback.ts"
+import * as Messages from "../../src/Messages.ts"
 import * as Plugin from "../../src/Plugin.ts"
 import * as Session from "../../src/Session.ts"
 import * as Plugins from "../../src/daemon/Plugins.ts"
@@ -588,37 +591,82 @@ test("the native cloud entry prepares the real local executor and Clanka with an
 
 test("cloud ingress owner-filters messages and forwards reset and stop directly to durable server admission without local entities", async () => {
   const received: Array<typeof Connector.Incoming.Type> = []
-  const thread = ChatThread.make("discord", "thread")
-  const message = ChatMessage.ChatMessage.make({
-    id: "message",
-    thread,
-    author: { id: "owner", isBot: false, isSelf: false },
-    text: "hello",
-    mentions: [],
-    attachments: [{ id: "image-id" }],
-    timestamp: DateTime.makeUnsafe(0),
-    raw: null,
-  })
   await Effect.runPromise(
     Effect.gen(function* () {
+      const context = yield* Layer.build(
+        ChatTest.layer({ platform: "discord" }),
+      )
+      const chat = Context.get(context, Chat.Chat)
+      const platform = Context.get(context, ChatTest.ChatTest)
+      const thread = yield* platform.makeThread("direct")
+      const event = yield* platform.userPosts(thread, {
+        text: "hello private-owner-text",
+        authorId: "owner",
+      })
+      if (event._tag !== "MessageCreated")
+        return yield* Effect.die("fixture owner message missing")
+      const message = {
+        ...event.message,
+        attachments: [{ id: "image-id" }],
+      }
+      const feedback = yield* ReceiptFeedback.make({
+        chats: {
+          get: () => Effect.succeed(chat),
+          format: () => Effect.succeed(Format.of("discord")),
+          ready: () => Effect.void,
+          connected: Effect.void,
+        },
+        connections: () => [
+          { name: "discord", kind: "discord", owners: ["owner"] },
+        ],
+        retention: defaults.receiptRetention,
+        deadline: defaults.receiptDeadline,
+      })
+      const ingestStarted = yield* Deferred.make<void>()
+      const releaseIngest = yield* Deferred.make<void>()
+      let first = true
       const client = Connector.Client.of({
         get: () => Effect.die("ingress must not read shard state"),
         update: () => Effect.die("ingress must not write shard state"),
-        ingest: (input) =>
-          Effect.sync(() => {
-            received.push(input)
+        ingest: Effect.fnUntraced(function* (
+          input: typeof Connector.Incoming.Type,
+        ) {
+          received.push(input)
+          if (first) {
+            first = false
+            yield* Deferred.succeed(ingestStarted, undefined)
+            yield* Deferred.await(releaseIngest)
+            return yield* new Connector.ConnectorError({
+              reason: "Transport",
+            })
+          }
+          if (input.command === undefined)
             return {
-              _tag: "Reset",
-              session: {
+              _tag: "Admitted",
+              request: {
                 sessionId: "session",
-                threadId: "canonical-thread",
-                machineId: "machine",
-                revision: 1,
-                ended: false,
-                successorId: null,
+                requestKey: "request",
+                turnId: "turn",
+                createdAt: 0,
+                payload: {
+                  _tag: "Message",
+                  text: input.text,
+                  source: "chat",
+                },
               },
             }
-          }),
+          return {
+            _tag: "Reset",
+            session: {
+              sessionId: "session",
+              threadId: "canonical-thread",
+              machineId: "machine",
+              revision: 1,
+              ended: false,
+              successorId: null,
+            },
+          }
+        }),
       })
       const handlers = Daemon.ingress(
         "workspace",
@@ -631,10 +679,54 @@ test("cloud ingress owner-filters messages and forwards reset and stop directly 
           rename: () => undefined,
         },
         client,
+        undefined,
+        undefined,
+        feedback,
       )
       yield* Effect.gen(function* () {
         const handler = yield* ChatHandler.ChatHandler
-        for (const text of ["hello", "/stop", "/new"]) {
+        const waiting = yield* handler
+          .handle({ ...event, message })
+          .pipe(Effect.forkScoped)
+        yield* Deferred.await(ingestStarted)
+        const receipts = (yield* platform.messages(thread).pipe(
+          Effect.repeat({
+            while: (messages) =>
+              !messages.some((posted) => posted.author.isSelf),
+            schedule: Schedule.spaced("1 millis"),
+          }),
+          Effect.timeout("5 seconds"),
+        )).filter((posted) => posted.author.isSelf)
+        expect(receipts).toHaveLength(1)
+        expect(receipts[0]?.text).toBe(Messages.receiptReceiving)
+        expect(receipts[0]?.text).not.toContain("private-owner-text")
+        if (receipts[0] === undefined)
+          return yield* Effect.die("receipt missing")
+        expect(
+          yield* Effect.result(platform.click(receipts[0].id, "stop-turn")),
+        ).toMatchObject({ _tag: "Failure" })
+        yield* Deferred.succeed(releaseIngest, undefined)
+        expect(yield* Effect.result(Fiber.join(waiting))).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "NotAccepted" },
+        })
+        expect(
+          (yield* platform.messages(thread)).find(
+            (posted) => posted.id === receipts[0]?.id,
+          )?.text,
+        ).toBe(Messages.receiptUncertain)
+        yield* handler.handle({ ...event, message })
+        expect(
+          (yield* platform.messages(thread)).find(
+            (posted) => posted.id === receipts[0]?.id,
+          )?.text,
+        ).toBe(Messages.receiptQueued)
+        expect(
+          (yield* platform.messages(thread))
+            .filter((posted) => posted.author.isSelf)
+            .map((posted) => posted.id),
+        ).toEqual(receipts.map((posted) => posted.id))
+        for (const text of ["/stop", "/new"]) {
           yield* handler.handle({
             _tag: "MessageCreated",
             thread,
@@ -653,14 +745,25 @@ test("cloud ingress owner-filters messages and forwards reset and stop directly 
             author: { ...message.author, id: "stranger" },
           },
         })
+        yield* platform.failNext(
+          "post",
+          new ChatError.Forbidden({ detail: "fixture receipt failure" }),
+        )
+        const extra = yield* platform.userPosts(thread, {
+          text: "accepted despite receipt failure",
+          authorId: "owner",
+        })
+        yield* handler.handle(extra)
       }).pipe(Effect.provide(handlers))
-    }),
+    }).pipe(Effect.scoped),
   )
-  expect(received).toHaveLength(3)
+  expect(received).toHaveLength(5)
   expect(received.map((input) => input.command)).toEqual([
+    undefined,
     undefined,
     "stop",
     "reset",
+    undefined,
   ])
   expect(received[0]).toMatchObject({
     workspaceId: "workspace",

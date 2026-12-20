@@ -54,6 +54,8 @@ export interface Timings {
   readonly catchUpWindow: Duration.Duration
   /** Status message, least time between two edits. */
   readonly statusEditInterval: Duration.Duration
+  readonly receiptRetention: Duration.Duration
+  readonly receiptDeadline: Duration.Duration
   /** `chad health`, time the daemon has to answer the ping. */
   readonly healthPing: Duration.Duration
   /** CLI, time the daemon has to answer before the CLI says "starting or frozen". */
@@ -108,6 +110,8 @@ export const defaults: Timings = {
   messageRetention: Duration.days(1),
   catchUpWindow: Duration.days(7),
   statusEditInterval: Duration.seconds(2),
+  receiptRetention: Duration.minutes(10),
+  receiptDeadline: Duration.seconds(2),
   healthPing: Duration.seconds(2),
   cliAnswer: Duration.seconds(2),
   lockBusy: Duration.seconds(3),

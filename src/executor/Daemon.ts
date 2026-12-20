@@ -59,6 +59,7 @@ import { CloudError } from "./Protocol.ts"
 import * as Runtime from "./Runtime.ts"
 import * as LocalSessionLive from "./LocalSessionLive.ts"
 import * as Progress from "./Progress.ts"
+import * as ReceiptFeedback from "./ReceiptFeedback.ts"
 import * as Clanka from "./Clanka.ts"
 import * as Machine from "./Machine.ts"
 import * as WireClient from "./WireClient.ts"
@@ -131,6 +132,7 @@ export const ingress = (
     event: Extract<ChatEvent.ChatEvent, { readonly _tag: "MessageCreated" }>,
     text: string,
   ) => Effect.Effect<boolean, ChatHandler.NotAccepted>,
+  feedback?: ReceiptFeedback.Feedback,
 ) =>
   ChatHandler.layer(
     Effect.fnUntraced(function* (event: ChatEvent.ChatEvent) {
@@ -176,19 +178,53 @@ export const ingress = (
         command === undefined
       )
         return
-      yield* client
-        .ingest({
-          workspaceId,
-          connectionId: connection.name,
-          actorId: message.author.id,
-          threadId: event.thread.id,
-          messageId: message.id,
-          text,
-          platform: "discord",
-          attachments: message.attachments.map((attachment) => attachment.id),
-          ...(command === undefined ? {} : { command }),
-        })
-        .pipe(Effect.mapError(() => new ChatHandler.NotAccepted({})))
+      const receiving =
+        command === undefined
+          ? (feedback?.received({
+              _tag: "ChatSource",
+              version: 1,
+              connection: connection.name,
+              platform: "discord",
+              actorId: message.author.id,
+              threadId: event.thread.id,
+              messageId: message.id,
+              attachments: message.attachments.map(
+                (attachment) => attachment.id,
+              ),
+            }) ?? Effect.void)
+          : Effect.void
+      const [, accepted] = yield* Effect.all(
+        [
+          receiving,
+          client
+            .ingest({
+              workspaceId,
+              connectionId: connection.name,
+              actorId: message.author.id,
+              threadId: event.thread.id,
+              messageId: message.id,
+              text,
+              platform: "discord",
+              attachments: message.attachments.map(
+                (attachment) => attachment.id,
+              ),
+              ...(command === undefined ? {} : { command }),
+            })
+            .pipe(
+              Effect.tapError(() =>
+                command === undefined
+                  ? (feedback?.uncertain(message.id) ?? Effect.void)
+                  : Effect.void,
+              ),
+              Effect.mapError(() => new ChatHandler.NotAccepted({})),
+            ),
+        ],
+        { concurrency: "unbounded" },
+      )
+      if (command === undefined && feedback !== undefined) {
+        if (accepted._tag === "Admitted") yield* feedback.queued(message.id)
+        else yield* feedback.discard(message.id)
+      }
       yield* arrived({
         connection: connection.name,
         thread: ChatThread.toString(event.thread),
@@ -275,6 +311,7 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
       destination: Notices.Destination & { readonly direct: boolean },
     ) => Effect.Effect<void>
   } = { arrived: () => Effect.void }
+  let feedback: ReceiptFeedback.Feedback | undefined
   const running = yield* Chats.make((connection, live) => {
     if (!designated.connections.includes(connection.name))
       return Discord.adapter(connection)
@@ -298,10 +335,17 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
               Effect.flatMap((ports) => ports.text(event, text)),
               Effect.mapError(() => new ChatHandler.NotAccepted({})),
             ),
+          feedback,
         ),
         interactions(live, host, handlers, redaction),
       ]),
     )
+  })
+  feedback = yield* ReceiptFeedback.make({
+    chats: running.chats,
+    connections: running.list,
+    retention: options.inputs.timings.receiptRetention,
+    deadline: options.inputs.timings.receiptDeadline,
   })
   yield* running.set(selected)
   return yield* runMachine(options, {
@@ -343,6 +387,7 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
     host,
     handlers,
     arrivals,
+    feedback,
   })
 })
 
@@ -362,6 +407,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     readonly redaction: Once.Daemon
     readonly host: Deferred.Deferred<Plugins.Plugins["Service"]>
     readonly handlers: Deferred.Deferred<InteractionFactory>
+    readonly feedback: ReceiptFeedback.Feedback
     readonly arrivals: {
       arrived: (
         destination: Notices.Destination & { readonly direct: boolean },
@@ -956,6 +1002,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
             chats: connector.chats,
             connections: connector.connections,
             sources,
+            takeReceipt: connector.feedback.take,
             interval: inputs.timings.statusEditInterval,
             scrub: (sessionId, text) =>
               redaction.scrub(

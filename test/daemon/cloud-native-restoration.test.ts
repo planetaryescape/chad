@@ -44,6 +44,7 @@ import * as ActiveExecution from "../../src/executor/ActiveExecution.ts"
 import * as LocalSessionLive from "../../src/executor/LocalSessionLive.ts"
 import * as Native from "../../src/executor/Native.ts"
 import * as Progress from "../../src/executor/Progress.ts"
+import * as ReceiptFeedback from "../../src/executor/ReceiptFeedback.ts"
 import * as Reset from "../../src/executor/Reset.ts"
 import * as ResetControl from "../../src/executor/ResetControl.ts"
 import * as W from "../../src/executor/Wire.ts"
@@ -131,6 +132,7 @@ const fixture = Effect.fnUntraced(function* (
     readonly beforeHooks?: (
       messages: ReadonlyArray<ChatMessage.ChatMessage>,
     ) => void
+    readonly receipt?: boolean
   },
 ) {
   const settings = yield* Models.read(
@@ -170,6 +172,13 @@ const fixture = Effect.fnUntraced(function* (
   const connections = (): ReadonlyArray<Connection> => [
     { name: "discord", kind: "discord", owners: ["owner"] },
   ]
+  const feedback = yield* ReceiptFeedback.make({
+    chats,
+    connections,
+    retention: defaults.receiptRetention,
+    deadline: defaults.receiptDeadline,
+  })
+  if (options.receipt) yield* feedback.received(source)
   const portViews: Array<{
     readonly name: string
     readonly cron: boolean
@@ -322,6 +331,7 @@ const fixture = Effect.fnUntraced(function* (
         chats,
         connections,
         sources,
+        takeReceipt: feedback.take,
         interval: Duration.zero,
         scrub: (_session, text) =>
           text.replaceAll("fixture-transport-token", "[redacted]"),
@@ -425,6 +435,7 @@ test("cloud turns acknowledge before model work, show redacted progress and remo
                 persona: () => "",
                 beforeHooks: acknowledged,
                 beforeModel: acknowledged,
+                receipt: true,
                 stream: () => {
                   if (++calls === 1)
                     return Stream.make(
@@ -457,6 +468,10 @@ test("cloud turns acknowledge before model work, show redacted progress and remo
                   ).pipe(Stream.drain, Stream.concat(finished("done")))
                 },
               })
+              const receipt = (yield* native.platform.messages(
+                native.thread,
+              )).find((message) => message.author.isSelf)
+              expect(receipt).toBeDefined()
               const running = yield* native
                 .run(`progress-${end}`, snapshot())
                 .pipe(Effect.forkScoped)
@@ -464,6 +479,7 @@ test("cloud turns acknowledge before model work, show redacted progress and remo
               const messages = yield* native.platform.messages(native.thread)
               const status = messages.find((message) => message.author.isSelf)
               expect(status).toBeDefined()
+              expect(status?.id).toBe(receipt?.id)
               if (status === undefined)
                 return yield* Effect.die("turn did not acknowledge the owner")
               yield* native.platform.click(status.id, "stop-turn")

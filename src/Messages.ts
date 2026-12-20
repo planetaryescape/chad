@@ -388,6 +388,11 @@ const statusLineChars = 120
 
 /** How many actions the status message shows, the newest last. */
 export const statusActions = 5
+export const receiptReceiving = "Received your message. Saving it to the cloud…"
+export const receiptQueued = "Saved. Waiting for the executor…"
+export const receiptUncertain =
+  "Received your message, but saving it is not confirmed yet."
+export const receiptWorking = "Working on your message."
 
 /** An action's text cut to its first line and to `statusLineChars`, with the cut marked. */
 const oneLine = (text: string) => {
