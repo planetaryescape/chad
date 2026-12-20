@@ -11,7 +11,6 @@ import * as Clanka from "./Clanka.ts"
 import * as Native from "./Native.ts"
 import * as P from "./Protocol.ts"
 import * as NativeState from "./NativeState.ts"
-import type { Progress } from "./Progress.ts"
 import { TurnError } from "./TurnExecutor.ts"
 
 const ThreadSource = Schema.Struct({
@@ -345,10 +344,6 @@ export const layer = (
     readonly target?: (
       execution: P.ExecutionRef,
     ) => typeof ThreadSource.Type | undefined
-    readonly progress?: (
-      turn: PublicSession.Turn,
-      snapshot: P.Snapshot,
-    ) => Effect.Effect<Progress, TurnError | P.CloudError, Scope.Scope>
     readonly delivered?: (
       execution: Parameters<Clanka.LocalSession["Service"]["open"]>[0],
       snapshot: Parameters<Clanka.LocalSession["Service"]["open"]>[1],
@@ -363,19 +358,9 @@ export const layer = (
       return Clanka.LocalSession.of({
         open: Effect.fnUntraced(function* (execution, snapshot, authority) {
           const local = yield* native.open(execution, snapshot, authority)
-          yield* authority.beforeAction
-          const progress =
-            local.publicTurn === undefined || options.progress === undefined
-              ? undefined
-              : yield* options.progress(local.publicTurn, snapshot)
           const draft = local.stateDraft
           return {
             ...local,
-            observe: (part) =>
-              Effect.andThen(
-                local.observe?.(part) ?? Effect.void,
-                progress?.observe(part) ?? Effect.void,
-              ),
             ...(draft === undefined
               ? {}
               : {
@@ -390,7 +375,7 @@ export const layer = (
                 }),
             redactOutcome: Effect.fnUntraced(function* (outcome) {
               const redacted = yield* local.redactOutcome(outcome)
-              yield* progress?.remove ?? Effect.void
+              yield* local.removeProgress ?? Effect.void
               yield* Effect.scoped(
                 options.delivered?.(execution, snapshot, redacted) ??
                   Effect.void,

@@ -26,6 +26,7 @@ import { type Authority, TurnError, TurnExecutor } from "./TurnExecutor.ts"
 
 export interface PreparedSession {
   readonly observe?: Progress["observe"]
+  readonly removeProgress?: Progress["remove"]
   readonly agent: Agent.Agent
   readonly model: Context.Context<
     LanguageModel.LanguageModel | Model.ProviderName | Model.ModelName

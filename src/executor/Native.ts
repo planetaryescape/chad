@@ -43,6 +43,7 @@ import * as Messages from "../Messages.ts"
 import * as Security from "./Security.ts"
 import { ActiveExecution } from "./ActiveExecution.ts"
 import * as NativeState from "./NativeState.ts"
+import type { Progress } from "./Progress.ts"
 import { ChatSource } from "../cloud-connectors/Client.ts"
 import * as TodoTools from "../plugins/todos/Tools.ts"
 import * as NoteTools from "../plugins/todos/NoteTools.ts"
@@ -102,6 +103,10 @@ export const layer = (
       snapshot: P.Snapshot,
       directory: string,
     ) => Effect.Effect<PublicSession.Turn, P.CloudError | TurnError>
+    readonly progress?: (
+      turn: PublicSession.Turn,
+      snapshot: P.Snapshot,
+    ) => Effect.Effect<Progress, TurnError | P.CloudError, Scope.Scope>
     readonly steer?: (
       text: string,
       metadata: Schema.Json | undefined,
@@ -260,6 +265,10 @@ export const layer = (
           options.turn === undefined
             ? undefined
             : yield* options.turn(execution, snapshot, directory)
+        const progress =
+          turn === undefined || options.progress === undefined
+            ? undefined
+            : yield* options.progress(turn, snapshot)
         let currentTurn = turn
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
@@ -627,6 +636,12 @@ export const layer = (
           ChatMessage.ChatMessage
         >()
         return {
+          ...(progress === undefined
+            ? {}
+            : {
+                observe: progress.observe,
+                removeProgress: progress.remove,
+              }),
           agent,
           model: Context.add(
             Context.add(model, Agent.ConversationMode, true),

@@ -128,6 +128,9 @@ const fixture = Effect.fnUntraced(function* (
     readonly beforeModel?: (
       messages: ReadonlyArray<ChatMessage.ChatMessage>,
     ) => void
+    readonly beforeHooks?: (
+      messages: ReadonlyArray<ChatMessage.ChatMessage>,
+    ) => void
   },
 ) {
   const settings = yield* Models.read(
@@ -182,8 +185,13 @@ const fixture = Effect.fnUntraced(function* (
             )
           : Layer.empty,
         name === "kept"
-          ? Plugin.beforeTurn(
-              (turn) => options.beforeTurn?.(turn) ?? Effect.void,
+          ? Plugin.beforeTurn((turn) =>
+              platform.messages(thread).pipe(
+                Effect.tap((messages) =>
+                  Effect.sync(() => options.beforeHooks?.(messages)),
+                ),
+                Effect.andThen(options.beforeTurn?.(turn) ?? Effect.void),
+              ),
             )
           : Layer.empty,
         name === "kept"
@@ -406,13 +414,17 @@ test("cloud turns acknowledge before model work, show redacted progress and remo
               const modelStarted = yield* Deferred.make<void>()
               const release = yield* Deferred.make<void>()
               let calls = 0
+              const acknowledged = (
+                messages: ReadonlyArray<ChatMessage.ChatMessage>,
+              ) =>
+                expect(messages.some((message) => message.author.isSelf)).toBe(
+                  true,
+                )
               const native = yield* fixture(directory, {
                 chunks: () => ({}),
                 persona: () => "",
-                beforeModel: (messages) =>
-                  expect(
-                    messages.some((message) => message.author.isSelf),
-                  ).toBe(true),
+                beforeHooks: acknowledged,
+                beforeModel: acknowledged,
                 stream: () => {
                   if (++calls === 1)
                     return Stream.make(
