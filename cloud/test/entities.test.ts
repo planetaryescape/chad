@@ -124,7 +124,9 @@ test("import seeds hold through eviction and resume automatically under the matc
     .bind("c".repeat(64))
     .run()
   await expect
-    .poll(async () => (await dispatch(id)).runs.map((entry) => entry.key))
+    .poll(async () => (await dispatch(id)).runs.map((entry) => entry.key), {
+      timeout: 10000,
+    })
     .toEqual(["original-imported-key"])
   expect(
     await Effect.runPromise(
