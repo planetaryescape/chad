@@ -4,6 +4,84 @@ Design: [approved cloud backend spec](./cloud-backend-spec.md).
 Status: approved live handover released on 20 December 2026. Cloud application
 state is authoritative; the Nix desktop runs the cloud-backed executor.
 
+## 20 December 2026: Discord feedback regression
+
+The owner reported that a Discord request had no acknowledgement while the
+executor performed a long turn. Discord history and cloud execution confirmed
+receipt and ongoing work, but no visible status. The old local executor opened
+a status message before work; the cloud executor had omitted that path.
+
+Restored the existing status message and Stop button for cloud turns, with
+redacted progress and cleanup on completion or scope interruption. The native
+regression verifies acknowledgement before the model stream, redacted edits
+while the turn is still running, and cleanup on completion and interruption.
+Disconnecting progress forwarding made that regression fail; restoring it passed.
+The full static gate, all 265 non-image tests and all eight image tests passed.
+
+After the original turn posted its answer, rollout verified the session was idle
+both before and after stopping the previous executor. The replacement uses the
+tested image `localhost/chad-desktop:discord-progress-9427cdd`, the same cloud
+volume and machine credential, and fresh supervisor state. The previous cloud
+container is retained as `chad-desktop-cloud-pre-progress-20261220`; the original
+SQLite rollback copy is unchanged. Neither rollback container may run alongside
+the live executor. Private rollout receipts are under
+`~/.local/state/chad-progress-rollout-20261220/`.
+
+The first owner verification message received a real Discord reply, but exposed
+a separate delivery race and runtime restart. Per-turn final answers created a
+second notice dispatcher with the same machine scope. The main dispatcher could
+mark that dispatcher's active reservation Unknown, making the sender's Delivered
+acknowledgement fail after Discord had already received the answer.
+
+The follow-up routes final answers through the single machine dispatcher and
+keeps acknowledgement retries there after the intent is durable. Its real HTTP
+regression overlaps a blocked reply with the normal notice flush, loses the
+acknowledgement response and verifies one post and a Delivered receipt.
+Status creation also moves ahead of plugin/context preparation, not just ahead
+of the model stream. The native test checks both boundaries.
+
+The follow-up source is `64e90e2`, deployed as
+`localhost/chad-desktop:discord-feedback-64e90e2` after the static gate, all 265
+non-image tests and all eight image tests passed again. The idle guard passed
+before and after stopping the intermediate executor. That container is retained,
+stopped, as `chad-desktop-progress-before-notice-fix-20261220`. Final rollout
+receipts are under `~/.local/state/chad-feedback-final-rollout-20261220/`.
+
+The owner sent a real tool request while a read-only Discord observer watched.
+It captured the status/Stop button, a progress edit, status removal and the final
+reply. The container did not restart, the attempt finished, and logs showed no
+fatal exit, notice warning or status error for that verification.
+
+That check also measured 12.918 seconds from the owner message to visible
+working status: 4.237 seconds to cloud admission, 2.448 seconds to claim, and
+6.233 seconds from claim to status. The full reply took 34.860 seconds.
+These are Discord and persisted cloud timestamps, not distributed traces; no
+end-to-end trace export was configured.
+
+The owner approved prompt receipt feedback to remove admission/history loading
+from the acknowledgement path. Receipt and cloud admission run concurrently.
+The receipt distinguishes received, saved and uncertain saving, then hands the
+same message to the executor for working progress. Its two-second I/O deadline
+and best-effort failures do not weaken durable admission. Focused scenarios
+cover an admission failure/retry, duplicate intake, owner filtering, receipt-post
+failure and reuse of the receipt as working status.
+
+The receipt optimization is deployed from `df1e0c3` as
+`localhost/chad-desktop:discord-receipt-df1e0c3`. The static gate, all 265
+non-image tests and all eight image tests passed. The idle guard passed before
+and after stopping the prior executor, retained as
+`chad-desktop-feedback-before-receipt-20261220`.
+
+A fresh owner message received its visible receipt in 836 milliseconds. That
+same message acquired working status and the Stop button, showed a progress
+edit, and was removed when the final reply arrived. The attempt finished and
+the durable answer notice was Delivered. The container stayed on one boot, with
+no fatal exit, notice warning, receipt warning or status error during the check.
+The complete reply still took 35.256 seconds: receipt feedback is faster, but
+cloud admission, history loading and model/tool execution are not bypassed.
+Private operator and live-latency evidence is retained under
+`~/.local/state/chad-receipt-rollout-20261220/`.
+
 ## 20 December 2026: approved live handover
 
 The owner separately approved source export, cloud import, machine registration

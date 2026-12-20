@@ -19,7 +19,8 @@ unchanged.
 
 The Nix desktop retains the systemd user service, Nix, visible Rex and Podman
 launch path. `chad-desktop.service` supervises image
-`localhost/chad-desktop:cloud-f4b22ef` in the Rex tab `Chad · desktop runtime`.
+`localhost/chad-desktop:discord-receipt-df1e0c3` in the Rex tab
+`Chad · desktop runtime`.
 The live container is `chad-desktop-20261129`, with the separate
 `chad-cloud-data-20261220` volume and a machine-only cloud credential.
 
@@ -27,6 +28,9 @@ The original stopped container, `chad-desktop-local-rollback-20261220`, and its
 `chad-desktop-data-20261129` volume are retained. Do not start that responder
 alongside the live one. After release, rollback requires reconciliation of new
 cloud work, not merely a service restart.
+The stopped cloud executor before the feedback fix is also retained as
+`chad-desktop-cloud-pre-progress-20261220`. It shares the live cloud volume and
+must not run alongside the replacement.
 
 OpenCode and Claude Code retain their existing `chad` connection names and now
 use the cloud `/mcp`. OpenCode discovery and an actual task read passed; Claude
@@ -43,12 +47,26 @@ See the handover evidence and remaining acceptance boundaries in
 
 ## Discord turn feedback
 
-Cloud-backed Discord turns use the same status message and Stop button as local
-turns. The status opens before the model stream starts, updates with redacted
+Ordinary cloud-backed Discord messages first show a best-effort receipt in parallel with
+cloud admission. "Received" does not claim durable acceptance; "Saved" appears
+only after admission succeeds. An uncertain admission keeps that distinction.
+The executor takes over the same message for working status and the Stop button
+before plugin/context preparation and the model stream, then updates it with redacted
 script, sub-agent, compaction and retry progress, and is removed before the final
 answer or when the turn scope closes. A failed status post does not prevent the
 turn from running. Status messages are best-effort, attempt-scoped feedback, not
 durable execution receipts; an abrupt process kill can leave a stale message.
+Receipt operations have a two-second deadline and pending feedback expires after
+ten minutes. Receipt-post failures do not prevent durable admission.
+The live verification observed a receipt in 836 milliseconds and the same
+message's transition to working progress. The full reply still took about
+35 seconds; the receipt does not claim the turn has started or finished.
+
+Final answers use the machine's single notice dispatcher and its delivery lock.
+Once an answer intent is durable, a lost delivery acknowledgement stays with
+that dispatcher for reconciliation instead of failing the turn. Do not create a
+second dispatcher for a turn: its reservation recovery can race an in-flight
+delivery owned by the main dispatcher.
 
 ## Install and validate
 
