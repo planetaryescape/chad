@@ -1,8 +1,71 @@
 # Cloud backend implementation progress
 
 Design: [approved cloud backend spec](./cloud-backend-spec.md).
-Status: implementation and local runtime acceptance complete; approved Cloudflare
-infrastructure deployed to `prod`. Live data handover has not started.
+Status: approved live handover released on 20 December 2026. Cloud application
+state is authoritative; the Nix desktop runs the cloud-backed executor.
+
+## 20 December 2026: approved live handover
+
+The owner separately approved source export, cloud import, machine registration
+and the responder switch. The old responder stopped before the final export.
+The import reached `CompletePaused`; independent D1 reconciliation passed before
+the operator released the gate to `Open` and started the replacement executor.
+
+- Final inventory: 280 source rows, split into 196 operational and 84 historical
+  rows. Graceful shutdown removed two framework housekeeping rows from the
+  preflight inventory, not application records.
+- Restored workspace: 78 tasks, 14 notes, 15 projects and seven tags.
+- Restored execution: one real conversation, 97 messages, 42 turns, 42 prompts
+  and nine steering records. The original session remains assigned explicitly
+  to `nix-desktop`.
+- Two synthetic coding-proof sessions remain archive-only, as the owner chose.
+  The obsolete local SQLite prune mailbox was cancelled against verified source
+  shutdown, not replayed.
+- The archived source is byte-identical to the final 1,584,073-byte export.
+  Source digest:
+  `cc72a2b8f3ff3ac2dddd51ca5a9d3ba957873d3d58ad5af1dae4b0683fc94404`.
+  Plan digest:
+  `713cc5e6ae8152e00460a92e5eda47ffc86d8f3f6b39f0a613cbf5654726446c`.
+
+The replacement container uses `localhost/chad-desktop:cloud-f4b22ef` and the
+separate `chad-cloud-data-20261220` volume. The existing systemd user service
+launches it through Nix in the visible Rex tab `Chad · desktop runtime`, with
+Podman execution. Container health is healthy; the cloud machine is Connected,
+all nine plugin capabilities are ready, and Discord is connected. The preserved
+`openai/gpt-6.1-sol` login passed a real model trial before startup. No
+post-switch Discord conversation turn was injected for acceptance.
+
+The full local socket status reports `ready`, the preserved model login, no
+standing problems and zero plugin warnings/errors. The stock `chad status`
+command can report `silent` because its two-second deadline is shorter than the
+cloud-backed report. An extended diagnostic deadline succeeds. Direct machine
+status and reset-list reads also returned 200; reset listing was empty after an
+initial startup warning. The CLI deadline remains a known operational limitation.
+
+OpenCode's existing `chad` connection now targets the cloud `/mcp`, preserving
+its credential-file reference, disabled OAuth, stateless protocol and unpooled
+mode. Scoped rediscovery succeeded, and an actual connected-tool read returned
+all 78 tasks. Claude Code's existing connection also targets the cloud, uses a
+server/URL-scoped private header helper and passed `claude mcp list` health
+verification. No new OAuth permission or consent was required. A Claude Code
+tool invocation was not separately exercised.
+
+The final API hardening deployment includes explicit receipt coverage for empty
+source tables. Validation passed the cloud static gate and all 126 workerd tests
+across 38 files. Live policy checks still show native D1 on both Workers and no
+public hostname or previews on the private pool.
+
+Rollback evidence and the original stopped container and volume remain intact.
+The original container is named `chad-desktop-local-rollback-20261220`; its volume
+is `chad-desktop-data-20261129`. Private handover evidence is retained under
+`~/.local/state/chad-cloud-handover-20261220/`, with verification logs under
+`~/.cache/chad-handover-*`. Once cloud execution is open, restarting the old
+responder alone is not a safe rollback: reconcile cloud work first and never run
+both responders on the same connection.
+
+External Asphodel is unchanged. Browser dashboard access remains locked until
+Cloudflare Access is configured; owner bearer API/MCP access works. Owner
+credentials are absent from the native executor environment.
 
 ## 20 December 2026: approved infrastructure deployment
 

@@ -9,6 +9,38 @@ Implementation and local test results do not authorize deployment, reading the
 live SQLite database, importing records or restarting the current responder.
 See [implementation status](./cloud-backend-progress.md) before handover.
 
+## Current live deployment
+
+The separately approved 20 December 2026 handover is released. The public API is
+`https://chad-prod-api.guideg6.workers.dev`; workspace `personal` uses the
+explicitly assigned `nix-desktop` machine. D1 owns application records and the
+private Cluster pool owns coordination. The separate Asphodel service is
+unchanged.
+
+The Nix desktop retains the systemd user service, Nix, visible Rex and Podman
+launch path. `chad-desktop.service` supervises image
+`localhost/chad-desktop:cloud-f4b22ef` in the Rex tab `Chad · desktop runtime`.
+The live container is `chad-desktop-20261129`, with the separate
+`chad-cloud-data-20261220` volume and a machine-only cloud credential.
+
+The original stopped container, `chad-desktop-local-rollback-20261220`, and its
+`chad-desktop-data-20261129` volume are retained. Do not start that responder
+alongside the live one. After release, rollback requires reconciliation of new
+cloud work, not merely a service restart.
+
+OpenCode and Claude Code retain their existing `chad` connection names and now
+use the cloud `/mcp`. OpenCode discovery and an actual task read passed; Claude
+Code connection health passed. Browser dashboard sign-in is still disabled
+pending Cloudflare Access configuration.
+
+The stock local `chad status` has a two-second deadline and can show `silent`
+while the cloud-backed report is still running. The extended socket diagnostic
+returned `ready` with no standing problems, and direct cloud machine status
+returned the restored usage records. Check container health, cloud presence and
+the visible runtime before treating this CLI timeout as a stopped executor.
+See the handover evidence and remaining acceptance boundaries in
+[implementation status](./cloud-backend-progress.md).
+
 ## Install and validate
 
 Run commands from the repository root through Nix:
