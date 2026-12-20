@@ -79,6 +79,7 @@
     "@effect/platform-node": "catalog:",
     "@effect/sql-sqlite-node": "catalog:",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@sentry/node": "11.28.0",
     "clanka": "0.30.0",
     "dfx": "1.1.2",
     "effect": "catalog:",

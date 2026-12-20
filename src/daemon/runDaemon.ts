@@ -32,6 +32,8 @@ import { MessageRetention, SingleRunner } from "effect/cluster"
 import type { HttpClient } from "effect/http"
 import type { Socket } from "effect/socket"
 import type { SqlClient } from "effect/sql"
+import * as Reporter from "../observability/Reporter.ts"
+import * as NodeReporter from "../observability/NodeReporter.ts"
 import * as StoredConnections from "../Connections.ts"
 import * as Lock from "../Lock.ts"
 import * as Messages from "../Messages.ts"
@@ -302,6 +304,7 @@ const boot = Effect.fnUntraced(function* (
     return 1
   }
   if (opened._tag === "Unusable") {
+    yield* Reporter.reportCause("daemon", opened.cause)
     yield* Unusable.run({
       inputs,
       volume,
@@ -526,9 +529,12 @@ const boot = Effect.fnUntraced(function* (
         ),
       ),
       Effect.catchCause((cause) =>
-        Effect.logWarning(
-          "The bundled skills' hashes could not be kept",
-          cause,
+        Effect.andThen(
+          Reporter.reportCause("skill-hashes", cause),
+          Effect.logWarning(
+            "The bundled skills' hashes could not be kept",
+            cause,
+          ),
         ),
       ),
     )
@@ -834,7 +840,10 @@ const boot = Effect.fnUntraced(function* (
   const timers = yield* Timers.make.pipe(Effect.provide(sessions))
   yield* timers.rearm.pipe(
     Effect.catchCause((cause) =>
-      Effect.logError("The timers' wake-ups could not be saved again", cause),
+      Effect.andThen(
+        Reporter.reportCause("timer-rearm", cause),
+        Effect.logError("The timers' wake-ups could not be saved again", cause),
+      ),
     ),
   )
   const options: PluginTurns.Options = {
@@ -1042,6 +1051,7 @@ const modelCommand = (
  * puts the environment back when it ends, so a test can run one daemon after another in its own process.
  */
 export const runDaemon = (inputs: DaemonInputs): Promise<number> => {
+  const reporter = NodeReporter.make(process.env["CHAD_SENTRY_DSN"])
   const environment = Environment.read(process.env)
   const session = process.env["CHAD_SESSION"]
   process.env["CHAD_SESSION"] = "daemon"
@@ -1056,10 +1066,13 @@ export const runDaemon = (inputs: DaemonInputs): Promise<number> => {
       Effect.provide(platform),
       Scope.provide(scope),
       Effect.catchCause((cause) =>
-        Logger.event("boot.refused", "chad serve failed", {
-          reason: "failed",
-          cause: Cause.pretty(cause),
-        }).pipe(Effect.as(1)),
+        Effect.andThen(
+          Reporter.reportCause("daemon", cause),
+          Logger.event("boot.refused", "chad serve failed", {
+            reason: "failed",
+            cause: Cause.pretty(cause),
+          }),
+        ).pipe(Effect.as(1)),
       ),
       Effect.raceFirst(Effect.as(signalled, "signal" as const)),
     )
@@ -1093,10 +1106,16 @@ export const runDaemon = (inputs: DaemonInputs): Promise<number> => {
     return 0
   })
 
-  return Effect.runPromise(program.pipe(Effect.provide(logging))).finally(
-    () => {
-      if (session === undefined) delete process.env["CHAD_SESSION"]
-      else process.env["CHAD_SESSION"] = session
-    },
-  )
+  return Effect.runPromise(
+    program.pipe(
+      // Boot failures are recovered above; this owns defects in the outer runtime/shutdown itself.
+      Effect.tapCause((cause) => Reporter.reportCause("daemon", cause)),
+      Effect.provideService(Reporter.Current, reporter),
+      Effect.provide(logging),
+    ),
+  ).finally(async () => {
+    await reporter.close()
+    if (session === undefined) delete process.env["CHAD_SESSION"]
+    else process.env["CHAD_SESSION"] = session
+  })
 }

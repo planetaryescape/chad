@@ -8,6 +8,7 @@ import type { LogLevel } from "effect"
  * other reason, and `plugin.log` takes the level of the plugin's own line.
  */
 export const events = {
+  "incident.captured": "Error",
   "turn.started": "Info",
   "turn.script-started": "Info",
   "turn.script-ended": "Info",

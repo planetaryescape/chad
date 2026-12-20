@@ -28,6 +28,7 @@ import { ChatEvent, ChatMessage, ChatThread } from "effect/chat"
 import { ClusterSchema, Entity, type Sharding } from "effect/cluster"
 import { Rpc } from "effect/rpc"
 import { SqlClient } from "effect/sql"
+import * as Reporter from "../observability/Reporter.ts"
 import * as Messages from "../Messages.ts"
 import type * as Skills from "../Skills.ts"
 import * as PublicSession from "../Session.ts"
@@ -1482,6 +1483,13 @@ export const layer = Layer.unwrap(
           detail: Failed.detail(reason),
         })
 
+        const reported = new WeakSet<Turn>()
+        const reportInternal = (turn: Turn) => {
+          if (reported.has(turn)) return Effect.void
+          reported.add(turn)
+          return Reporter.report("turn", "internal")
+        }
+
         /**
          * Ends a turn that a defect outside the model's part cut: its row, the failed-turn message and its log line. A
          * turn whose end cannot be written either, or that has no row to write it on, is `unrecorded`: its request
@@ -1493,6 +1501,9 @@ export const layer = Layer.unwrap(
             const connection = request.connection
             const at = Date.now()
             const reason = Failed.classify(cause)
+            if (reason._tag === "Internal" && !Cause.hasInterruptsOnly(cause)) {
+              yield* reportInternal(turn)
+            }
             // A full volume is no special mode: the turn fails as `Internal`, and the log says why.
             if (Disk.isFull(cause)) {
               yield* Logger.event(
@@ -1840,6 +1851,13 @@ export const layer = Layer.unwrap(
           }
           if (outcome._tag === "Failed") {
             const reason = outcome.reason
+            if (
+              reason._tag === "Internal" &&
+              Exit.isFailure(exit) &&
+              !Cause.hasInterruptsOnly(exit.cause)
+            ) {
+              yield* reportInternal(turn)
+            }
             // An owner's turn tells the owner in the thread, so the condition's row records the limit and no notice
             // goes. A plugin's turn posts nothing for it, so the notice goes.
             if (reason._tag === "UsageLimit") {

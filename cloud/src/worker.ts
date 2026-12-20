@@ -1,4 +1,5 @@
-import { Effect, Layer, Redacted } from "effect"
+import { Cause, Effect, Layer, Redacted } from "effect"
+import { reportPublicDefect } from "./observability/Sentry.ts"
 import { HttpEffect, HttpServerResponse } from "effect/http"
 import { AccessTokensLive } from "./auth/Access.ts"
 import { Authentication, AuthenticationError } from "./auth/Authentication.ts"
@@ -50,6 +51,7 @@ import { D1Binding } from "./storage/D1.ts"
 import * as Workspace from "./workspace/Live.ts"
 
 export interface WorkerEnv {
+  readonly CHAD_SENTRY_DSN?: string
   readonly DB: D1Database
   readonly OWNER_API_TOKEN: string
   readonly DASHBOARD_ORIGIN: string
@@ -293,10 +295,20 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
 })
 
 export default {
-  fetch(request: Request, env: WorkerEnv): Promise<Response> {
+  fetch(
+    request: Request,
+    env: WorkerEnv,
+    context?: Pick<ExecutionContext, "waitUntil">,
+  ): Promise<Response> {
     return HttpEffect.toWebHandler(
       handle(request, env).pipe(
-        Effect.catchCause(() => Effect.succeed(unavailable())),
+        Effect.catchCause((cause) =>
+          Effect.sync(() => {
+            if (Cause.hasDies(cause))
+              reportPublicDefect(env.CHAD_SENTRY_DSN, context)
+            return unavailable()
+          }),
+        ),
         Effect.map(HttpServerResponse.fromWeb),
         Effect.interruptible,
       ),

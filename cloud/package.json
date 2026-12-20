@@ -29,6 +29,7 @@
     "@effect/platform-node": "4.2.1",
     "@effect/sql-d1": "4.2.1",
     "@effect/sql-pg": "4.2.1",
+    "@sentry/cloudflare": "11.28.0",
     "alchemy": "2.0.0-beta.87",
     "drizzle-orm": "0.45.4",
     "effect": "4.2.1",

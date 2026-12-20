@@ -70,6 +70,7 @@ docker exec -it chad chad setup
 
 ## Docs
 
+- [`docs/observability.md`](./docs/observability.md): native diagnostics, Cloudflare collection policy and privacy-safe outgoing error reporting.
 - [`docs/notes.md`](./docs/notes.md): persistent Markdown notes, separate from todos.
 - [`docs/running.md`](./docs/running.md): running, backing up, and restoring the image.
 - [`docs/deploying.md`](./docs/deploying.md): chad, asphodel, Chromium, and Tailscale on one cloud server.
