@@ -62,6 +62,9 @@ manager; Node remains the daemon and test runtime.
 
 ## Cloud configuration
 
+See [observability](./observability.md) for the distinct native, Cloudflare and Sentry
+reporting boundaries, collection policy and live acceptance checks.
+
 The Alchemy entrypoint is `cloud/alchemy.run.ts`. It declares D1 migrations, the
 private Cluster pool, the public API Worker and its authenticated dashboard
 assets. Dashboard compilation is an Alchemy build resource, not a separate

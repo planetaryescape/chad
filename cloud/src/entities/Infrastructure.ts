@@ -2,6 +2,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare/Workers"
 import { DurableObjectPool } from "@alchemy.run/effect-cluster/Cloudflare"
 import type { Database } from "@alchemy.run/cloudflare/D1/Database"
 import { Random } from "alchemy/Random"
+import { workerObservability } from "../observability/Policy.ts"
 import { Effect, Layer } from "effect"
 import { D1ExecutionStore } from "../execution/D1Store.ts"
 import { executionRuntimeLive } from "../execution/Runtime.ts"
@@ -98,6 +99,7 @@ export const makePool = Effect.fn("ChadCloud.makePool")(function* (
   })
   worker.Props = {
     ...worker.Props,
+    observability: workerObservability,
     workersDev: { enabled: false, previewsEnabled: false },
   }
   return worker

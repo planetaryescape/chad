@@ -1,5 +1,12 @@
 import { Context, Duration } from "effect"
 
+/** Best-effort outgoing incidents must never hold up daemon shutdown. */
+export const observability = {
+  flushMs: 250,
+  requestDeadlineMs: 1000,
+  rateWindowMs: 60_000,
+} as const
+
 /**
  * Every duration chad sets, each with its default. Nothing in the shipped daemon changes one. A test passes its own set
  * to `runDaemon`.

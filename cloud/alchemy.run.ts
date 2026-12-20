@@ -3,7 +3,8 @@ import * as Cluster from "@alchemy.run/effect-cluster"
 import * as Alchemy from "alchemy"
 import { Build } from "alchemy/Command"
 import type { StackServices } from "alchemy/Stack"
-import { Config, Effect, Layer, Redacted, Schema } from "effect"
+import { Config, Effect, Layer, Option, Redacted, Schema } from "effect"
+import { workerObservability } from "./src/observability/Policy.ts"
 import { gatewayToken, makePool } from "./src/entities/Infrastructure.ts"
 import { Origin } from "./src/auth/Configuration.ts"
 
@@ -80,6 +81,7 @@ export const PublicWorker = (
   Effect.gen(function* () {
     const stage = yield* stageName
     const ownerApiToken = yield* Config.Redacted("OWNER_API_TOKEN")
+    const sentryDsn = yield* Config.option(Config.Redacted("CHAD_SENTRY_DSN"))
     yield* parseConfig(
       Schema.Int.check(Schema.isGreaterThanOrEqualTo(32)),
       Redacted.value(ownerApiToken).length,
@@ -108,6 +110,7 @@ export const PublicWorker = (
     })
     return yield* Cloudflare.Worker("PublicApi", {
       name: `chad-${stage}-api`,
+      observability: workerObservability,
       main: "./src/worker.ts",
       assets: {
         directory: dashboard.outdir,
@@ -128,6 +131,9 @@ export const PublicWorker = (
       },
       workersDev: { enabled: true, previewsEnabled: false },
       env: {
+        ...(Option.isSome(sentryDsn)
+          ? { CHAD_SENTRY_DSN: sentryDsn.value }
+          : {}),
         DB: database,
         CLUSTER_POOL: pool,
         CLUSTER_GATEWAY_TOKEN: poolToken,
