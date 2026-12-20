@@ -34,7 +34,7 @@ import { noticeTargets } from "../src/import/ImportNotices.ts"
 import { layer as pool } from "../src/entities/PoolClients.ts"
 import { Notices, layer as noticesService } from "../src/persistence/Notices.ts"
 import * as Persistence from "../src/persistence/Model.ts"
-import { loadReceipt } from "../src/import/Receipt.ts"
+import { loadReceipt, makeReceipt } from "../src/import/Receipt.ts"
 import { layer as cronStore } from "../src/cron/Store.ts"
 import { layer as cronThreadAssignment } from "../src/entities/CronThreadAssignmentD1.ts"
 import {
@@ -251,6 +251,7 @@ it("archives explicitly selected proof sessions without losing source rows or cr
         text: "proof result",
       },
     ],
+    cluster_locks: [],
   })
   const chosen = {
     ...settings,
@@ -291,6 +292,21 @@ it("archives explicitly selected proof sessions without losing source rows or cr
       expect(
         plan.historicalTables.reduce((sum, entry) => sum + entry.rows, 0),
       ).toBe(7)
+      const missingEmpty = {
+        ...plan,
+        historicalTables: plan.historicalTables.map((entry) =>
+          entry.table === "cluster_locks"
+            ? { table: "unknown-empty", rows: 0 }
+            : entry,
+        ),
+      }
+      expect(
+        (yield* makeReceipt(missingEmpty, {
+          sourceDigest: plan.sourceDigest,
+          planDigest: plan.planDigest,
+          operationalTables: missingEmpty.operationalTables,
+        }).pipe(Effect.flip)).reason,
+      ).toBe("Classification")
       expect(
         (yield* prepareNativePagedImport(text, chosen).pipe(Effect.flip))
           .reason,
@@ -359,7 +375,7 @@ it("archives explicitly selected proof sessions without losing source rows or cr
       expect(activated.receipt).toMatchObject({
         historicalSourceRows: 7,
         operationalSourceRows: 4,
-        tableCount: 7,
+        tableCount: 8,
         archiveVerified: true,
       })
       expect(

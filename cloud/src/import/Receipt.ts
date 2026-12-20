@@ -102,6 +102,7 @@ export const makeReceipt = Effect.fnUntraced(function* (
       plan.historicalTables.length ||
     plan.envelope.tables.some(
       (table) =>
+        !classified.some((entry) => entry.table === table.name) ||
         classified
           .filter((entry) => entry.table === table.name)
           .reduce((sum, entry) => sum + entry.rows, 0) !== table.rowCount,
