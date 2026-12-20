@@ -21,9 +21,11 @@ import * as P from "./Protocol.ts"
 import * as HistoryCodec from "./HistoryCodec.ts"
 import type * as NativeState from "./NativeState.ts"
 import type * as PublicSession from "../Session.ts"
+import type { Progress } from "./Progress.ts"
 import { type Authority, TurnError, TurnExecutor } from "./TurnExecutor.ts"
 
 export interface PreparedSession {
+  readonly observe?: Progress["observe"]
   readonly agent: Agent.Agent
   readonly model: Context.Context<
     LanguageModel.LanguageModel | Model.ProviderName | Model.ModelName
@@ -379,6 +381,7 @@ export const layer = Layer.effect(
       const end = yield* output.pipe(
         Stream.runForEach(
           Effect.fnUntraced(function* (part) {
+            yield* local.observe?.(part) ?? Effect.void
             if (
               part._tag === "HistoryAppended" ||
               part._tag === "HistoryReplaced" ||

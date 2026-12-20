@@ -58,6 +58,7 @@ import type { Connection } from "../daemon/Connection.ts"
 import { CloudError } from "./Protocol.ts"
 import * as Runtime from "./Runtime.ts"
 import * as LocalSessionLive from "./LocalSessionLive.ts"
+import * as Progress from "./Progress.ts"
 import * as Clanka from "./Clanka.ts"
 import * as Machine from "./Machine.ts"
 import * as WireClient from "./WireClient.ts"
@@ -949,6 +950,17 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     ...(connector === undefined
       ? {}
       : {
+          progress: Progress.make({
+            chats: connector.chats,
+            connections: connector.connections,
+            sources,
+            interval: inputs.timings.statusEditInterval,
+            scrub: (sessionId, text) =>
+              redaction.scrub(
+                sessionId,
+                redaction.scrub("cloud-executor", text),
+              ),
+          }),
           steer: (text, metadata, directory) =>
             readSteer(
               connector.chats,

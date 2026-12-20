@@ -9,6 +9,7 @@ import {
   Context,
   DateTime,
   Deferred,
+  Duration,
   Effect,
   FileSystem,
   Fiber,
@@ -20,7 +21,7 @@ import {
   Stream,
 } from "effect"
 import { LanguageModel, Model, Prompt, Response } from "effect/ai"
-import { Chat, ChatTest, ChatThread } from "effect/chat"
+import { Chat, type ChatMessage, ChatTest, ChatThread } from "effect/chat"
 import { FetchHttpClient } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { ChildProcessSpawner } from "effect/process"
@@ -42,6 +43,7 @@ import * as Clanka from "../../src/executor/Clanka.ts"
 import * as ActiveExecution from "../../src/executor/ActiveExecution.ts"
 import * as LocalSessionLive from "../../src/executor/LocalSessionLive.ts"
 import * as Native from "../../src/executor/Native.ts"
+import * as Progress from "../../src/executor/Progress.ts"
 import * as Reset from "../../src/executor/Reset.ts"
 import * as ResetControl from "../../src/executor/ResetControl.ts"
 import * as W from "../../src/executor/Wire.ts"
@@ -123,6 +125,9 @@ const fixture = Effect.fnUntraced(function* (
     readonly beforeTurn?: (turn: PublicSession.Turn) => Effect.Effect<void>
     readonly afterTurn?: (ended: PublicSession.TurnEnded) => Effect.Effect<void>
     readonly taskState?: Parameters<typeof Native.layer>[1]["taskState"]
+    readonly beforeModel?: (
+      messages: ReadonlyArray<ChatMessage.ChatMessage>,
+    ) => void
   },
 ) {
   const settings = yield* Models.read(
@@ -244,7 +249,13 @@ const fixture = Effect.fnUntraced(function* (
   }).pipe(Effect.provideService(Chat.Chat, chat))
   const model = yield* LanguageModel.make({
     generateText: () => Effect.die("fixture uses native streaming"),
-    streamText: (input) => options.stream(input.prompt),
+    streamText: (input) =>
+      Stream.unwrap(
+        Effect.map(platform.messages(thread), (messages) => {
+          options.beforeModel?.(messages)
+          return options.stream(input.prompt)
+        }),
+      ),
   })
   const main = Layer.mergeAll(
     Layer.succeed(LanguageModel.LanguageModel, model),
@@ -281,6 +292,7 @@ const fixture = Effect.fnUntraced(function* (
   )
   let reset: Reset.Handler | undefined
   const volume = Volume.make(directory, join(directory, "run/chad.sock"))
+  const sources = new Map<string, typeof LocalSessionLive.TimerTarget.Type>()
   const native = LocalSessionLive.layer(
     {
       url: "http://127.0.0.1:1",
@@ -298,10 +310,18 @@ const fixture = Effect.fnUntraced(function* (
         ? {}
         : { taskState: options.taskState }),
       runtime: () => ({ safe: false, persona: options.persona(), skills: [] }),
+      progress: Progress.make({
+        chats,
+        connections,
+        sources,
+        interval: Duration.zero,
+        scrub: (_session, text) =>
+          text.replaceAll("fixture-transport-token", "[redacted]"),
+      }),
       turn: LocalSessionLive.prepareTurn({
         chats,
         connections,
-        sources: new Map(),
+        sources,
         timerStores: new Map(),
         reset: (...args) =>
           reset?.(...args) ??
@@ -363,6 +383,7 @@ const fixture = Effect.fnUntraced(function* (
     spawns,
     message: message.message,
     thread,
+    platform,
     control,
     portViews,
     host,
@@ -371,6 +392,106 @@ const fixture = Effect.fnUntraced(function* (
     setReset: (handler: Reset.Handler) => {
       reset = handler
     },
+  }
+})
+
+test("cloud turns acknowledge before model work, show redacted progress and remove status on completion or interruption", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "chad-native-progress-"))
+  try {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        for (const end of ["complete", "interrupt"]) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const modelStarted = yield* Deferred.make<void>()
+              const release = yield* Deferred.make<void>()
+              let calls = 0
+              const native = yield* fixture(directory, {
+                chunks: () => ({}),
+                persona: () => "",
+                beforeModel: (messages) =>
+                  expect(
+                    messages.some((message) => message.author.isSelf),
+                  ).toBe(true),
+                stream: () => {
+                  if (++calls === 1)
+                    return Stream.make(
+                      Response.makePart("tool-call", {
+                        id: "progress",
+                        name: "execute",
+                        providerExecuted: false,
+                        params: {
+                          script: 'console.log("fixture-transport-token")',
+                        },
+                      }),
+                      Response.makePart("finish", {
+                        reason: "tool-calls",
+                        usage: new Response.Usage({
+                          inputTokens: {
+                            total: 3,
+                            uncached: 3,
+                            cacheRead: 0,
+                            cacheWrite: 0,
+                          },
+                          outputTokens: { total: 1, text: 1, reasoning: 0 },
+                        }),
+                      }),
+                    )
+                  return Stream.fromEffect(
+                    Effect.andThen(
+                      Deferred.succeed(modelStarted, undefined),
+                      Deferred.await(release),
+                    ),
+                  ).pipe(Stream.drain, Stream.concat(finished("done")))
+                },
+              })
+              const running = yield* native
+                .run(`progress-${end}`, snapshot())
+                .pipe(Effect.forkScoped)
+              yield* Deferred.await(modelStarted)
+              const messages = yield* native.platform.messages(native.thread)
+              const status = messages.find((message) => message.author.isSelf)
+              expect(status).toBeDefined()
+              if (status === undefined)
+                return yield* Effect.die("turn did not acknowledge the owner")
+              yield* native.platform.click(status.id, "stop-turn")
+              const edits = yield* native.platform.calls.pipe(
+                Effect.repeat({
+                  while: (calls) =>
+                    !calls.some(
+                      (call) =>
+                        call.op === "edit" &&
+                        call.markdown?.includes("[redacted]"),
+                    ),
+                  schedule: Schedule.spaced("5 millis"),
+                }),
+                Effect.timeout("10 seconds"),
+              )
+              expect(JSON.stringify(edits)).not.toContain(
+                "fixture-transport-token",
+              )
+              if (end === "complete") {
+                yield* Deferred.succeed(release, undefined)
+                const result = yield* Fiber.join(running)
+                expect(result.outcome).toMatchObject({ _tag: "Answered" })
+              } else {
+                yield* Fiber.interrupt(running)
+              }
+              expect(
+                (yield* native.platform.messages(native.thread)).filter(
+                  (message) => message.author.isSelf,
+                ),
+              ).toEqual([])
+            }),
+          )
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide([NodeServices.layer, FetchHttpClient.layer]),
+      ),
+    )
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
   }
 })
 

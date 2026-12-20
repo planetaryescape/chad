@@ -41,6 +41,15 @@ the visible runtime before treating this CLI timeout as a stopped executor.
 See the handover evidence and remaining acceptance boundaries in
 [implementation status](./cloud-backend-progress.md).
 
+## Discord turn feedback
+
+Cloud-backed Discord turns use the same status message and Stop button as local
+turns. The status opens before the model stream starts, updates with redacted
+script, sub-agent, compaction and retry progress, and is removed before the final
+answer or when the turn scope closes. A failed status post does not prevent the
+turn from running. Status messages are best-effort, attempt-scoped feedback, not
+durable execution receipts; an abrupt process kill can leave a stale message.
+
 ## Install and validate
 
 Run commands from the repository root through Nix:
