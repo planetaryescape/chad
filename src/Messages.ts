@@ -388,6 +388,8 @@ const statusLineChars = 120
 
 /** How many actions the status message shows, the newest last. */
 export const statusActions = 5
+export const cloudRequestTiming = "Cloud request completed"
+export const cloudHistoryTiming = "Cloud history restored"
 export const receiptReceiving = "Received your message. Saving it to the cloud…"
 export const receiptQueued = "Saved. Waiting for the executor…"
 export const receiptUncertain =

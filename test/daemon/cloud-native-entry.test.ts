@@ -27,12 +27,7 @@ import {
   Tool,
   Toolkit,
 } from "effect/ai"
-import {
-  Chat,
-  ChatError,
-  ChatHandler,
-  ChatTest,
-} from "effect/chat"
+import { Chat, ChatError, ChatHandler, ChatTest } from "effect/chat"
 import { KeyValueStore } from "effect/persistence"
 import { FetchHttpClient } from "effect/http"
 import { expect, test } from "vitest"
@@ -591,6 +586,7 @@ test("the native cloud entry prepares the real local executor and Clanka with an
 
 test("cloud ingress owner-filters messages and forwards reset and stop directly to durable server admission without local entities", async () => {
   const received: Array<typeof Connector.Incoming.Type> = []
+  let wakes = 0
   await Effect.runPromise(
     Effect.gen(function* () {
       const context = yield* Layer.build(
@@ -682,6 +678,10 @@ test("cloud ingress owner-filters messages and forwards reset and stop directly 
         undefined,
         undefined,
         feedback,
+        () =>
+          Effect.sync(() => {
+            wakes++
+          }),
       )
       yield* Effect.gen(function* () {
         const handler = yield* ChatHandler.ChatHandler
@@ -715,7 +715,9 @@ test("cloud ingress owner-filters messages and forwards reset and stop directly 
             (posted) => posted.id === receipts[0]?.id,
           )?.text,
         ).toBe(Messages.receiptUncertain)
+        expect(wakes).toBe(0)
         yield* handler.handle({ ...event, message })
+        expect(wakes).toBe(1)
         expect(
           (yield* platform.messages(thread)).find(
             (posted) => posted.id === receipts[0]?.id,
@@ -758,6 +760,7 @@ test("cloud ingress owner-filters messages and forwards reset and stop directly 
     }).pipe(Effect.scoped),
   )
   expect(received).toHaveLength(5)
+  expect(wakes).toBe(2)
   expect(received.map((input) => input.command)).toEqual([
     undefined,
     undefined,

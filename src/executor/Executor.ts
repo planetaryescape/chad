@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Schedule, Semaphore } from "effect"
+import { Context, Effect, Layer, Queue, Schedule, Semaphore } from "effect"
 import { Client } from "./Client.ts"
 import { Machine } from "./Machine.ts"
 import * as P from "./Protocol.ts"
@@ -21,6 +21,7 @@ export class Executor extends Context.Service<
   {
     readonly pass: Effect.Effect<void, P.CloudError>
     readonly run: Effect.Effect<never, P.CloudError>
+    readonly wake: Effect.Effect<void>
   }
 >()("chad/executor/Executor") {}
 
@@ -33,6 +34,8 @@ export const layer = Layer.effect(
     const readiness = yield* Readiness
     const mutex = yield* Semaphore.make(1)
     const authorityMutex = yield* Semaphore.make(1)
+    const pendingWake = yield* Queue.dropping<void>(1)
+    const wake = Queue.offer(pendingWake, undefined).pipe(Effect.asVoid)
     let connected = false
     let after: string | null = null
     let active: Active | undefined
@@ -334,9 +337,14 @@ export const layer = Layer.effect(
           })
         }),
       ),
-      Effect.repeat(Schedule.spaced("2 seconds")),
-      Effect.andThen(Effect.never),
+      Effect.andThen(
+        Queue.take(pendingWake).pipe(
+          Effect.timeoutOption("2 seconds"),
+          Effect.asVoid,
+        ),
+      ),
+      Effect.forever,
     )
-    return Executor.of({ pass, run })
+    return Executor.of({ pass, run, wake })
   }),
 )

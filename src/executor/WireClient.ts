@@ -3,6 +3,7 @@ import { HttpClient, HttpClientRequest, HttpIncomingMessage } from "effect/http"
 import type { Config } from "./Config.ts"
 import { CloudError } from "./Protocol.ts"
 import * as W from "./Wire.ts"
+import * as RequestTiming from "./RequestTiming.ts"
 
 export class WireClient extends Context.Service<
   WireClient,
@@ -144,7 +145,10 @@ export const layer = (config: Config) =>
               () => new CloudError({ operation: path, reason: "InvalidInput" }),
             ),
           )
-          return yield* request(path, outputSchema, body)
+          return yield* RequestTiming.measure(
+            path,
+            request(path, outputSchema, body),
+          )
         })
       return WireClient.of({
         resetList: post(

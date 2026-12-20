@@ -2,6 +2,7 @@ import { ByteSize, Context, Effect, Layer, Redacted, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpIncomingMessage } from "effect/http"
 import type { Config } from "../executor/Config.ts"
 import { Control } from "../executor/Wire.ts"
+import * as RequestTiming from "../executor/RequestTiming.ts"
 
 const Id = Schema.NonEmptyString.check(Schema.isMaxLength(256))
 const Revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
@@ -197,7 +198,10 @@ export const layer = (config: Config) =>
               () => new ConnectorError({ reason: "InvalidInput" }),
             ),
             Effect.flatMap((parsed) =>
-              post("/api/connections/ingest", Accepted, parsed),
+              RequestTiming.measure(
+                "/api/connections/ingest",
+                post("/api/connections/ingest", Accepted, parsed),
+              ),
             ),
           ),
       })

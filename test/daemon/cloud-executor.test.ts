@@ -12,13 +12,16 @@ import * as Agent from "clanka/Agent"
 import * as AgentExecutor from "clanka/AgentExecutor"
 import {
   Context,
+  Deferred,
   Effect,
+  Fiber,
   Layer,
   Option,
   Redacted,
   Schema,
   Stream,
 } from "effect"
+import { TestClock } from "effect/testing"
 import { LanguageModel, Model, Prompt, Response } from "effect/ai"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import * as NodeSocket from "@effect/platform-node/NodeSocket"
@@ -73,7 +76,7 @@ const snapshot: P.Snapshot = {
   committedThrough: 4,
 }
 
-const fixture = async () => {
+const fixture = async (initiallyAvailable = true) => {
   const requests: Array<{ readonly path: string; readonly body: unknown }> = []
   const checkpoints: Array<typeof W.Checkpoint.Type> = []
   const completions: Array<typeof W.Complete.Type> = []
@@ -88,7 +91,11 @@ const fixture = async () => {
   let replacement: P.Snapshot | undefined
   let snapshotRevision = 1
   let paginate = false
-  let available = true
+  let available = initiallyAvailable
+  let idle: (() => void) | undefined
+  const waitingForWork = new Promise<void>((resolve) => {
+    idle = resolve
+  })
   let currentIdentity = identity
   let claimedActive = false
   let snapshotFailures = 0
@@ -166,6 +173,7 @@ const fixture = async () => {
             : [],
           next: null,
         })
+        if (!available) idle?.()
       } else if (path === "/api/execution/claim") {
         claims++
         claimedActive = true
@@ -471,6 +479,7 @@ const fixture = async () => {
     offerWork: () => {
       available = true
     },
+    waitingForWork,
     failHydration: () => {
       snapshotFailures = 3
     },
@@ -510,6 +519,49 @@ const machine = Layer.succeed(Machine, {
   previousIncarnationId: "process-0",
   predecessor: "LockAcquired",
 }).pipe(Layer.merge(Layer.succeed(Readiness, { current: Effect.succeed([]) })))
+
+test.each(["wake", "recovery poll"])(
+  "an idle executor discovers admitted work through %s",
+  async (mode) => {
+    const cloud = await fixture(false)
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const ran = yield* Deferred.make<void>()
+        let executions = 0
+        const turns = Layer.succeed(TurnExecutor, {
+          run: Effect.fnUntraced(function* () {
+            executions++
+            yield* Deferred.succeed(ran, undefined)
+            return { _tag: "Answered", summary: "done" } satisfies P.Outcome
+          }),
+        })
+        yield* Effect.gen(function* () {
+          const executor = yield* Executor.Executor
+          const running = yield* executor.run.pipe(Effect.forkScoped)
+          yield* Effect.promise(() => cloud.waitingForWork)
+          cloud.offerWork()
+          if (mode === "wake") {
+            yield* Effect.forEach(
+              Array.from({ length: 20 }),
+              () => executor.wake,
+            )
+          } else {
+            yield* TestClock.adjust("2 seconds")
+          }
+          yield* Deferred.await(ran)
+          yield* Effect.promise(() => cloud.completed)
+          yield* Fiber.interrupt(running)
+          expect(executions).toBe(1)
+          expect(cloud.claims()).toBe(1)
+        }).pipe(
+          Effect.provide(
+            Executor.layer.pipe(Layer.provide([cloud.client, machine, turns])),
+          ),
+        )
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+    )
+  },
+)
 
 test("the HTTP executor retains one logical turn and retries uncertain completion without running it twice", async () => {
   const cloud = await fixture()

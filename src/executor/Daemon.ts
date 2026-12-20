@@ -133,6 +133,7 @@ export const ingress = (
     text: string,
   ) => Effect.Effect<boolean, ChatHandler.NotAccepted>,
   feedback?: ReceiptFeedback.Feedback,
+  wake: () => Effect.Effect<void> = () => Effect.void,
 ) =>
   ChatHandler.layer(
     Effect.fnUntraced(function* (event: ChatEvent.ChatEvent) {
@@ -211,6 +212,9 @@ export const ingress = (
               ...(command === undefined ? {} : { command }),
             })
             .pipe(
+              Effect.tap((accepted) =>
+                accepted._tag === "Admitted" ? wake() : Effect.void,
+              ),
               Effect.tapError(() =>
                 command === undefined
                   ? (feedback?.uncertain(message.id) ?? Effect.void)
@@ -307,10 +311,11 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
     ),
   ])
   const arrivals: {
+    wake: Effect.Effect<void>
     arrived: (
       destination: Notices.Destination & { readonly direct: boolean },
     ) => Effect.Effect<void>
-  } = { arrived: () => Effect.void }
+  } = { arrived: () => Effect.void, wake: Effect.void }
   let feedback: ReceiptFeedback.Feedback | undefined
   const running = yield* Chats.make((connection, live) => {
     if (!designated.connections.includes(connection.name))
@@ -336,6 +341,7 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
               Effect.mapError(() => new ChatHandler.NotAccepted({})),
             ),
           feedback,
+          () => arrivals.wake,
         ),
         interactions(live, host, handlers, redaction),
       ]),
@@ -409,6 +415,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     readonly handlers: Deferred.Deferred<InteractionFactory>
     readonly feedback: ReceiptFeedback.Feedback
     readonly arrivals: {
+      wake: Effect.Effect<void>
       arrived: (
         destination: Notices.Destination & { readonly direct: boolean },
       ) => Effect.Effect<void>
@@ -1298,7 +1305,9 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     mode: "cloud",
   })
   return yield* Effect.gen(function* () {
-    return yield* (yield* Executor.Executor).run
+    const executor = yield* Executor.Executor
+    connector.arrivals.wake = executor.wake
+    return yield* executor.run
   }).pipe(
     Effect.provide(
       Executor.layer.pipe(Layer.provide([client, remote, readiness, turns])),

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Schema } from "effect"
+import { Clock, Context, Effect, Layer, Schema } from "effect"
 import * as Messages from "../Messages.ts"
 import { Machine } from "./Machine.ts"
 import * as P from "./Protocol.ts"
@@ -29,6 +29,7 @@ export const layer = Layer.effect(
       execution: W.Execution,
     ) {
       const history: Array<Schema.Json> = []
+      const started = yield* Clock.currentTimeNanos
       let after: number | null = null
       let expectedRevision: number | null = null
       let bytes = 0
@@ -79,6 +80,13 @@ export const layer = Layer.effect(
                 }),
             ),
           )
+          const ended = yield* Clock.currentTimeNanos
+          yield* Effect.logInfo(Messages.cloudHistoryTiming, {
+            pages: pages + 1,
+            records: history.length,
+            bytes,
+            durationMs: Number(ended - started) / 1_000_000,
+          })
           return {
             history: reconstructed,
             environment: page.environment,

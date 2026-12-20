@@ -62,6 +62,21 @@ The live verification observed a receipt in 836 milliseconds and the same
 message's transition to working progress. The full reply still took about
 35 seconds; the receipt does not claim the turn has started or finished.
 
+Successful native Discord admission also signals the local executor immediately,
+without waiting for receipt posting or editing. Signals coalesce into one pending
+wake-up; they do not contain work or grant execution authority. The executor still
+lists and claims cloud work through the existing authority checks, with the
+two-second poll retained for missed signals, restarts and externally admitted
+work. A signal received during a turn schedules another pass, not a parallel turn.
+
+Native request timing logs separate admission, claim and each snapshot page.
+History restoration also logs its page count, record count, encoded history bytes
+and total duration, including decoding. Other execution requests have debug-level
+timings to avoid recording every idle poll at info level. Timing logs include no
+request bodies, credentials or conversation contents. These are local timing
+measurements, not exported distributed traces. History is still restored from
+the cloud on each claim; no local history cache has been introduced.
+
 Final answers use the machine's single notice dispatcher and its delivery lock.
 Once an answer intent is durable, a lost delivery acknowledgement stays with
 that dispatcher for reconciliation instead of failing the turn. Do not create a
