@@ -8,7 +8,6 @@ import "../src/styles/shell.css"
 import "../src/styles/projections.css"
 import "../src/tasks/board.css"
 import "../src/notes/notes.css"
-import "../src/catalog/catalog.css"
 
 const assert = (condition: boolean, message: string) => {
   if (!condition) throw new Error(message)
@@ -133,7 +132,7 @@ export const verifyPaletteSafety = () => {
   ].map((element) => element.textContent ?? "")
   assert(
     labels.every((label) =>
-      /^(Go to |Search |New task$|New note$|New project$|Board$|List$|Refresh (tasks|notes|catalog|activity|host|Sentry)$)/.test(
+      /^(Go to |Search |New task$|New note$|Board$|List$|Refresh (tasks|notes|activity|host|Sentry)$)/.test(
         label,
       ),
     ),
@@ -163,11 +162,6 @@ export const verifyHealthyRefresh = async (
   const sections = [
     { name: "Tasks", refresh: "Refresh tasks", paths: ["/api/todos"] },
     { name: "Notes", refresh: "Refresh notes", paths: ["/api/notes"] },
-    {
-      name: "Catalog",
-      refresh: "Refresh catalog",
-      paths: ["/api/catalog", "/api/catalog/query"],
-    },
     { name: "Activity", refresh: "Refresh activity", paths: ["/api/activity"] },
     { name: "Host", refresh: "Refresh host", paths: ["/api/host"] },
     { name: "Sentry", refresh: "Refresh Sentry", paths: ["/api/sentry"] },
@@ -201,13 +195,11 @@ export const verifyHealthyRefresh = async (
         document
           .querySelector(".sidebar nav .selected")
           ?.textContent?.trim() === section.name &&
-        button(section.refresh)?.disabled === false &&
-        (section.name !== "Catalog" ||
-          panel()?.querySelector(".catalog-results") !== null),
+        button(section.refresh)?.disabled === false,
     )
     const refresh = button(section.refresh)
     if (refresh === undefined) throw new Error(`Missing ${section.refresh}`)
-    assert(!refresh.checkVisibility(), `${section.refresh} is not CSS-hidden`)
+    assert(refresh.checkVisibility(), `${section.refresh} is not visible`)
     if (section.name === "Tasks") {
       const selection = panel()?.querySelector<HTMLInputElement>(
         "input[type=checkbox]",
@@ -260,10 +252,7 @@ export const verifyHealthyRefresh = async (
     })
   }
   const mutations = (await observe()).filter(
-    (request) =>
-      request.method !== "GET" &&
-      request.path !== "/api/catalog/query" &&
-      request.path !== "/api/catalog/neighborhood",
+    (request) => request.method !== "GET",
   )
   assert(mutations.length === 0, "Browser scenario submitted a mutation")
   return { evidence, mutations: mutations.length, confirmationExcluded: true }

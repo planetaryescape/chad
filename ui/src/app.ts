@@ -9,7 +9,6 @@ import { Section } from "./navigation.ts"
 import { SentryPanel } from "./sentry/panel.ts"
 import { TasksPanel } from "./tasks/panel.ts"
 import { NotesPanel } from "./notes/panel.ts"
-import { CatalogPanel } from "./catalog/panel.ts"
 import { commandBar } from "./command-bar.ts"
 import { AppRoute, routeSection } from "./routes.ts"
 
@@ -108,8 +107,6 @@ export const App = Html.component({
                   return TasksPanel(h, { props })
                 case "Notes":
                   return NotesPanel(h, { props })
-                case "Catalog":
-                  return CatalogPanel(h, { props })
                 case "Activity":
                   return ActivityPanel(h, { props })
                 case "Host":

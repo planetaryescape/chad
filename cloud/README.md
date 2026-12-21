@@ -66,9 +66,10 @@ with matching issuer, audience and owner subject. Leaving these settings empty
 permits owner bearer-token API clients only; it does not create an unauthenticated
 dashboard or put the owner token into browser assets.
 
-Dashboard sections have direct URLs, including `/notes`, `/catalog` and
-`/pull-requests`. PR URLs preserve filters, pagination, selected file and diff
-layout, with details at `/pull-requests/:owner/:repository/:number`.
+Dashboard sections have direct URLs, including `/notes` and `/pull-requests`.
+The dashboard no longer has a Catalog section; `/catalog` redirects to Tasks,
+and the catalog API, MCP tools and stored data are unchanged. PR URLs preserve
+filters, pagination, selected file and diff layout, with details at `/pull-requests/:owner/:repository/:number`.
 Reloads and browser Back/Forward restore those views. Unsaved drafts and
 non-PR panel filters stay in memory and are not encoded in links.
 

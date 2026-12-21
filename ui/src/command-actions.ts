@@ -24,12 +24,10 @@ const currentSection = (document: Document) =>
 const safeActions = new Set([
   "New task",
   "New note",
-  "New project",
   "Board",
   "List",
   "Refresh tasks",
   "Refresh notes",
-  "Refresh catalog",
   "Refresh activity",
   "Refresh host",
   "Refresh Sentry",
@@ -84,9 +82,8 @@ export const commands = (
     command.label.toLowerCase().includes(needle.toLowerCase()),
   )
   const input = [
-    ...(panel?.querySelectorAll<HTMLInputElement>(
-      "input[type='search'], .catalog-filters input[aria-label='Search catalog']",
-    ) ?? []),
+    ...(panel?.querySelectorAll<HTMLInputElement>("input[type='search']") ??
+      []),
   ].find((input) => visible(input) && !input.disabled)
   if (input === undefined || needle === "") return matching
   return [
@@ -103,11 +100,7 @@ export const commands = (
           return
         input.value = needle
         input.dispatchEvent(new Event("input", { bubbles: true }))
-        if (
-          input.form?.matches(
-            "[aria-label='Note filters'], [aria-label='Catalog filters']",
-          )
-        )
+        if (input.form?.matches("[aria-label='Note filters']"))
           input.form.requestSubmit()
         input.focus()
       },

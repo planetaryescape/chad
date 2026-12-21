@@ -27,28 +27,34 @@ const search = {
   head: text(64),
   base: text(64),
 }
-export const AppRoute = Route.union({
-  Tasks: Route.make("/"),
-  Notes: Route.make("/notes"),
-  Catalog: Route.make("/catalog"),
-  Activity: Route.make("/activity"),
-  Host: Route.make("/host"),
-  Sentry: Route.make("/sentry"),
-  PullRequests: Route.make("/pull-requests", { search }),
-  PullRequest: Route.make("/pull-requests/:owner/:repository/:number", {
-    params: {
-      owner: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]+$/)),
-      repository: Schema.String.check(
-        Schema.isPattern(/^(?!\.{1,2}$)[a-zA-Z0-9_.-]+$/),
-      ),
-      number: Schema.Int.check(
-        Schema.isBetween({ minimum: 1, maximum: 2147483647 }),
-      ),
-    },
-    search,
-  }),
-  NotFound: Route.make("/*"),
-})
+export const AppRoute = Route.union(
+  {
+    Tasks: Route.make("/"),
+    Notes: Route.make("/notes"),
+    Activity: Route.make("/activity"),
+    Host: Route.make("/host"),
+    Sentry: Route.make("/sentry"),
+    PullRequests: Route.make("/pull-requests", { search }),
+    PullRequest: Route.make("/pull-requests/:owner/:repository/:number", {
+      params: {
+        owner: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]+$/)),
+        repository: Schema.String.check(
+          Schema.isPattern(/^(?!\.{1,2}$)[a-zA-Z0-9_.-]+$/),
+        ),
+        number: Schema.Int.check(
+          Schema.isBetween({ minimum: 1, maximum: 2147483647 }),
+        ),
+      },
+      search,
+    }),
+    NotFound: Route.make("/*"),
+  },
+  Route.redirect("/catalog", () => ({
+    _tag: "Tasks",
+    params: {},
+    search: {},
+  })),
+)
 export type AppRoute = typeof AppRoute.Type
 export const PullRequestsRoute = AppRoute.subset([
   "PullRequests",
@@ -62,7 +68,6 @@ export const sectionRoute = (section: Section) =>
   Match.value(section).pipe(
     Match.when("Tasks", () => AppRoute.Tasks()),
     Match.when("Notes", () => AppRoute.Notes()),
-    Match.when("Catalog", () => AppRoute.Catalog()),
     Match.when("Activity", () => AppRoute.Activity()),
     Match.when("Host", () => AppRoute.Host()),
     Match.when("Sentry", () => AppRoute.Sentry()),
@@ -73,7 +78,6 @@ export const routeSection = (route: AppRoute): Section =>
   AppRoute.match(route, {
     Tasks: (): Section => "Tasks",
     Notes: (): Section => "Notes",
-    Catalog: (): Section => "Catalog",
     Activity: (): Section => "Activity",
     Host: (): Section => "Host",
     Sentry: (): Section => "Sentry",

@@ -1,3 +1,4 @@
+import { Router } from "@effect/ui"
 import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing"
 import { Locator, TestHost } from "@effect/ui/testing"
 import { expect, it } from "@effect/vitest"
@@ -66,6 +67,10 @@ it.effect(
         yield* play
           .expect(HtmlLocator.role("heading", { name: firstTask.title }))
           .toExist()
+        expect((yield* Router.Router).location().url).toBe("/")
+        yield* play
+          .expect(HtmlLocator.role("link", { name: "Catalog" }))
+          .toBeAbsent()
         yield* play.type(HtmlLocator.label("Search this page"), "host metrics")
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Review Sentry issue" }))
@@ -147,6 +152,6 @@ it.effect(
           .expect(HtmlLocator.role("button", { name: "Next page" }))
           .toBeDisabled()
         expect(writes).toHaveLength(1)
-      }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost())))
+      }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost("/catalog"))))
     }),
 )
