@@ -18,20 +18,14 @@
   flex: 0 1 340px;
   min-width: 200px;
 }
-.search:not(:focus-within):has(input:placeholder-shown) {
-  position: absolute;
-  width: 1px;
-  min-width: 0;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
 .toolbar {
-  justify-content: end;
   align-items: center;
 }
-.search input {
-  animation: slip-in 200ms var(--ease);
+.toolbar .segmented {
+  margin-right: 8px;
+}
+.toolbar .primary {
+  order: 1;
 }
 .segmented {
   display: inline-flex;

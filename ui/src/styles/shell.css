@@ -582,20 +582,8 @@ kbd {
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 
-.tasks-panel > .toolbar > .actions,
 .notes-index > .actions,
-.catalog-index > .actions,
-.read-panel > .read-toolbar {
-  display: none;
-}
-.tasks-panel:has([role="alert"]) > .toolbar > .actions,
-.notes-index:has([role="alert"]) > .actions,
-.catalog-index:has([role="alert"]) > .actions,
-.read-panel:has([role="alert"]) > .read-toolbar {
-  display: flex;
-}
-.tasks-panel > .toolbar > .actions > :not(:last-child),
-.notes-index > .actions > :not(:last-child),
-.catalog-index > .actions > :not(:last-child) {
-  display: none;
+.catalog-index > .actions {
+  order: -1;
+  justify-content: end;
 }

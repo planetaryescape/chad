@@ -27,6 +27,7 @@ Defined in `ui/src/styles/shell.css` on `:root`. Older token names (`--canvas`, 
 
 ## Components
 
+- Page actions: search, New, Refresh and layout stay visible in each panel's toolbar, top right; the command bar mirrors them rather than replacing them.
 - Buttons: 2px radius, 1px ink border, transparent fill; primary and pressed are solid ink. Disabled is dotted. Card actions are borderless until hover.
 - Records are separated by hairlines and double rules, never shadows; task slips carry the only shadow (offset, soft).
 - State is line form as well as hue: in progress gets an ink border, waiting a dashed vermilion border, done a green title, cancelled a struck title and no excerpt.
