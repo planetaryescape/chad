@@ -2,6 +2,7 @@ import { failureText, FilterState, type Page } from "#domain/note"
 import { Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { retainedResult } from "../lifecycle/refresh.ts"
+import { plainExcerpt } from "../components/plain-excerpt.ts"
 import { NoteEditor } from "./editor.ts"
 import { Def, Message, Model } from "./panel-state.ts"
 import { NoteReader } from "./reader.ts"
@@ -35,7 +36,7 @@ const PageBody = Def.fragment(
             h.p
               .class("muted")
               .children(`${note.project ?? "No project"} · ${note.state}`),
-            h.p.class("note-excerpt").children(note.excerpt),
+            h.p.class("note-excerpt").children(plainExcerpt(note.excerpt)),
             h.button
               .attr("type", "button")
               .attr("aria-label", `Open note ${note.title}`)

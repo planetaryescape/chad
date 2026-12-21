@@ -1,3 +1,4 @@
+import { plainExcerpt } from "../components/plain-excerpt.ts"
 import type { Todo } from "#domain/todo"
 
 export const columns = [
@@ -28,6 +29,6 @@ export const isActive = (task: Todo) =>
   task.status !== "done" && task.status !== "cancelled"
 
 export const excerpt = (description: string) => {
-  const paragraph = description.trim().split(/\n\s*\n/)[0] ?? ""
+  const paragraph = plainExcerpt(description.trim().split(/\n\s*\n/)[0] ?? "")
   return paragraph.length > 180 ? `${paragraph.slice(0, 177)}…` : paragraph
 }

@@ -1,4 +1,5 @@
 import { entityKey, failureText } from "#domain/catalog"
+import { plainExcerpt } from "../components/plain-excerpt.ts"
 import { ProjectEditor, TagEditor } from "./editors.ts"
 import { FilterForm } from "./filters.ts"
 import { NeighborhoodView } from "./neighborhood.ts"
@@ -91,7 +92,9 @@ export const View = Def.view((h, model) => {
                     node.state !== "active" && h.span.children(node.state),
                     labels.map((label) => h.span.children(label)),
                   ),
-                  h.p.class("catalog-excerpt").children(node.excerpt),
+                  h.p
+                    .class("catalog-excerpt")
+                    .children(plainExcerpt(node.excerpt)),
                   h.button
                     .attr("type", "button")
                     .class("record-open")
