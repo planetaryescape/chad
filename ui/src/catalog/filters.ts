@@ -2,6 +2,18 @@ import { Filters } from "#domain/catalog"
 import { Option, Schema } from "effect"
 import { Def, Message, Model } from "./panel-state.ts"
 
+const kindOptions = [
+  ["all", "All records"],
+  ["project", "Projects"],
+  ["note", "Notes"],
+  ["task", "Tasks"],
+] as const
+const stateOptions = [
+  ["active", "Active only"],
+  ["archived", "Archived only"],
+  ["all", "Active and archived"],
+] as const
+
 export const FilterForm = Def.fragment(
   (h, model: typeof Model.Type, disabled: boolean) => {
     const filters = model.filters
@@ -28,7 +40,7 @@ export const FilterForm = Def.fragment(
           Message.UpdatedFilters({ filters: { ...filters, query } }),
         ),
         h.label.children(
-          h.span.children("Structured project"),
+          h.span.children("Project"),
           h.select
             .attr("aria-label", "Structured project")
             .value(filters.projectId)
@@ -85,8 +97,8 @@ export const FilterForm = Def.fragment(
               }),
             )
             .children(
-              ["all", "project", "note", "task"].map((kind) =>
-                h.option.key(kind).attr("value", kind).children(kind),
+              kindOptions.map(([kind, text]) =>
+                h.option.key(kind).attr("value", kind).children(text),
               ),
             ),
         ),
@@ -108,8 +120,8 @@ export const FilterForm = Def.fragment(
               }),
             )
             .children(
-              ["active", "archived", "all"].map((state) =>
-                h.option.key(state).attr("value", state).children(state),
+              stateOptions.map(([state, text]) =>
+                h.option.key(state).attr("value", state).children(text),
               ),
             ),
         ),

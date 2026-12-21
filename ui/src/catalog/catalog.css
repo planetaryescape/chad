@@ -216,10 +216,79 @@
 
 @media (max-width: 900px) {
   .catalog-filters {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .catalog-filters > label:first-child {
+    grid-column: 1 / -1;
   }
   .catalog-index,
   .catalog-sheet {
     padding: 16px 16px 24px;
+  }
+}
+
+.catalog-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 12px 20px;
+}
+.catalog-intro {
+  max-width: 62ch;
+  font-size: 13px;
+  color: var(--muted);
+}
+.catalog-head > .actions {
+  flex: none;
+}
+.catalog-guide {
+  display: grid;
+  gap: 6px;
+  padding: 16px 18px;
+  border: 1px dashed var(--line);
+}
+.catalog-guide h2 {
+  font-family: var(--display);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.catalog-guide p {
+  max-width: 60ch;
+  font-size: 13px;
+  color: var(--muted);
+}
+.catalog-editor[aria-label="Create tag"] > p {
+  grid-column: 1 / -1;
+  font-size: 12.5px;
+}
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--accent);
+}
+
+@media (max-width: 1099px) {
+  .catalog-sheet {
+    order: 0;
+    padding-top: 0;
+  }
+  .catalog-sheet:has(.catalog-neighborhood, [aria-label="Project editor"]) {
+    order: -1;
+    padding-top: 22px;
+  }
+  .catalog-guide {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .catalog-head {
+    flex-direction: column;
+  }
+  .catalog-editor[aria-label="Create tag"] {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

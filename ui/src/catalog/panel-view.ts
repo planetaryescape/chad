@@ -17,24 +17,31 @@ export const View = Def.view((h, model) => {
     .attr("aria-label", "Projects and catalog")
     .children(
       h.div.class("catalog-index").children(
+        h.div.class("catalog-head").children(
+          h.p
+            .class("catalog-intro")
+            .children(
+              "One index of your projects, notes and tasks. Select a record to see what it is connected to and to link it to projects, tags or other records. Nothing here starts work.",
+            ),
+          h.div.class("actions").children(
+            h.button
+              .attr("type", "button")
+              .disabled(disabled || model.projectDraft !== null)
+              .on("click", Message.NewProject())
+              .children("New project"),
+            h.button
+              .attr("type", "button")
+              .disabled(model.loading || model.saving)
+              .on("click", Message.ClickedRefresh())
+              .children("Refresh catalog"),
+          ),
+        ),
         FilterForm(h, model, model.loading || model.saving),
         model.filterError !== "" &&
           h.p
             .class("warning")
             .attr("role", "alert")
             .children(model.filterError),
-        h.div.class("actions").children(
-          h.button
-            .attr("type", "button")
-            .disabled(disabled || model.projectDraft !== null)
-            .on("click", Message.NewProject())
-            .children("New project"),
-          h.button
-            .attr("type", "button")
-            .disabled(model.loading || model.saving)
-            .on("click", Message.ClickedRefresh())
-            .children("Refresh catalog"),
-        ),
         model.notice !== "" &&
           h.p.class("notice").attr("role", "status").children(model.notice),
         model.error !== null &&
@@ -55,7 +62,11 @@ export const View = Def.view((h, model) => {
           h.div.class("catalog-results").children(
             h.p
               .attr("role", "status")
-              .children(`${model.page.nodes.length} records`),
+              .children(
+                model.page.next === null
+                  ? `${model.page.nodes.length} records`
+                  : `${model.page.nodes.length} records on this page`,
+              ),
             model.page.nodes.length === 0 &&
               h.p.class("empty").children("No records match these filters."),
             model.page.nodes.map((node) => {
@@ -123,6 +134,17 @@ export const View = Def.view((h, model) => {
         .class("catalog-sheet")
         .children(
           ProjectEditor(h, model, disabled),
+          model.root === null &&
+            model.projectDraft === null &&
+            h.section
+              .class("catalog-guide")
+              .attr("aria-label", "Selection")
+              .children(
+                h.h2.children("No record selected"),
+                h.p.children(
+                  "Select a project, note or task to see its connected records, project memberships, tags and relationships.",
+                ),
+              ),
           NeighborhoodView(h, model, disabled),
           TagEditor(h, model, disabled),
         ),

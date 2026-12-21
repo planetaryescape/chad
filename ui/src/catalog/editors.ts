@@ -103,7 +103,21 @@ export const TagEditor = Def.fragment(
       .attr("aria-label", "Create tag")
       .on("submit", Message.SubmittedTag())
       .children(
-        h.h2.children("Create tag"),
+        h.h2.children("Tags"),
+        h.p
+          .class("muted")
+          .children(
+            "Tags are shared labels for projects, notes and tasks. Create one here, then assign it from a selected record.",
+          ),
+        h.p
+          .class("tag-list")
+          .children(
+            model.snapshot === null || model.snapshot.tags.length === 0
+              ? "No tags yet."
+              : model.snapshot.tags.map((tag) =>
+                  h.span.key(tag.id).children(`#${tag.name}`),
+                ),
+          ),
         h.label.children(
           h.span.children("Tag ID"),
           h.input
