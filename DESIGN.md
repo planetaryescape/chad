@@ -34,8 +34,8 @@ Defined in `ui/src/styles/shell.css` on `:root`. Older token names (`--canvas`, 
 - Sheets (note reader, editors, host certificate) use a rule border plus an inset hairline outline, like a printed frame.
 - Notes open as a sticky right-hand sheet at 1280px and above.
 - Host rosette (`ui/src/host/rosette.ts`): one guilloche ring per dimension, inner to outer memory, CPU, swap, I/O, data volume. Amplitude follows the reading, colour follows the server phase (teal/ink clear, vermilion pressure, grey unknown), unavailable is a dashed flat circle. Rendered as an SVG data URI because the typed `h` builder has no SVG tags; drawn in once with a stroke animation that respects reduced motion.
-
 - Pull requests: repository-labelled rows, pressed scope filters, title/repository search and explicit pagination. Unknown reviews and checks remain unknown, never green success. PR details use a Pierre file tree beside a split/unified diff, stacked below 760px. Both panels inherit the existing paper, ink, rules and focus treatment. Viewer code loads only when a PR opens.
+
 ## Constraints
 
 - The dashboard CSP allows `font-src 'self'` and `img-src 'self' data:`; the server serves `/assets/*.{js,css,woff2}` only.
