@@ -67,8 +67,8 @@ export const commands = (
       },
     }))
   const navigation = [
-    ...document.querySelectorAll<HTMLButtonElement>(
-      ".sidebar nav button:not(.selected):not(:disabled)",
+    ...document.querySelectorAll<HTMLAnchorElement>(
+      ".sidebar nav a:not(.selected)",
     ),
   ]
     .filter(visible)
@@ -76,7 +76,7 @@ export const commands = (
       label: `Go to ${button.textContent?.trim() ?? ""}`,
       hint: "Navigate",
       run: () => {
-        if (visible(button) && !button.disabled) button.click()
+        if (visible(button)) button.click()
       },
     }))
   const needle = query.trim()

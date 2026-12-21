@@ -4,6 +4,7 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../src/app.ts"
+import { dashboardHost, navigate } from "./navigation.ts"
 import { HostPanel } from "../src/host/panel.ts"
 import {
   activityCursor,
@@ -91,7 +92,7 @@ it.effect(
           .toExist()
         yield* play.expect(Locator.text("2.00 GiB")).toExist()
         expect(reads).toBe(3)
-      }).pipe(Effect.provide(Layer.mergeAll(api, TestHost.layer())))
+      }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost())))
     }),
 )
 
@@ -125,7 +126,7 @@ it.effect(
 
       yield* Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, {})
-        yield* play.click(HtmlLocator.role("button", { name: "Activity" }))
+        yield* navigate("Activity")
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Unfinished" }))
           .toExist()
@@ -150,7 +151,7 @@ it.effect(
           .expect(HtmlLocator.role("heading", { name: "Answered" }))
           .toExist()
         yield* play.expect(Locator.text("Activity page 2")).toExist()
-        yield* play.click(HtmlLocator.role("button", { name: "Sentry" }))
+        yield* navigate("Sentry")
         yield* play.expect(Locator.text("Pending: admitted")).toExist()
         yield* play
           .expect(Locator.text("Scheduled: native timer accepted"))
@@ -166,7 +167,7 @@ it.effect(
           "delivery-scheduled",
           "delivery-scheduled",
         ])
-        yield* play.click(HtmlLocator.role("button", { name: "Activity" }))
+        yield* navigate("Activity")
         yield* play.expect(Locator.text("Activity page 2")).toExist()
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Answered" }))
@@ -185,6 +186,6 @@ it.effect(
           JSON.stringify(activityCursor),
           JSON.stringify(activityCursor),
         ])
-      }).pipe(Effect.provide(Layer.mergeAll(api, TestHost.layer())))
+      }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost())))
     }),
 )

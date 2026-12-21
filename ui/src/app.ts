@@ -1,4 +1,4 @@
-import { Head, Subscription, UiSchema } from "@effect/ui"
+import { Component, Head, Router, Subscription, UiSchema } from "@effect/ui"
 import { Html, HtmlSubscription } from "@effect/ui/html"
 import { Schema, Stream } from "effect"
 import { browserVisibility } from "./lifecycle/browser-activity.ts"
@@ -11,9 +11,14 @@ import { TasksPanel } from "./tasks/panel.ts"
 import { NotesPanel } from "./notes/panel.ts"
 import { CatalogPanel } from "./catalog/panel.ts"
 import { commandBar } from "./command-bar.ts"
+import { AppRoute, routeSection } from "./routes.ts"
+
+const PullRequestsPanel = Component.lazy("PullRequestsPanel", () =>
+  import("./pull-requests/panel.ts").then((module) => module.PullRequestsPanel),
+)
 
 export const AppMessage = UiSchema.TaggedEnum({
-  ClickedSection: { section: Section },
+  ChangedRoute: { route: AppRoute },
   ChangedVisibility: { visible: Schema.Boolean, focused: Schema.Boolean },
   FocusedWindow: {},
   BlurredWindow: {},
@@ -21,30 +26,40 @@ export const AppMessage = UiSchema.TaggedEnum({
 
 export const App = Html.component({
   name: "App",
+  props: Schema.Struct({ route: Schema.optionalKey(AppRoute) }),
   model: Schema.Struct({
+    route: AppRoute,
     section: Section,
-    visited: Schema.Array(Section),
+    visited: Schema.Array(AppRoute),
     visible: Schema.Boolean,
     focused: Schema.Boolean,
     ready: Schema.Boolean,
   }),
   message: AppMessage,
 }).make({
-  init: () => ({
-    section: "Tasks",
-    visited: ["Tasks"],
+  init: ($) => ({
+    route: $.props.route ?? AppRoute.Tasks(),
+    section: routeSection($.props.route ?? AppRoute.Tasks()),
+    visited: [$.props.route ?? AppRoute.Tasks()],
     visible: false,
     focused: false,
     ready: false,
   }),
   update: {
-    ClickedSection: ($, { section }) =>
-      $.evolve({
+    ChangedRoute: ($, { route }) => {
+      const section = routeSection(route)
+      return $.evolve({
+        route,
         section,
-        visited: $.model.visited.includes(section)
-          ? $.model.visited
-          : [...$.model.visited, section],
-      }),
+        visited: $.model.visited.some(
+          (visited) => routeSection(visited) === section,
+        )
+          ? $.model.visited.map((visited) =>
+              routeSection(visited) === section ? route : visited,
+            )
+          : [...$.model.visited, route],
+      })
+    },
     ChangedVisibility: ($, { visible, focused }) =>
       $.evolve({
         visible,
@@ -54,7 +69,10 @@ export const App = Html.component({
     FocusedWindow: ($) => $.evolve({ focused: true }),
     BlurredWindow: ($) => $.evolve({ focused: false }),
   },
-  subscriptions: () => [
+  subscriptions: ({ model }) => [
+    Router.subscription(AppRoute, model.route, (route) =>
+      AppMessage.ChangedRoute({ route }),
+    ),
     Subscription.make("command-bar", commandBar),
     Subscription.make(
       "browser-visibility",
@@ -68,14 +86,15 @@ export const App = Html.component({
     h.div.class("app-shell").children(
       Sidebar(h, {
         selected: model.section,
-        onSelect: (section) => AppMessage.ClickedSection({ section }),
+        destinations: model.visited,
       }),
       h.main
         .attr("id", "workspace")
         .class("workspace")
         .children(
           h.header.class("topbar").children(h.h1.children(model.section)),
-          model.visited.map((section) => {
+          model.visited.map((lastRoute) => {
+            const section = routeSection(lastRoute)
             const props = {
               active:
                 model.ready &&
@@ -97,6 +116,25 @@ export const App = Html.component({
                   return HostPanel(h, { props })
                 case "Sentry":
                   return SentryPanel(h, { props })
+                case "Pull requests":
+                  return PullRequestsPanel(h, {
+                    props: {
+                      ...props,
+                      route:
+                        lastRoute._tag === "PullRequest" ||
+                        lastRoute._tag === "PullRequests"
+                          ? lastRoute
+                          : AppRoute.PullRequests(),
+                    },
+                    fallback: (result) =>
+                      h.p
+                        .attr("role", "status")
+                        .children(
+                          result._tag === "Failure"
+                            ? "Could not load pull requests. Reload the page to retry."
+                            : "Loading pull requests…",
+                        ),
+                  })
               }
             }
             return h.div

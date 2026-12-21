@@ -26,6 +26,8 @@
   },
   "dependencies": {
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@03ad588",
+    "@pierre/diffs": "1.7.3",
+    "@pierre/trees": "1.4.0",
     "effect": "4.2.1"
   },
   "devDependencies": {

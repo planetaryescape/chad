@@ -1,7 +1,9 @@
-import { BrowserHost } from "@effect/ui/html"
+import { Router } from "@effect/ui"
+import { BrowserHost, BrowserRouter } from "@effect/ui/html"
 import { Effect, Exit, Layer, Scope } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { App } from "../src/app.ts"
+import { AppRoute } from "../src/routes.ts"
 import "../src/styles/shell.css"
 import "../src/styles/projections.css"
 import "../src/tasks/board.css"
@@ -46,8 +48,13 @@ const mount = async (root: HTMLElement) => {
   const scope = Effect.runSync(Scope.make())
   await Effect.runPromise(
     Layer.buildWithScope(
-      BrowserHost.mount(App, {}, root).pipe(
-        Layer.provide(FetchHttpClient.layer),
+      BrowserHost.mount(App, Router.props(AppRoute), root).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            FetchHttpClient.layer,
+            BrowserRouter.layer({ routes: AppRoute }),
+          ),
+        ),
       ),
       scope,
     ),
@@ -184,7 +191,7 @@ export const verifyHealthyRefresh = async (
   }> = []
   for (const section of sections) {
     const navigation = [
-      ...document.querySelectorAll<HTMLButtonElement>(".sidebar nav button"),
+      ...document.querySelectorAll<HTMLAnchorElement>(".sidebar nav a"),
     ].find((element) => element.textContent?.trim() === section.name)
     if (navigation === undefined)
       throw new Error(`Missing ${section.name} navigation`)
@@ -291,7 +298,7 @@ export const verifyModalFocus = () => {
     dialog !== null && dialog.contains(document.activeElement),
     "Tab escaped the native modal",
   )
-  document.querySelector<HTMLButtonElement>(".sidebar nav button")?.focus()
+  document.querySelector<HTMLAnchorElement>(".sidebar nav a")?.focus()
   assert(
     dialog !== null && dialog.contains(document.activeElement),
     "Background is not inert",

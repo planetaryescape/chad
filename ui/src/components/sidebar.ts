@@ -1,12 +1,13 @@
 import type { Html } from "@effect/ui/html"
 import portrait from "../brand/chad.svg?inline"
 import { sections, type Section } from "../navigation.ts"
+import { AppRoute, routeSection, sectionRoute } from "../routes.ts"
 
 export const Sidebar = <M>(
   h: Html.H<M>,
   options: {
     readonly selected: Section
-    readonly onSelect: (section: Section) => M
+    readonly destinations: ReadonlyArray<AppRoute>
   },
 ) =>
   h.aside.class("sidebar").children(
@@ -24,12 +25,18 @@ export const Sidebar = <M>(
       ),
     h.nav.attr("aria-label", "Dashboard sections").children(
       sections.map((section) =>
-        h.button
+        h.a
           .key(section)
-          .attr("type", "button")
+          .attr(
+            "href",
+            AppRoute.print(
+              options.destinations.find(
+                (route) => routeSection(route) === section,
+              ) ?? sectionRoute(section),
+            ),
+          )
           .class(options.selected === section ? "selected" : "")
           .attr("aria-current", options.selected === section ? "page" : "false")
-          .on("click", options.onSelect(section))
           .children(section),
       ),
     ),

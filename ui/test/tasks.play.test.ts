@@ -4,6 +4,7 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../src/app.ts"
+import { dashboardHost, navigate } from "./navigation.ts"
 import { firstPage, firstTask, lastPage } from "./fixtures.ts"
 import { hostStatus } from "./projection-fixtures.ts"
 
@@ -134,11 +135,11 @@ it.effect(
         expect(cursors).toContain(firstPage.next)
         expect(writes).toHaveLength(1)
 
-        yield* play.click(HtmlLocator.role("button", { name: "Host" }))
+        yield* navigate("Host")
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Mounted host metrics" }))
           .toExist()
-        yield* play.click(HtmlLocator.role("button", { name: "Tasks" }))
+        yield* navigate("Tasks")
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Later saved task" }))
           .toExist()
@@ -146,6 +147,6 @@ it.effect(
           .expect(HtmlLocator.role("button", { name: "Next page" }))
           .toBeDisabled()
         expect(writes).toHaveLength(1)
-      }).pipe(Effect.provide(Layer.mergeAll(api, TestHost.layer())))
+      }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost())))
     }),
 )

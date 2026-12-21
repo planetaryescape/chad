@@ -7,6 +7,7 @@ export const Section = Schema.Literals([
   "Activity",
   "Host",
   "Sentry",
+  "Pull requests",
 ])
 export type Section = typeof Section.Type
 
@@ -17,4 +18,5 @@ export const sections: ReadonlyArray<Section> = [
   "Activity",
   "Host",
   "Sentry",
+  "Pull requests",
 ]

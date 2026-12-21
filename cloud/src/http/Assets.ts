@@ -13,13 +13,19 @@ const AssetPath = Schema.String.check(
     /^\/(?:index\.html|assets\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,200}\.(?:js|css|woff2))?$/,
   ),
 )
+const PagePath = Schema.String.check(
+  Schema.isPattern(
+    /^\/(?:notes|catalog|activity|host|sentry|pull-requests(?:\/[a-zA-Z0-9_-]+\/(?!\.{1,2}\/)[a-zA-Z0-9_.-]+\/[1-9][0-9]{0,9})?)$/,
+  ),
+)
 
 export const serveAssets = Effect.fn("DashboardAssets.serve")(function* (
   request: Request,
   assets: AssetBinding | undefined,
 ) {
   const url = new URL(request.url)
-  if (assets === undefined || !Schema.is(AssetPath)(url.pathname)) {
+  const page = Schema.is(PagePath)(url.pathname)
+  if (assets === undefined || (!Schema.is(AssetPath)(url.pathname) && !page)) {
     return undefined
   }
   if (request.method !== "GET" && request.method !== "HEAD") {
@@ -31,7 +37,7 @@ export const serveAssets = Effect.fn("DashboardAssets.serve")(function* (
   const authenticated = yield* Authentication
   const credentials = yield* credentialsFromRequest(request)
   yield* authenticated.dashboard(credentials)
-  if (url.pathname === "/") url.pathname = "/index.html"
+  if (url.pathname === "/" || page) url.pathname = "/index.html"
   return yield* Effect.tryPromise({
     try: () =>
       assets.fetch(

@@ -58,13 +58,31 @@ it("protects dashboard assets and strips credentials before the asset binding ho
         "frame-ancestors 'none'",
       )
       expect(reads).toBe(1)
+      for (const path of [
+        "/notes",
+        "/pull-requests",
+        "/pull-requests/team/app/12",
+      ]) {
+        const denied = yield* Effect.flip(
+          serveAssets(new Request(`https://chad.example${path}`), assets),
+        )
+        expect(denied.reason).toBe("unauthenticated")
+        const page = yield* serveAssets(
+          new Request(`https://chad.example${path}?file=README.md`, {
+            headers: { authorization: `Bearer ${token}` },
+          }),
+          assets,
+        )
+        expect(page?.status).toBe(200)
+      }
+      expect(reads).toBe(4)
       expect(
         yield* serveAssets(
           new Request("https://chad.example/api/machines"),
           assets,
         ),
       ).toBeUndefined()
-      expect(reads).toBe(1)
+      expect(reads).toBe(4)
     }).pipe(Effect.provide(authentication)),
   )
 })

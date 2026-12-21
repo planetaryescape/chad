@@ -5,6 +5,7 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../src/app.ts"
+import { dashboardHost, navigate } from "./navigation.ts"
 import { NotesPanel } from "../src/notes/panel.ts"
 
 const reference = Note.make({
@@ -161,7 +162,7 @@ it.effect(
             body: { id: "reference", expectedRevision: 3 },
           },
         ])
-      }).pipe(Effect.provide(Layer.mergeAll(api, TestHost.layer())))
+      }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost())))
     }),
 )
 
@@ -239,7 +240,7 @@ it.effect(
         )
         yield* play.expect(Locator.text("# Durable notes")).toExist()
         expect(writes).toBe(1)
-      }).pipe(Effect.provide(Layer.mergeAll(api, TestHost.layer())))
+      }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost())))
     }),
 )
 
@@ -262,7 +263,7 @@ it.effect(
       })
       yield* Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, {})
-        yield* play.click(HtmlLocator.role("button", { name: "Notes" }))
+        yield* navigate("Notes")
         yield* play
           .expect(HtmlLocator.role("button", { name: "Open note Reference" }))
           .toExist()
@@ -293,6 +294,6 @@ it.effect(
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Reference" }))
           .toExist()
-      }).pipe(Effect.provide(Layer.mergeAll(api, TestHost.layer())))
+      }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost())))
     }),
 )

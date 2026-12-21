@@ -293,7 +293,10 @@ label > span:first-child {
   border-top: 3px double rgb(219 228 220 / 0.4);
   padding-top: 14px;
 }
-.sidebar nav button {
+.sidebar nav a {
+  display: flex;
+  align-items: center;
+  text-decoration: none;
   justify-content: start;
   min-height: 38px;
   border: 0;
@@ -306,7 +309,7 @@ label > span:first-child {
   color: var(--rail-text);
   background: transparent;
 }
-.sidebar nav button:hover {
+.sidebar nav a:hover {
   background: rgb(219 228 220 / 0.08);
 }
 .sidebar nav .selected,

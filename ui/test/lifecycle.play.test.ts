@@ -9,6 +9,7 @@ import { Deferred, Effect, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { App } from "../src/app.ts"
+import { dashboardHost, navigate } from "./navigation.ts"
 import { InitialWindowFocus } from "../src/lifecycle/browser-activity.ts"
 import { firstPage, firstTask } from "./fixtures.ts"
 import {
@@ -100,7 +101,7 @@ it.effect(
       )
       yield* Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, {})
-        yield* play.click(button("Catalog"))
+        yield* navigate("Catalog")
         yield* play.click(button("Inspect project:effort"))
         yield* play.click(button("Edit project"))
         yield* play.type(HtmlLocator.label("Project name"), "Unsent project")
@@ -138,10 +139,10 @@ it.effect(
         yield* focus("blur")
         yield* advance("1 minute")
         expect(calls).toHaveLength(beforeHidden)
-        yield* play.click(button("Tasks"))
+        yield* navigate("Tasks")
         yield* focus("focus")
         const beforeReturn = calls.length
-        yield* play.click(button("Catalog"))
+        yield* navigate("Catalog")
         expect(calls.slice(beforeReturn)).toEqual([
           "GET /api/catalog",
           "POST /api/catalog/query",
@@ -157,7 +158,7 @@ it.effect(
           .toExist()
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(api, TestHost.layer(), TestGlobalEvents.layer),
+          Layer.mergeAll(api, dashboardHost(), TestGlobalEvents.layer),
         ),
       )
     }),
@@ -239,20 +240,23 @@ it.effect(
             yield* TestHost.setVisible(true)
             yield* TestHost.settle
             expect(reads).toHaveLength(4)
-            yield* play.click(button("Host"))
+            yield* navigate("Host")
             expect(reads.at(-1)).toBe("/api/host")
             yield* advance("30 seconds")
             expect(reads.slice(4)).toEqual(["/api/host", "/api/host"])
             for (const { section, path } of [
               { section: "Activity", path: "/api/activity" },
               { section: "Sentry", path: "/api/sentry" },
-            ]) {
+            ] satisfies ReadonlyArray<{
+              section: "Activity" | "Sentry"
+              path: string
+            }>) {
               const before = reads.length
-              yield* play.click(button(section))
+              yield* navigate(section)
               yield* advance("30 seconds")
               expect(reads.slice(before)).toEqual([path, path])
             }
-            yield* play.click(button("Tasks"))
+            yield* navigate("Tasks")
             expect(reads.at(-1)).toBe("/api/todos")
             yield* play
               .expect(HtmlLocator.label("Title"))
@@ -297,7 +301,7 @@ it.effect(
         Effect.provide(
           Layer.mergeAll(
             api,
-            TestHost.layer(),
+            dashboardHost(),
             TestGlobalEvents.layer,
             Layer.succeed(InitialWindowFocus, () => false),
           ),
@@ -353,7 +357,7 @@ it.effect(
       )
       yield* Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, {})
-        yield* play.click(button("Notes"))
+        yield* navigate("Notes")
         yield* play.click(button("Next notes"))
         yield* play.click(button("Open note Reference"))
         revision = 2
@@ -362,10 +366,10 @@ it.effect(
         yield* play.expect(Locator.text("revision 1")).toExist()
         yield* play.click(button("Edit note"))
         yield* play.type(HtmlLocator.label("Markdown body"), "Unsent body")
-        yield* play.click(button("Tasks"))
+        yield* navigate("Tasks")
         yield* advance("30 seconds")
         expect(cursors).toEqual([null, "reference", "reference"])
-        yield* play.click(button("Notes"))
+        yield* navigate("Notes")
         yield* play
           .expect(HtmlLocator.label("Markdown body"))
           .toHaveValue("Unsent body")
@@ -392,7 +396,7 @@ it.effect(
         yield* play.expect(button("Save note changes")).toBeDisabled()
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(api, TestHost.layer(), TestGlobalEvents.layer),
+          Layer.mergeAll(api, dashboardHost(), TestGlobalEvents.layer),
         ),
       )
     }),
@@ -464,7 +468,7 @@ it.effect(
         yield* play.click(button("Save changes"))
         expect(writes).toBe(1)
         yield* focus("blur")
-        yield* play.click(button("Host"))
+        yield* navigate("Host")
         yield* advance("5 seconds")
         expect(completedWrites).toBe(0)
         expect(reads).toBe(3)
@@ -473,7 +477,7 @@ it.effect(
         expect(completedWrites).toBe(1)
         expect(reads).toBe(3)
         yield* focus("focus")
-        yield* play.click(button("Tasks"))
+        yield* navigate("Tasks")
         expect(reads).toBe(4)
         expect(writes).toBe(1)
         yield* play.expect(HtmlLocator.label("Title")).toBeAbsent()
@@ -482,7 +486,7 @@ it.effect(
           .toExist()
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(api, TestHost.layer(), TestGlobalEvents.layer),
+          Layer.mergeAll(api, dashboardHost(), TestGlobalEvents.layer),
         ),
       )
     }),

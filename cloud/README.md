@@ -13,6 +13,7 @@ See [native executor setup](../docs/cloud-runtime.md),
 - `src/worker.ts`: public Worker composition and request lifecycle.
 - `src/http/`: REST and MCP translation.
 - `src/auth/`: owner, dashboard Access and machine credential verification.
+- `src/github/`: read-only pull-request contracts, GitHub adapter and dashboard endpoints.
 - `src/workspace/`: tasks, notes and catalog contracts and D1 services.
 - `src/execution/`: machine identities, session admission and guarded attempts.
 - `src/entities/`: Effect Cluster timer coordination and durable scheduling.
@@ -65,7 +66,45 @@ with matching issuer, audience and owner subject. Leaving these settings empty
 permits owner bearer-token API clients only; it does not create an unauthenticated
 dashboard or put the owner token into browser assets.
 
+Dashboard sections have direct URLs, including `/notes`, `/catalog` and
+`/pull-requests`. PR URLs preserve filters, pagination, selected file and diff
+layout, with details at `/pull-requests/:owner/:repository/:number`.
+Reloads and browser Back/Forward restore those views. Unsaved drafts and
+non-PR panel filters stay in memory and are not encoded in links.
+
 ## Safety
+
+### Pull requests
+
+The dashboard's **Pull requests** section reads open PRs from repositories owned
+by the configured GitHub account and its visible organisations, plus upstream
+PRs involving that account or requesting its review. Filters cover ownership,
+involvement, authorship, review requests, repository and title. Bots are included.
+
+`GITHUB_PULL_REQUESTS_TOKEN` is an optional server-side secret. Without it,
+authenticated PR reads return `not_configured`; other routes continue normally.
+Provisioning this credential and deploying the feature require owner approval.
+Do not copy a desktop CLI/editor token into the Worker implicitly.
+
+The credential needs visibility into the intended repositories and organisations,
+read access to pull requests, and access to the displayed commit/check metadata.
+GitHub token types differ in cross-owner search and organisation coverage.
+Confirm those reads with the selected credential before treating the overview as
+complete. Organisation SSO and repository restrictions still apply. No GitHub
+write operations are implemented.
+
+`GET /api/pull-requests` and `GET /api/pull-requests/detail` use dashboard/owner
+authentication, reject machine access and return private, non-cacheable responses.
+GitHub reads have bounded response sizes and timeouts. Overview pages contain
+30 PRs; file pages contain up to 100 files. The UI reports GitHub's 1,000-result
+search limit, 3,000-file limit and incomplete organisation coverage.
+
+Pierre Trees and Diffs load lazily for changed-file browsing. They use JavaScript
+engines under the existing CSP, without enabling WASM or external scripts.
+Binary or omitted patches are not fabricated. Comparison revisions are checked
+before and after file reads; changes require a refreshed overview.
+
+### Live changes
 
 Deployment, source database export/import, account changes and live responder
 handover require explicit owner approval. Tests use disposable local bindings,
