@@ -431,12 +431,36 @@ label > span:first-child {
     box-shadow: none;
     outline-offset: 2px;
   }
+  .sidebar {
+    gap: 10px 12px;
+    padding: 10px 16px 8px;
+  }
+  .brand-name {
+    font-size: 24px;
+  }
+  .brand-portrait {
+    width: 32px;
+  }
+  .sidebar .command-trigger {
+    margin: 0 0 0 auto;
+    min-height: 34px;
+    gap: 10px;
+  }
   .sidebar nav {
+    order: 1;
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin: 0 -16px;
+    padding: 0 16px 4px;
     border-top: 0;
-    padding-top: 0;
-    flex-basis: 100%;
+    flex-basis: calc(100% + 32px);
+    scrollbar-width: none;
+  }
+  .sidebar nav a {
+    flex: none;
+    min-height: 36px;
+    padding: 6px 10px;
   }
   .topbar {
     padding: 20px 16px 14px;
