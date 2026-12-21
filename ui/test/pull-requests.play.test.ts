@@ -2,8 +2,13 @@ import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing"
 import { Router } from "@effect/ui"
 import { Locator, TestHost } from "@effect/ui/testing"
 import { expect, it } from "@effect/vitest"
-import { Effect, Layer } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Effect, Layer, Option } from "effect"
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  HttpClientResponse,
+} from "effect/http"
 import { TestClock } from "effect/testing"
 import { App } from "../src/app.ts"
 import { dashboardHost, navigate } from "./navigation.ts"
@@ -14,7 +19,11 @@ it.effect(
   () =>
     Effect.gen(function* () {
       let mode: "off" | "ready" | "limited" = "off"
-      const reads: Array<{ scope: string | null; after: string | null }> = []
+      const reads: Array<{
+        scope: string | null
+        after: string | null
+        refresh: boolean
+      }> = []
       const api = Layer.succeed(
         HttpClient.HttpClient,
         HttpClient.make((request, url) =>
@@ -30,6 +39,7 @@ it.effect(
             reads.push({
               scope: url.searchParams.get("scope"),
               after: url.searchParams.get("after"),
+              refresh: request.headers["cache-control"] === "no-cache",
             })
             if (mode !== "ready")
               return HttpClientResponse.fromWeb(
@@ -74,7 +84,21 @@ it.effect(
                 ],
               }),
             )
-          }),
+          }).pipe(
+            Effect.tap(() =>
+              Effect.gen(function* () {
+                if (url.pathname !== "/api/pull-requests") return
+                const options = yield* Effect.serviceOption(
+                  FetchHttpClient.RequestInit,
+                )
+                expect(Option.getOrUndefined(options)).toMatchObject({
+                  cache: "default",
+                  credentials: "same-origin",
+                  redirect: "error",
+                })
+              }),
+            ),
+          ),
         ).pipe(
           HttpClient.mapRequest(
             HttpClientRequest.prependUrl("http://127.0.0.1:4320"),
@@ -96,6 +120,7 @@ it.effect(
         yield* play
           .expect(HtmlLocator.role("button", { name: "Update dependencies" }))
           .toExist()
+        expect(reads.at(-1)?.refresh).toBe(true)
         yield* play.expect(Locator.text("No checks reported")).toExist()
         yield* play.expect(Locator.text("No review decision")).toExist()
         yield* play.click(
@@ -107,6 +132,7 @@ it.effect(
         yield* play
           .expect(HtmlLocator.role("button", { name: "A second change" }))
           .toExist()
+        expect(reads.at(-1)?.refresh).toBe(false)
         yield* play.expect(Locator.text("Page 2")).toExist()
         expect(router.location().url).toContain("after=next-page")
         expect(router.location().url).toContain("page=2")
@@ -141,13 +167,25 @@ it.effect(
           .expect(HtmlLocator.role("button", { name: "Update dependencies" }))
           .toExist()
         expect(reads).toEqual([
-          { scope: "all", after: null },
-          { scope: "all", after: null },
-          { scope: "all", after: "next-page" },
-          { scope: "all", after: "next-page" },
-          { scope: "owned", after: null },
+          { scope: "all", after: null, refresh: false },
+          { scope: "all", after: null, refresh: true },
+          { scope: "all", after: "next-page", refresh: false },
+          { scope: "all", after: "next-page", refresh: true },
+          { scope: "owned", after: null, refresh: false },
         ])
-      }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost())))
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            api,
+            dashboardHost(),
+            Layer.succeed(FetchHttpClient.RequestInit, {
+              cache: "no-store",
+              credentials: "same-origin",
+              redirect: "error",
+            }),
+          ),
+        ),
+      )
     }),
 )
 

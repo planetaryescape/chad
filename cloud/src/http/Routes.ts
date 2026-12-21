@@ -357,7 +357,7 @@ const make = Effect.fnUntraced(function* (options: Options) {
       yield* authorizeWorkspace(request, options)
       if (request.method !== "GET")
         return failureResponse("method_not_allowed", 405)
-      return failureResponse("unavailable", 503)
+      return failureResponse("not_configured", 503)
     }
     if (
       path.startsWith("/api/todos") ||

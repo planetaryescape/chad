@@ -5,37 +5,49 @@ import {
   PullRequestScope,
 } from "#domain/pull-requests"
 import { Query } from "@effect/ui"
-import { Effect, Schema } from "effect"
-import { HttpClient, HttpClientResponse } from "effect/http"
+import { Context, Effect, Layer, Option, Ref, Schema } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 
 const FailureResponse = Schema.Struct({
   error: Schema.Struct({ reason: GitHubReadFailure }),
 })
 const read = Effect.fn("PullRequests.read")(function* <
   S extends Schema.Constraint,
->(client: HttpClient.HttpClient, path: string, schema: S) {
-  return yield* client
-    .get(path, { headers: { accept: "application/json" } })
-    .pipe(
-      Effect.flatMap(
-        HttpClientResponse.matchStatus({
-          "2xx": (response) =>
-            HttpClientResponse.schemaBodyJson(schema)(response).pipe(
-              Effect.mapError((): GitHubReadFailure => "invalid_response"),
-            ),
-          orElse: (response) =>
-            HttpClientResponse.schemaBodyJson(FailureResponse)(response).pipe(
-              Effect.mapError((): GitHubReadFailure => "invalid_response"),
-              Effect.flatMap((body) => Effect.fail(body.error.reason)),
-            ),
-        }),
-      ),
-      Effect.timeout("30 seconds"),
-      Effect.mapError((error): GitHubReadFailure =>
-        typeof error === "string" ? error : "unavailable",
-      ),
-    )
+>(client: HttpClient.HttpClient, path: string, schema: S, refresh = false) {
+  const headers: Record<string, string> = { accept: "application/json" }
+  if (refresh) headers["cache-control"] = "no-cache"
+  const requestInit = yield* Effect.serviceOption(FetchHttpClient.RequestInit)
+  return yield* client.get(path, { headers }).pipe(
+    Effect.flatMap(
+      HttpClientResponse.matchStatus({
+        "2xx": (response) =>
+          HttpClientResponse.schemaBodyJson(schema)(response).pipe(
+            Effect.mapError((): GitHubReadFailure => "invalid_response"),
+          ),
+        orElse: (response) =>
+          HttpClientResponse.schemaBodyJson(FailureResponse)(response).pipe(
+            Effect.mapError((): GitHubReadFailure => "invalid_response"),
+            Effect.flatMap((body) => Effect.fail(body.error.reason)),
+          ),
+      }),
+    ),
+    Effect.timeout("30 seconds"),
+    Effect.mapError((error): GitHubReadFailure =>
+      typeof error === "string" ? error : "unavailable",
+    ),
+    Effect.provideService(FetchHttpClient.RequestInit, {
+      ...Option.getOrElse(requestInit, (): RequestInit => ({})),
+      cache: "default",
+    }),
+  )
 })
+
+export class PullRequestRefresh extends Context.Service<
+  PullRequestRefresh,
+  Ref.Ref<boolean>
+>()("chad-ui/PullRequestRefresh") {
+  static readonly layer = Layer.effect(this, Ref.make(false))
+}
 
 export class ListPullRequests extends Query.Service<ListPullRequests>()(
   "chad-ui/ListPullRequests",
@@ -54,6 +66,7 @@ export class ListPullRequests extends Query.Service<ListPullRequests>()(
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const client = yield* HttpClient.HttpClient
+      const refresh = yield* PullRequestRefresh
       return Effect.fn("PullRequests.list")(function* ({
         scope,
         search,
@@ -63,10 +76,12 @@ export class ListPullRequests extends Query.Service<ListPullRequests>()(
         const query = new URLSearchParams({ scope, search })
         if (repository !== null) query.set("repository", repository)
         if (after !== null) query.set("after", after)
+        const bypass = yield* Ref.getAndSet(refresh, false)
         return yield* read(
           client,
           `/api/pull-requests?${query}`,
           PullRequestPage,
+          bypass,
         )
       })
     }),

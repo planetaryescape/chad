@@ -61,7 +61,12 @@ export const HostPanelNoDeps = Html.component({
             h.p.attr("role", "status").children("Reading host observations…"),
           onFailure: ({ cause, previousSuccess }) =>
             h.div.class("projection-content").children(
-              ReadFailureView(h, cause, Option.isSome(previousSuccess)),
+              ReadFailureView(
+                h,
+                cause,
+                Option.isSome(previousSuccess),
+                "Host observations require metrics from a local daemon. This server does not expose those observations.",
+              ),
               Option.match(previousSuccess, {
                 onNone: () => null,
                 onSome: ({ value }) => HostStatusView(h, value),

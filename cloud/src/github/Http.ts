@@ -3,6 +3,7 @@ import { Authentication, AuthenticationError } from "../auth/Authentication.ts"
 import { credentialsFromRequest } from "../auth/Http.ts"
 import { PullRequests } from "./GitHub.ts"
 import * as M from "./Model.ts"
+import { BypassGitHubCache } from "./ReadCache.ts"
 
 const json = (body: unknown, status = 200) =>
   Response.json(body, {
@@ -78,7 +79,17 @@ export const makePullRequestHandler = Effect.gen(function* () {
         repository: url.searchParams.get("repository"),
         search: url.searchParams.get("search") ?? "",
       })
-      return json(yield* requests.list(input))
+      const bypass =
+        request.headers
+          .get("cache-control")
+          ?.split(",")
+          .some((directive) => directive.trim().toLowerCase() === "no-cache") ??
+        false
+      return json(
+        yield* requests
+          .list(input)
+          .pipe(Effect.provideService(BypassGitHubCache, bypass)),
+      )
     },
     Effect.timeoutOrElse({
       duration: "25 seconds",

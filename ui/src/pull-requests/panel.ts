@@ -1,8 +1,8 @@
 import { PullRequest, type PullRequestScope } from "#domain/pull-requests"
-import { ListPullRequests } from "#queries/pull-requests"
+import { ListPullRequests, PullRequestRefresh } from "#queries/pull-requests"
 import { Command, Component, Router, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Layer, Option, Ref, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { AppRoute, PullRequestsRoute } from "../routes.ts"
 import { PullRequestFailure } from "./failure.ts"
@@ -38,11 +38,21 @@ const PullRequestsPanelMessage = UiSchema.TaggedEnum({
   ClickedPullRequest: { request: PullRequest },
   ClickedBack: {},
 })
-const RefreshPullRequests = Command.make(
+class RefreshPullRequests extends Command.Service<RefreshPullRequests>()(
   "RefreshPullRequests",
-  { args: {} },
-  () => ListPullRequests.invalidate().pipe(Effect.as(Component.noop)),
-)
+  { args: {}, success: Component.Noop },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const refresh = yield* PullRequestRefresh
+      return () =>
+        Ref.set(refresh, true).pipe(
+          Effect.andThen(ListPullRequests.invalidate()),
+          Effect.as(Component.noop),
+        )
+    }),
+  )
+}
 const repositoryValid = (value: string) =>
   value === "" || /^[a-zA-Z0-9_-]+\/(?!\.{1,2}$)[a-zA-Z0-9_.-]+$/.test(value)
 
@@ -345,5 +355,9 @@ export const PullRequestsPanelNoDeps = Html.component({
   },
 })
 export const PullRequestsPanel = PullRequestsPanelNoDeps.pipe(
-  Component.provide(ListPullRequests.layer),
+  Component.provide(
+    Layer.mergeAll(ListPullRequests.layer, RefreshPullRequests.layer).pipe(
+      Layer.provide(PullRequestRefresh.layer),
+    ),
+  ),
 )

@@ -51,6 +51,9 @@ import * as Workspace from "./workspace/Live.ts"
 import { PullRequests } from "./github/GitHub.ts"
 import { GitHubTransport } from "./github/Transport.ts"
 import { makePullRequestHandler } from "./github/Http.ts"
+import { GitHubReadCache } from "./github/ReadCache.ts"
+import { GitHubCacheStore } from "./github/ReadCacheStore.ts"
+import { layer as cloudflareTracing } from "@alchemy.run/cloudflare/Workers/CloudflareTracer"
 
 export interface WorkerEnv {
   readonly DB: D1Database
@@ -106,6 +109,13 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
   })
   const database = Layer.succeed(D1Binding, env.DB)
   const github = PullRequests.layer.pipe(
+    Layer.provide(
+      GitHubReadCache.layer.pipe(
+        Layer.provide(
+          GitHubCacheStore.cloudflare(caches, new URL(request.url).origin),
+        ),
+      ),
+    ),
     Layer.provide(
       GitHubTransport.layer(
         env.GITHUB_PULL_REQUESTS_TOKEN === undefined
@@ -269,7 +279,10 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
           const pullRequest = yield* Effect.flatMap(
             makePullRequestHandler,
             (handler) => handler(request),
-          ).pipe(Effect.provide(github))
+          ).pipe(
+            Effect.provide(github),
+            Effect.provide(Layer.fresh(cloudflareTracing)),
+          )
           if (pullRequest !== undefined) return pullRequest
         }
         const adminHandler = yield* makeAdminHandler({

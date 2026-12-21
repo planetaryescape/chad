@@ -100,10 +100,40 @@ GitHub reads have bounded response sizes and timeouts. Overview pages contain
 30 PRs; file pages contain up to 100 files. The UI reports GitHub's 1,000-result
 search limit, 3,000-file limit and incomplete organisation coverage.
 
+Successful overview pages are retained for 30 seconds and account/organisation
+discovery for five minutes in a private named Workers Cache API namespace.
+Keys hash the GitHub credential fingerprint and complete overview query. This
+shares completed results across isolates in one data centre, not across regions.
+The cache is best-effort and platform-evicted; it is not a public HTTP endpoint.
+Authentication still runs before every cache read. Only completed values are
+retained, without request services or tracing context; concurrent cold requests
+do not share in-flight I/O. Cache operations have a one-second deadline, and
+storage failures fall back to GitHub without changing a successful read.
+
+The overview's Refresh button sends `Cache-Control: no-cache`, bypassing both
+server caches for that read. Errors and interrupted reads are not cached. Detail
+reads remain uncached and preserve both revision checks.
+PR fetches use the browser's default request cache mode, respecting the server's
+`private, no-store` responses without synthesizing a refresh header on every read.
+
+Workers Observability retains invocation logs and native traces at a sampling
+rate of 1. PR requests additionally bridge Effect spans into the native trace,
+including bounded cache hit/miss/bypass attributes. Query strings are redacted;
+custom cache annotations do not include search text, file contents, credentials
+or cache keys. Native HTTP spans still identify requested endpoint paths. Native
+fetch tracing owns the HTTP boundary rather than duplicating Effect HTTP spans.
+The destination remains Cloudflare.
+
 Pierre Trees and Diffs load lazily for changed-file browsing. They use JavaScript
 engines under the existing CSP, without enabling WASM or external scripts.
 Binary or omitted patches are not fabricated. Comparison revisions are checked
 before and after file reads; changes require a refreshed overview.
+
+### Local-only projections
+
+The cloud API has no Host observations or Sentry alert-history projection.
+Authenticated reads of `/api/host` and `/api/sentry` return `not_configured`,
+not a transient transport failure. The local-daemon features remain intact.
 
 ### Live changes
 

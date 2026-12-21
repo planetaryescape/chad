@@ -109,6 +109,26 @@ it("serves authenticated workspace and fenced execution without exposing or acce
     bindings,
   )
   expect(unauthenticated.status).toBe(401)
+  for (const path of ["/api/host", "/api/sentry"]) {
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://cloud.example.com${path}`),
+          bindings,
+        )
+      ).status,
+    ).toBe(401)
+    const response = await worker.fetch(
+      new Request(`https://cloud.example.com${path}`, {
+        headers: { authorization: `Bearer ${ownerToken}` },
+      }),
+      bindings,
+    )
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({
+      error: { reason: "not_configured" },
+    })
+  }
   expect(
     (await worker.fetch(new Request("https://cloud.example.com/mcp"), bindings))
       .status,

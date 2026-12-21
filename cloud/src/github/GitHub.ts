@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Match, Schema } from "effect"
 import * as M from "./Model.ts"
 import { GitHubTransport } from "./Transport.ts"
+import { GitHubReadCache } from "./ReadCache.ts"
 
 const Login = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]+$/))
 const PageInfo = Schema.Struct({
@@ -150,6 +151,7 @@ export class PullRequests extends Context.Service<
     this,
     Effect.gen(function* () {
       const transport = yield* GitHubTransport
+      const cache = yield* GitHubReadCache
       const graphql = Effect.fn("GitHub.graphql")(function* <
         S extends Schema.Constraint,
       >(query: string, variables: unknown, schema: S) {
@@ -207,77 +209,98 @@ export class PullRequests extends Context.Service<
       })
       return PullRequests.of({
         list: Effect.fn("GitHub.listPullRequests")(function* (input) {
-          const { viewer } = yield* graphql(
-            `
-              query Viewer {
-                viewer {
-                  login
-                  organizations(first: 100) {
-                    nodes {
-                      login
+          const cacheKey = JSON.stringify([
+            transport.partition,
+            input.scope,
+            input.search,
+            input.repository,
+            input.after,
+          ])
+          return yield* cache.read(
+            "overview",
+            cacheKey,
+            M.PullRequestPage,
+            Effect.gen(function* () {
+              const { viewer } = yield* cache.read(
+                "identity",
+                transport.partition,
+                Viewer,
+                graphql(
+                  `
+                    query Viewer {
+                      viewer {
+                        login
+                        organizations(first: 100) {
+                          nodes {
+                            login
+                          }
+                          pageInfo {
+                            hasNextPage
+                          }
+                        }
+                      }
                     }
-                    pageInfo {
-                      hasNextPage
-                    }
-                  }
+                  `,
+                  {},
+                  Viewer,
+                ),
+              )
+              const owners = [
+                viewer.login,
+                ...viewer.organizations.nodes.map((org) => org.login),
+              ]
+              const query = searchQuery(input, viewer.login, owners)
+              let after: string | null = null
+              if (input.after !== null) {
+                const cursor = yield* Schema.decodeUnknownEffect(Cursor)(
+                  input.after,
+                ).pipe(
+                  Effect.mapError(
+                    () => new M.GitHubUnavailable({ reason: "invalid_input" }),
+                  ),
+                )
+                if (cursor.query !== query || cursor.account !== viewer.login) {
+                  return yield* new M.GitHubUnavailable({
+                    reason: "invalid_input",
+                  })
                 }
+                after = cursor.after
               }
-            `,
-            {},
-            Viewer,
-          )
-          const owners = [
-            viewer.login,
-            ...viewer.organizations.nodes.map((org) => org.login),
-          ]
-          const query = searchQuery(input, viewer.login, owners)
-          let after: string | null = null
-          if (input.after !== null) {
-            const cursor = yield* Schema.decodeUnknownEffect(Cursor)(
-              input.after,
-            ).pipe(
-              Effect.mapError(
-                () => new M.GitHubUnavailable({ reason: "invalid_input" }),
-              ),
-            )
-            if (cursor.query !== query || cursor.account !== viewer.login) {
-              return yield* new M.GitHubUnavailable({ reason: "invalid_input" })
-            }
-            after = cursor.after
-          }
-          const { search } = yield* graphql(
-            `query Overview($query: String!, $after: String) {
+              const { search } = yield* graphql(
+                `query Overview($query: String!, $after: String) {
             search(query: $query, type: ISSUE_ADVANCED, first: 30, after: $after) {
               issueCount pageInfo { hasNextPage endCursor }
               nodes { ... on PullRequest { ${fields} } }
             }
           }`,
-            { query, after },
-            Search,
-          )
-          if (
-            search.pageInfo.hasNextPage &&
-            search.pageInfo.endCursor === null
-          ) {
-            return yield* new M.GitHubUnavailable({
-              reason: "invalid_response",
-            })
-          }
-          return {
-            account: viewer.login,
-            owners,
-            coverageLimited: viewer.organizations.pageInfo.hasNextPage,
-            searchLimited: search.issueCount > 1000,
-            total: search.issueCount,
-            requests: search.nodes.map(toRequest),
-            next: search.pageInfo.hasNextPage
-              ? JSON.stringify({
-                  query,
-                  account: viewer.login,
-                  after: search.pageInfo.endCursor,
+                { query, after },
+                Search,
+              )
+              if (
+                search.pageInfo.hasNextPage &&
+                search.pageInfo.endCursor === null
+              ) {
+                return yield* new M.GitHubUnavailable({
+                  reason: "invalid_response",
                 })
-              : null,
-          }
+              }
+              return {
+                account: viewer.login,
+                owners,
+                coverageLimited: viewer.organizations.pageInfo.hasNextPage,
+                searchLimited: search.issueCount > 1000,
+                total: search.issueCount,
+                requests: search.nodes.map(toRequest),
+                next: search.pageInfo.hasNextPage
+                  ? JSON.stringify({
+                      query,
+                      account: viewer.login,
+                      after: search.pageInfo.endCursor,
+                    })
+                  : null,
+              }
+            }),
+          )
         }),
         detail: Effect.fn("GitHub.pullRequestDetail")(function* (input) {
           const request = yield* readDetail(input)

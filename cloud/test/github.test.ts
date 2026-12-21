@@ -1,4 +1,4 @@
-import { Effect, Layer, Redacted, Schema } from "effect"
+import { Deferred, Effect, Fiber, Layer, Redacted, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { expect, it } from "vitest"
 import {
@@ -11,6 +11,13 @@ import { CredentialCryptoLive } from "../src/auth/Crypto.ts"
 import { PullRequests } from "../src/github/GitHub.ts"
 import { makePullRequestHandler } from "../src/github/Http.ts"
 import { GitHubTransport } from "../src/github/Transport.ts"
+import { GitHubReadCache } from "../src/github/ReadCache.ts"
+import {
+  CacheUnavailable,
+  GitHubCacheStore,
+} from "../src/github/ReadCacheStore.ts"
+import { GitHubUnavailable } from "../src/github/Model.ts"
+import { TestClock } from "effect/testing"
 
 const owner = "github-test-owner-credential-".repeat(2)
 const viewer = {
@@ -54,11 +61,17 @@ const baseInput = {
   repository: null,
   search: "",
 } satisfies Parameters<PullRequests["Service"]["list"]>[0]
+const pullRequests = PullRequests.layer.pipe(
+  Layer.provide(
+    GitHubReadCache.layer.pipe(Layer.provide(GitHubCacheStore.memory)),
+  ),
+)
 const mockTransport = (
   responses: Array<unknown>,
   seen: Array<{ path: string; body: unknown }>,
 ) =>
   Layer.succeed(GitHubTransport, {
+    partition: "github-test",
     request: (path, body) =>
       Effect.sync(() => {
         seen.push({ path, body })
@@ -69,12 +82,9 @@ const mockTransport = (
 
 it("lists bots and involvement with bounded page reads, and binds cursors to account and filters", async () => {
   const seen: Array<{ path: string; body: unknown }> = []
-  const layer = PullRequests.layer.pipe(
+  const layer = pullRequests.pipe(
     Layer.provide(
-      mockTransport(
-        [viewer, search("cursor-2"), viewer, search(null), viewer],
-        seen,
-      ),
+      mockTransport([viewer, search("cursor-2"), search(null)], seen),
     ),
   )
   await Effect.runPromise(
@@ -103,9 +113,11 @@ it("lists bots and involvement with bounded page reads, and binds cursors to acc
       expect(query.variables.query).toContain(
         "(user:owner OR org:team OR involves:owner OR review-requested:owner)",
       )
+      expect(yield* service.list(baseInput)).toEqual(first)
+      expect(seen).toHaveLength(2)
       const next = yield* service.list({ ...baseInput, after: first.next })
       expect(next.next).toBeNull()
-      expect(seen).toHaveLength(4)
+      expect(seen).toHaveLength(3)
       const error = yield* service
         .list({
           ...baseInput,
@@ -114,8 +126,153 @@ it("lists bots and involvement with bounded page reads, and binds cursors to acc
         })
         .pipe(Effect.flip)
       expect(error.reason).toBe("invalid_input")
-      expect(seen).toHaveLength(5)
+      expect(seen).toHaveLength(3)
     }).pipe(Effect.provide(layer)),
+  )
+})
+
+it("reuses only successful private reads across handlers, expires them, and bypasses both caches on refresh", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const cache = yield* GitHubReadCache.make.pipe(
+        Effect.provide(GitHubCacheStore.memory),
+      )
+      let calls = 0
+      let unavailable = false
+      let blocked = false
+      const entered = yield* Deferred.make<void>()
+      const transport = (partition: string) =>
+        Layer.succeed(GitHubTransport, {
+          partition,
+          request: (_path, body) =>
+            Effect.gen(function* () {
+              calls++
+              if (blocked) {
+                yield* Deferred.succeed(entered, undefined)
+                return yield* Effect.never
+              }
+              if (unavailable)
+                return yield* new GitHubUnavailable({ reason: "unavailable" })
+              const request = yield* Schema.decodeUnknownEffect(
+                Schema.Struct({ query: Schema.String }),
+              )(body).pipe(Effect.orDie)
+              if (request.query.includes("query Viewer")) return viewer
+              return search(null)
+            }),
+        })
+      const read = (
+        refresh = false,
+        partition = "first",
+        authorized = true,
+        cacheLayer: Layer.Layer<GitHubReadCache> = Layer.succeed(
+          GitHubReadCache,
+          cache,
+        ),
+      ) =>
+        Effect.gen(function* () {
+          const handle = yield* makePullRequestHandler
+          const headers = new Headers()
+          if (authorized) headers.set("authorization", `Bearer ${owner}`)
+          if (refresh) headers.set("cache-control", "no-cache")
+          const response = yield* handle(
+            new Request("https://private.example/api/pull-requests", {
+              headers,
+            }),
+          )
+          if (response === undefined)
+            return yield* Effect.die("Missing PR handler")
+          return response
+        }).pipe(
+          Effect.provide(
+            Layer.merge(
+              authentication,
+              PullRequests.layer.pipe(
+                Layer.provide(cacheLayer),
+                Layer.provide(transport(partition)),
+              ),
+            ),
+          ),
+        )
+      expect((yield* read()).status).toBe(200)
+      expect(calls).toBe(2)
+      expect((yield* read()).status).toBe(200)
+      expect(calls).toBe(2)
+      expect((yield* read(false, "first", false)).status).toBe(401)
+      expect(calls).toBe(2)
+      yield* TestClock.adjust("31 seconds")
+      expect((yield* read()).status).toBe(200)
+      expect(calls).toBe(3)
+      yield* TestClock.adjust("5 minutes")
+      expect((yield* read()).status).toBe(200)
+      expect(calls).toBe(5)
+      expect((yield* read(true)).status).toBe(200)
+      expect(calls).toBe(7)
+      expect((yield* read()).status).toBe(200)
+      expect(calls).toBe(7)
+      expect((yield* read(false, "second")).status).toBe(200)
+      expect(calls).toBe(9)
+      unavailable = true
+      expect((yield* read(true)).status).toBe(502)
+      expect(calls).toBe(10)
+      unavailable = false
+      expect((yield* read()).status).toBe(200)
+      expect(calls).toBe(12)
+      blocked = true
+      const interrupted = yield* Effect.forkChild(read(true))
+      yield* Deferred.await(entered)
+      yield* Fiber.interrupt(interrupted)
+      blocked = false
+      expect((yield* read()).status).toBe(200)
+      expect(calls).toBe(15)
+      const native = GitHubReadCache.layer.pipe(
+        Layer.provide(
+          GitHubCacheStore.cloudflare(
+            caches,
+            "https://private-cache-test.example",
+          ),
+        ),
+      )
+      const partition = crypto.randomUUID()
+      expect((yield* read(false, partition, true, native)).status).toBe(200)
+      expect(calls).toBe(17)
+      expect((yield* read(false, partition, true, native)).status).toBe(200)
+      expect(calls).toBe(17)
+      expect((yield* read(true, partition, true, native)).status).toBe(200)
+      expect(calls).toBe(19)
+      const down = GitHubReadCache.layer.pipe(
+        Layer.provide(
+          Layer.succeed(GitHubCacheStore, {
+            get: () => Effect.fail(new CacheUnavailable()),
+            set: () => Effect.fail(new CacheUnavailable()),
+            remove: () => Effect.fail(new CacheUnavailable()),
+          }),
+        ),
+      )
+      expect((yield* read(false, partition, true, down)).status).toBe(200)
+      expect(calls).toBe(21)
+      const opened = yield* Deferred.make<void>()
+      const stalled: Pick<CacheStorage, "open"> = {
+        open: () => {
+          Deferred.doneUnsafe(opened, Effect.void)
+          return new Promise<Cache>(() => {})
+        },
+      }
+      const deadline = GitHubReadCache.layer.pipe(
+        Layer.provide(
+          GitHubCacheStore.cloudflare(
+            stalled,
+            "https://private-cache-test.example",
+          ),
+        ),
+      )
+      const waiting = yield* Effect.forkChild(
+        read(false, partition, true, deadline),
+      )
+      yield* Deferred.await(opened)
+      yield* TestClock.adjust("1 second")
+      expect((yield* Fiber.join(waiting)).status).toBe(200)
+      expect(calls).toBe(23)
+    }).pipe(Effect.provide(TestClock.layer())),
   )
 })
 
@@ -174,7 +331,7 @@ it("pages file patches without inventing binary contents and refuses a changed c
       expect(error.reason).toBe("changed")
     }).pipe(
       Effect.provide(
-        PullRequests.layer.pipe(Layer.provide(mockTransport(responses, seen))),
+        pullRequests.pipe(Layer.provide(mockTransport(responses, seen))),
       ),
     ),
   )
@@ -200,7 +357,7 @@ it("authenticates before GitHub access and preserves safe configuration, rate an
   const seen: Array<{ path: string; body: unknown }> = []
   const layer = Layer.merge(
     authentication,
-    PullRequests.layer.pipe(Layer.provide(mockTransport([], seen))),
+    pullRequests.pipe(Layer.provide(mockTransport([], seen))),
   )
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -257,7 +414,7 @@ it("authenticates before GitHub access and preserves safe configuration, rate an
       Effect.provide(
         Layer.merge(
           authentication,
-          PullRequests.layer.pipe(
+          pullRequests.pipe(
             Layer.provide(GitHubTransport.layer(undefined)),
             Layer.provide(
               Layer.succeed(

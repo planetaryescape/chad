@@ -118,7 +118,12 @@ export const SentryPanelNoDeps = SentryPanelDef.make({
               .children("Reading admitted Sentry alerts…"),
           onFailure: ({ cause, previousSuccess }) =>
             h.div.class("projection-content").children(
-              ReadFailureView(h, cause, Option.isSome(previousSuccess)),
+              ReadFailureView(
+                h,
+                cause,
+                Option.isSome(previousSuccess),
+                "Sentry alert history is not connected to this dashboard. Refresh cannot enable the integration.",
+              ),
               Option.match(previousSuccess, {
                 onNone: () => null,
                 onSome: ({ value }) =>

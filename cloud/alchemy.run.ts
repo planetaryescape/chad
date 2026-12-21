@@ -131,6 +131,17 @@ export const PublicWorker = (
         flags: ["nodejs_compat", "enable_request_signal"],
       },
       workersDev: { enabled: true, previewsEnabled: false },
+      observability: {
+        enabled: true,
+        redactQueryString: true,
+        logs: {
+          enabled: true,
+          invocationLogs: true,
+          persist: true,
+          headSamplingRate: 1,
+        },
+        traces: { enabled: true, persist: true, headSamplingRate: 1 },
+      },
       env: {
         DB: database,
         CLUSTER_POOL: pool,

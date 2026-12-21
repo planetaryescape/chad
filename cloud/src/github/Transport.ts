@@ -10,6 +10,7 @@ import { GitHubUnavailable } from "./Model.ts"
 export class GitHubTransport extends Context.Service<
   GitHubTransport,
   {
+    readonly partition: string
     readonly request: (
       path: string,
       body?: unknown,
@@ -21,7 +22,19 @@ export class GitHubTransport extends Context.Service<
       this,
       Effect.gen(function* () {
         const client = yield* HttpClient.HttpClient
+        const digest = yield* Effect.promise(() =>
+          crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(
+              token === undefined ? "" : Redacted.value(token),
+            ),
+          ),
+        )
+        const partition = Array.from(new Uint8Array(digest), (byte) =>
+          byte.toString(16).padStart(2, "0"),
+        ).join("")
         return GitHubTransport.of({
+          partition,
           request: Effect.fn("GitHub.request")(function* (path, body) {
             if (token === undefined || Redacted.value(token).length === 0) {
               return yield* new GitHubUnavailable({ reason: "not_configured" })
@@ -102,6 +115,7 @@ export class GitHubTransport extends Context.Service<
               Effect.provideService(FetchHttpClient.RequestInit, {
                 redirect: "manual",
               }),
+              Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
               Effect.mapError((error) =>
                 error instanceof GitHubUnavailable
                   ? error
