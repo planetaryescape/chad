@@ -1,5 +1,5 @@
 import { Effect, Layer, Redacted } from "effect"
-import { HttpEffect, HttpServerResponse } from "effect/http"
+import { FetchHttpClient, HttpEffect, HttpServerResponse } from "effect/http"
 import { AccessTokensLive } from "./auth/Access.ts"
 import { Authentication, AuthenticationError } from "./auth/Authentication.ts"
 import { parseConfiguration } from "./auth/Configuration.ts"
@@ -48,6 +48,9 @@ import * as Activity from "./projections/Activity.ts"
 import { makeProjectionHandler } from "./projections/Http.ts"
 import { D1Binding } from "./storage/D1.ts"
 import * as Workspace from "./workspace/Live.ts"
+import { PullRequests } from "./github/GitHub.ts"
+import { GitHubTransport } from "./github/Transport.ts"
+import { makePullRequestHandler } from "./github/Http.ts"
 
 export interface WorkerEnv {
   readonly DB: D1Database
@@ -59,6 +62,7 @@ export interface WorkerEnv {
   readonly CF_ACCESS_ISSUER?: string
   readonly CF_ACCESS_AUDIENCE?: string
   readonly CF_ACCESS_OWNER_SUBJECT?: string
+  readonly GITHUB_PULL_REQUESTS_TOKEN?: string
 }
 
 const unavailable = () =>
@@ -101,6 +105,16 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
       : { accessOwnerSubject: env.CF_ACCESS_OWNER_SUBJECT }),
   })
   const database = Layer.succeed(D1Binding, env.DB)
+  const github = PullRequests.layer.pipe(
+    Layer.provide(
+      GitHubTransport.layer(
+        env.GITHUB_PULL_REQUESTS_TOKEN === undefined
+          ? undefined
+          : Redacted.make(env.GITHUB_PULL_REQUESTS_TOKEN),
+      ),
+    ),
+    Layer.provide(Layer.fresh(FetchHttpClient.layer)),
+  )
   const records = layerD1.pipe(
     Layer.provide(Layer.merge(database, executionRuntimeLive)),
   )
@@ -248,6 +262,16 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
           ),
         )
         if (asset !== undefined) return asset
+        if (
+          new URL(request.url).pathname === "/api/pull-requests" ||
+          new URL(request.url).pathname === "/api/pull-requests/detail"
+        ) {
+          const pullRequest = yield* Effect.flatMap(
+            makePullRequestHandler,
+            (handler) => handler(request),
+          ).pipe(Effect.provide(github))
+          if (pullRequest !== undefined) return pullRequest
+        }
         const adminHandler = yield* makeAdminHandler({
           allowedOrigins: configuration.allowedOrigins,
         })

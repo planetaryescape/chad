@@ -86,6 +86,9 @@ export const PublicWorker = (
     )
     const dashboardOrigin = yield* Config.schema(Origin, "DASHBOARD_ORIGIN")
     const poolToken = yield* gatewayToken
+    const githubToken = yield* Config.Redacted(
+      "GITHUB_PULL_REQUESTS_TOKEN",
+    ).pipe(Config.withDefault(Redacted.make("")))
     const access = yield* parseConfig(Access, {
       CF_ACCESS_ISSUER: yield* Config.String("CF_ACCESS_ISSUER").pipe(
         Config.withDefault(""),
@@ -133,6 +136,7 @@ export const PublicWorker = (
         CLUSTER_POOL: pool,
         CLUSTER_GATEWAY_TOKEN: poolToken,
         OWNER_API_TOKEN: ownerApiToken,
+        GITHUB_PULL_REQUESTS_TOKEN: githubToken,
         DASHBOARD_ORIGIN: dashboardOrigin,
         ...access,
       },
