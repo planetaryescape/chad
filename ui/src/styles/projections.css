@@ -1,6 +1,7 @@
 .read-panel {
   grid-template-columns: minmax(0, 1fr);
   display: grid;
+  align-content: start;
   gap: 18px;
   padding: 22px 36px 40px;
   min-width: 0;
@@ -17,8 +18,12 @@
 .projection-content,
 .read-failure {
   display: grid;
+  align-content: start;
   gap: 16px;
   min-width: 0;
+}
+.read-failure {
+  gap: 10px;
 }
 .read-failure h2 {
   font-family: var(--display);
