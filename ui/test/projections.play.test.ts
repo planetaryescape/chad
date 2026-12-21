@@ -65,7 +65,7 @@ it.effect(
         yield* play
           .expect(Locator.text("Reported overall state: partial"))
           .toExist()
-        yield* play.expect(Locator.text("1970-01-01T00:00:01.000Z")).toExist()
+        yield* play.expect(Locator.text("1970-01-01 00:00:01 UTC")).toExist()
         yield* play
           .expect(
             Locator.inside(

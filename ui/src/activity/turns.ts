@@ -8,6 +8,19 @@ const outcomeText: Record<NonNullable<ActivityTurn["outcome"]>, string> = {
   stopped: "Stopped",
 }
 
+const duration = (milliseconds: number) => {
+  const seconds = Math.max(0, Math.round(milliseconds / 1000))
+  if (seconds < 60) return `${seconds} s`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} min ${seconds % 60} s`
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
+const Identifier = <M>(h: Html.H<M>, value: string | null) =>
+  value === null
+    ? "Not recorded"
+    : h.code.class("identifier").attr("title", value).children(value)
+
 export const ActivityTurns = <M>(h: Html.H<M>, page: ActivityPage) =>
   h.div.class("projection-content").children(
     page.turns.length === 0 &&
@@ -25,32 +38,32 @@ export const ActivityTurns = <M>(h: Html.H<M>, page: ActivityPage) =>
               .class("record-fields")
               .children(
                 h.div.children(
-                  h.dt.children("Turn"),
-                  h.dd.children(turn.id ?? "Not recorded"),
+                  h.dt.children("Started at"),
+                  h.dd.children(Timestamp(h, turn.startedAt)),
                 ),
                 h.div.children(
-                  h.dt.children("Session"),
-                  h.dd.children(turn.sessionId ?? "Not recorded"),
-                ),
-                h.div.children(
-                  h.dt.children("Origin"),
-                  h.dd.children(turn.origin ?? "Not recorded"),
+                  h.dt.children("Duration"),
+                  h.dd.children(
+                    turn.endedAt === null
+                      ? "Not recorded"
+                      : duration(turn.endedAt - turn.startedAt),
+                  ),
                 ),
                 h.div.children(
                   h.dt.children("Model"),
                   h.dd.children(turn.model ?? "Not recorded"),
                 ),
                 h.div.children(
-                  h.dt.children("Started at"),
-                  h.dd.children(Timestamp(h, turn.startedAt)),
+                  h.dt.children("Origin"),
+                  h.dd.children(turn.origin ?? "Not recorded"),
                 ),
                 h.div.children(
-                  h.dt.children("Ended at"),
-                  h.dd.children(
-                    turn.endedAt === null
-                      ? "Not recorded"
-                      : Timestamp(h, turn.endedAt),
-                  ),
+                  h.dt.children("Session"),
+                  h.dd.children(Identifier(h, turn.sessionId)),
+                ),
+                h.div.children(
+                  h.dt.children("Turn"),
+                  h.dd.children(Identifier(h, turn.id)),
                 ),
               ),
           ),

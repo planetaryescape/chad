@@ -6,6 +6,9 @@ export const Timestamp = <M>(h: Html.H<M>, value: number) =>
     onNone: () => h.span.children("Unavailable timestamp"),
     onSome: (date) => {
       const iso = DateTime.formatIso(date)
-      return h.time.attr("datetime", iso).children(iso)
+      return h.time
+        .attr("datetime", iso)
+        .attr("title", iso)
+        .children(`${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`)
     },
   })
