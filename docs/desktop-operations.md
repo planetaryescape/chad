@@ -229,14 +229,16 @@ Automatic retries and another startup attempt must respect it. Do not use
 `systemctl restart` as a generic recovery command: its stop can latch the same
 boot's subsequent start.
 An intentional same-boot resume requires reviewing the container identity and
-wrapper state under `~/.local/state/chad-desktop-start`, explicitly archiving the
-matching `stop.json` marker, and then starting the unit. The wrapper must reuse the
-intended visible Rex tab.
+wrapper state under
+`~/.local/state/chad-cloud-runtime-wake-20261220/chad-desktop-start`, explicitly archiving the
+matching `stop.json` marker, and then starting the unit.
+After a clean stop the old tab stays open on the exited process, and startup
+refuses it as busy. Close the block named in `journal.json`, then start the unit; it
+opens a new tab.
 Do not clear a marker merely to force a retry. To keep Chad off across future
 boots, explicitly disable the startup unit as well.
 
-`oracle.service` is disabled and inactive. The running tunnel no longer has
-`Wants`/`After` dependencies on Oracle. Do not start Oracle's responder alongside
+`oracle.service` and `oracle-tunnel.service` are disabled and inactive. Do not start Oracle's responder alongside
 Chad or restart unrelated services to fix an account connection.
 
 ## Sentry intake and investigations
@@ -251,13 +253,27 @@ record; only that path is routed, to `127.0.0.1:4101`. The connector is
 nix develop .. -c bunx alchemy deploy network.run.ts --stage prod
 ```
 
-The older <https://oracle-alerts.planetaryescape.co.za/alerts/sentry> stays up
-through `oracle-tunnel.service` until the Sentry integration uses the new address
-and a real alert has arrived there. Signed probes to both returned the same result.
-An unsigned POST returned 401. A probe signed with the existing key passed the
-signature boundary and returned 400 `invalid_payload` for an empty non-alert
-body. No synthetic alert was admitted. This is the old endpoint, not a new public
-read API.
+Sentry's internal integration `Chad` (still with the slug `oracle-67a140`)
+has sent here since 2026-12-22. Oracle's address, tunnel and
+DNS record were deleted that day.
+
+A plain GET returns 405, an unsigned POST 401, and a signed but empty body 400
+`invalid_payload`. Sentry's uptime monitor `7382235` expects the 405.
+
+Sentry gives up on a webhook after about a second, while a save to cloud storage
+takes about 1.4. After 200 ms the listener answers `{"admission":"pending"}` and
+keeps saving, with retries. A crash in that gap can lose the alert. A save that
+finally fails logs `sentry.save-failed`; one that fails within 200 ms still gets 503.
+
+From 30 November to 22 December every Sentry alert was refused, because the link
+check did not allow Sentry's `/issues/<id>/events/<event>/` links. Those alerts
+exist only in Sentry. When something looks quiet, read the integration's webhook
+log in Sentry: it shows the status Chad returned for each delivery.
+
+The running container was patched in place with this fix: `daemon.bundle.js` and
+the `sentry-alerts` plugin files differ from its image `discord-wake-27a9391`. Any
+replacement must be built from `main`, or the fix is lost. The originals are in
+`~/.local/state/chad-sentry-links-20261222`.
 
 The native signing secret was privately provisioned from the existing Sentry
 configuration through CLI input, without printing it. Organization scope is
