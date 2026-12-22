@@ -60,6 +60,16 @@ it.effect(
         issueId: "456",
         environment: "production",
       })
+      for (const issue of [
+        "https://example.sentry.io/issues/456/",
+        "https://sentry.io/organizations/example/issues/456/",
+      ]) {
+        const linked = yield* parse(
+          request(payload({ web_url: `${issue}events/${event.event_id}/` })),
+          now,
+        )
+        expect(linked).toEqual(alert)
+      }
       const replay = yield* parse(
         request(payload(), {
           "sentry-hook-timestamp": String(now / 1000 + 1),
@@ -103,6 +113,16 @@ it.effect(
         },
         {
           input: request(payload({ project: 999 })),
+          at: now,
+          reason: "forbidden",
+        },
+        {
+          input: request(
+            payload({
+              web_url:
+                "https://example.sentry.io/issues/456/events/abcdef0123456789abcdef0123456789/",
+            }),
+          ),
           at: now,
           reason: "forbidden",
         },

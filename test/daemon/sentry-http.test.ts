@@ -7,6 +7,7 @@ import {
   Effect,
   Redacted,
   Ref,
+  Schedule,
   Schema,
 } from "effect"
 import { KeyValueStore } from "effect/persistence"
@@ -381,6 +382,63 @@ test("the listener is off without credentials and optional metadata stays unavai
           })).status,
         ).toBe(404)
         expect(yield* admission.pending).toEqual([])
+      }).pipe(Effect.provide(KeyValueStore.layerMemory)),
+    ),
+  )
+})
+
+test("a save slower than Sentry's patience is acknowledged as pending and still stored, even when its first write fails", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* KeyValueStore.KeyValueStore
+        const failNext = yield* Ref.make(true)
+        const admission = yield* makeAdmission({
+          get: store.get,
+          set: Effect.fnUntraced(function* (
+            key: string,
+            value: string | Uint8Array,
+          ) {
+            yield* Effect.sleep("900 millis")
+            if (yield* Ref.getAndSet(failNext, false)) {
+              return yield* new KeyValueStore.KeyValueStoreError({
+                method: "set",
+                message: "slow adapter failure",
+              })
+            }
+            yield* store.set(key, value)
+          }),
+        })
+        const address = yield* start({
+          webhook,
+          allowedHosts: ["sentry.local"],
+          port: 0,
+        }).pipe(Effect.provideService(Admission, admission))
+        if (address._tag === "UnixPathAddress") {
+          return yield* Effect.die(new Error("Expected loopback TCP"))
+        }
+        const now = yield* Clock.currentTimeMillis
+        const body = payload(now)
+        const reply = yield* send(address.port, "/alerts/sentry", {
+          method: "POST",
+          body,
+          headers: {
+            "sentry-hook-signature": createHmac("sha256", secret)
+              .update(body)
+              .digest("hex"),
+            "sentry-hook-timestamp": String(Math.floor(now / 1000)),
+            "sentry-hook-resource": "event_alert",
+          },
+        })
+        expect(reply.status).toBe(202)
+        expect(JSON.parse(reply.text)).toEqual({ admission: "pending" })
+        const saved = yield* admission.read.pipe(
+          Effect.repeat({
+            until: (alerts) => alerts.length > 0,
+            schedule: Schedule.spaced("50 millis"),
+          }),
+        )
+        expect(saved).toMatchObject([{ issueId: "456" }])
       }).pipe(Effect.provide(KeyValueStore.layerMemory)),
     ),
   )

@@ -7,9 +7,11 @@ import {
   Clock,
   Config,
   Effect,
+  Fiber,
   Option,
   Redacted,
   Result,
+  Schedule,
   Schema,
 } from "effect"
 import {
@@ -128,6 +130,7 @@ export const start = Effect.fnUntraced(function* (options: Options) {
   )
   const allowedOrigins = new Set(binding.allowedOrigins)
   const admission = yield* Admission
+  const scope = yield* Effect.scope
   const app = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     const url = yield* Effect.try({
@@ -181,14 +184,38 @@ export const start = Effect.fnUntraced(function* (options: Options) {
       },
       yield* Clock.currentTimeMillis,
     )
-    const outcome = yield* admission.admit(alert).pipe(
-      Effect.timeoutOrElse({
-        duration: "700 millis",
-        orElse: () =>
-          Effect.fail(new AdmissionUnavailable({ reason: "storage_failure" })),
-      }),
+    const saving = yield* admission.admit(alert).pipe(Effect.forkIn(scope))
+    const outcome = yield* Fiber.join(saving).pipe(
+      Effect.timeoutOption("200 millis"),
     )
-    return response(202, { admission: outcome.status })
+    if (Option.isSome(outcome)) {
+      return response(202, { admission: outcome.value.status })
+    }
+    // Sentry drops the request after about a second and may not send it again, so a slow save outlives the reply.
+    yield* Fiber.join(saving).pipe(
+      Effect.catchTag("SentryAdmissionUnavailable", () =>
+        admission.admit(alert).pipe(
+          Effect.retry({
+            times: 6,
+            schedule: Schedule.exponential("500 millis"),
+            while: (error) =>
+              error._tag === "SentryAdmissionUnavailable" &&
+              error.reason === "storage_failure",
+          }),
+        ),
+      ),
+      Effect.catch((error) =>
+        Effect.logWarning("A Sentry alert was not saved").pipe(
+          Effect.annotateLogs({
+            event: "sentry.save-failed",
+            issue: alert.issueId,
+            reason: "reason" in error ? error.reason : error._tag,
+          }),
+        ),
+      ),
+      Effect.forkIn(scope),
+    )
+    return response(202, { admission: "pending" })
   }).pipe(
     Effect.provideService(
       HttpIncomingMessage.MaxBodySize,

@@ -226,16 +226,19 @@ export const makeWebhookParser = Effect.fnUntraced(function* (
       catch: invalid,
     })
     const issuePath = `/issues/${event.issue_id}/`
-    const organizationPath = `/organizations/${settings.organization}${issuePath}`
+    const issuePaths = [issuePath, `${issuePath}events/${event.event_id}/`]
+    const organizationPaths = issuePaths.map(
+      (path) => `/organizations/${settings.organization}${path}`,
+    )
     const allowedUrl =
       url.protocol === "https:" &&
       url.username === "" &&
       url.password === "" &&
       url.port === "" &&
       ((url.hostname === `${settings.organization}.sentry.io` &&
-        url.pathname === issuePath) ||
+        issuePaths.includes(url.pathname)) ||
         ((url.hostname === "sentry.io" || url.hostname === "us.sentry.io") &&
-          url.pathname === organizationPath))
+          organizationPaths.includes(url.pathname)))
     if (!allowedUrl) {
       return yield* new InvalidWebhook({ reason: "forbidden" })
     }
