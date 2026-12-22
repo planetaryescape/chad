@@ -1,0 +1,21 @@
+[Unit]
+Description=Chad alerts-only Cloudflare Tunnel
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+Environment=HOME=%h
+UnsetEnvironment=CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID EXECUTOR_ACCESS_TOKEN OP_SERVICE_ACCOUNT_TOKEN
+ExecStart=%h/.local/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:41902 run --token-file %h/.config/chad/credentials/alerts-tunnel-token
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGINT
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

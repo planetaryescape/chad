@@ -22,6 +22,7 @@
     "test",
     "env.d.ts",
     "alchemy.run.ts",
+    "network.run.ts",
     "vitest.config.ts",
     "drizzle.config.ts"
   ]

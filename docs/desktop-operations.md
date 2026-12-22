@@ -241,8 +241,19 @@ Chad or restart unrelated services to fix an account connection.
 
 ## Sentry intake and investigations
 
-The existing URL is restored through the tunnel:
-<https://oracle-alerts.planetaryescape.co.za/alerts/sentry>.
+Chad's own address is <https://chad-alerts.planetaryescape.co.za/alerts/sentry>.
+The `ChadNetwork` stack in `cloud/network.run.ts` declares its tunnel and DNS
+record; only that path is routed, to `127.0.0.1:4101`. The connector is
+`ops/chad-alerts-tunnel.service`, with its token in
+`~/.config/chad/credentials/alerts-tunnel-token`. Deploy from `cloud/`:
+
+```sh
+nix develop .. -c bunx alchemy deploy network.run.ts --stage prod
+```
+
+The older <https://oracle-alerts.planetaryescape.co.za/alerts/sentry> stays up
+through `oracle-tunnel.service` until the Sentry integration uses the new address
+and a real alert has arrived there. Signed probes to both returned the same result.
 An unsigned POST returned 401. A probe signed with the existing key passed the
 signature boundary and returned 400 `invalid_payload` for an empty non-alert
 body. No synthetic alert was admitted. This is the old endpoint, not a new public
