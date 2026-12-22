@@ -1,5 +1,6 @@
-import { Config, Effect, Layer, Schedule } from "effect"
+import { Config, Effect, Layer, Option, Schedule } from "effect"
 import { Tool, Toolkit } from "effect/ai"
+import { ChatThread } from "effect/chat"
 import * as Plugin from "../../Plugin.ts"
 import {
   Admission,
@@ -8,6 +9,7 @@ import {
   makeAdmission,
   Page,
 } from "./Admission.ts"
+import { announcing } from "./Announce.ts"
 import { DispatchUnavailable, makeDispatch } from "./Dispatch.ts"
 import { server } from "./Http.ts"
 
@@ -32,7 +34,13 @@ const admissionLayer = Layer.effect(
   Admission,
   Effect.gen(function* () {
     const context = yield* Plugin.PluginContext
-    return yield* makeAdmission(context.store)
+    const admission = yield* makeAdmission(context.store)
+    const postTo = yield* Config.schema(ChatThread.FromString, "postTo").pipe(
+      Config.option,
+    )
+    return Option.isSome(postTo)
+      ? yield* announcing(admission, postTo.value)
+      : admission
   }),
 )
 

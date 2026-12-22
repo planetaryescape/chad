@@ -270,9 +270,13 @@ check did not allow Sentry's `/issues/<id>/events/<event>/` links. Those alerts
 exist only in Sentry. When something looks quiet, read the integration's webhook
 log in Sentry: it shows the status Chad returned for each delivery.
 
-The running container was patched in place with this fix: `daemon.bundle.js` and
+Each newly saved alert is posted once in `#chad`, through the plugin's `postTo`
+setting (`discord:<channel id>`). It runs no model and starts no investigation. A
+post that keeps failing logs `sentry.post-failed`; the alert stays saved.
+
+The running container was patched in place with these changes: `daemon.bundle.js` and
 the `sentry-alerts` plugin files differ from its image `discord-wake-27a9391`. Any
-replacement must be built from `main`, or the fix is lost. The originals are in
+replacement must be built from `main`, or they are lost. The originals are in
 `~/.local/state/chad-sentry-links-20261222`.
 
 The native signing secret was privately provisioned from the existing Sentry
