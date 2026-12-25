@@ -1,9 +1,8 @@
 import { TaskLayout, TaskListState, Todo } from "#domain/todo"
 import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
-import { Popover, ToggleGroup } from "@effect/ui-kit"
+import { ToggleGroup } from "@effect/ui-kit"
 import { Schema } from "effect"
-import { AppCheckbox } from "../components/kit.ts"
 import { TaskPriorityFilter, TaskSort } from "../routes.ts"
 import { columns, sortColumnTasks } from "./board-model.ts"
 import { TaskCard } from "./card.ts"
@@ -19,18 +18,15 @@ const eventFields = {
   },
   ClickedProject: { project: Schema.String },
   ClickedPriority: { priority: TaskPriorityFilter },
+  ResetColumns: {},
 }
 
 export const TaskBoardEvents = UiSchema.TaggedEnum(eventFields)
 
 const TaskBoardMessage = UiSchema.TaggedEnum({
   ...eventFields,
-  ToggledColumn: { status: Todo.fields.status },
   FocusedColumn: { status: Schema.NullOr(Todo.fields.status) },
-  OpenedColumns: {},
-  ClosedColumns: {},
   ToggledExpand: { id: Schema.String },
-  ResetColumns: {},
 })
 
 const scopeColumns = (state: TaskListState) => {
@@ -52,6 +48,7 @@ export const TaskBoard = Html.component({
   props: Schema.Struct({
     tasks: Schema.Array(Todo),
     selected: Schema.Array(Schema.String),
+    hiddenColumns: Schema.Array(Todo.fields.status),
     disabled: Schema.Boolean,
     hasFilters: Schema.Boolean,
     state: TaskListState,
@@ -62,41 +59,23 @@ export const TaskBoard = Html.component({
     summaryText: Schema.String,
   }),
   model: Schema.Struct({
-    hidden: Schema.Array(Todo.fields.status),
     focused: Schema.NullOr(Todo.fields.status),
-    columnsOpen: Schema.Boolean,
     expanded: Schema.Array(Schema.String),
   }),
   message: TaskBoardMessage,
   events: TaskBoardEvents,
 }).make({
   init: () => ({
-    hidden: ["cancelled"],
     focused: null,
-    columnsOpen: false,
     expanded: [],
   }),
   update: ($, message) => {
-    if (message._tag === "ToggledColumn") {
-      return $.evolve({
-        focused: null,
-        hidden: $.model.hidden.includes(message.status)
-          ? $.model.hidden.filter((status) => status !== message.status)
-          : [...$.model.hidden, message.status],
-      })
-    }
     if (message._tag === "FocusedColumn") {
       const next =
         message.status === null || $.model.focused === message.status
           ? null
           : message.status
-      return $.evolve({ focused: next, columnsOpen: false })
-    }
-    if (message._tag === "OpenedColumns") {
-      return $.evolve({ columnsOpen: true })
-    }
-    if (message._tag === "ClosedColumns") {
-      return $.evolve({ columnsOpen: false })
+      return $.evolve({ focused: next })
     }
     if (message._tag === "ToggledExpand") {
       return $.evolve({
@@ -106,7 +85,7 @@ export const TaskBoard = Html.component({
       })
     }
     if (message._tag === "ResetColumns") {
-      return $.evolve({ hidden: [], focused: null, columnsOpen: false })
+      return $.evolve({ focused: null }).emit(TaskBoardEvents.ResetColumns())
     }
     return $.props.disabled ? $.model : $.emit(message)
   },
@@ -124,18 +103,13 @@ export const TaskBoard = Html.component({
         : available.filter(
             (column) =>
               h.props.state === "closed" ||
-              !model.hidden.includes(column.status),
+              !h.props.hiddenColumns.includes(column.status),
           )
     const totalCount = available.reduce(
       (total, column) =>
         total + tasks.filter((task) => task.status === column.status).length,
       0,
     )
-    const shownColumnsCount = available.filter(
-      (column) =>
-        h.props.state === "closed" || !model.hidden.includes(column.status),
-    ).length
-    const hasHiddenColumns = shownColumnsCount < available.length
     const boardClasses = [
       "task-board",
       h.props.layout,
@@ -198,113 +172,14 @@ export const TaskBoard = Html.component({
                 }),
               ),
         }),
-        h.div.class("board-subbar-right").children(
-          h.props.state !== "closed" &&
-            activeFocused === null &&
-            Popover(h, {
-              key: "board-columns-popover",
-              props: {
-                open: model.columnsOpen,
-                side: "bottom",
-                align: "end",
-                sideOffset: 6,
-              },
-              onEmit: {
-                RequestedOpen: () => TaskBoardMessage.OpenedColumns(),
-                RequestedClose: () => TaskBoardMessage.ClosedColumns(),
-                Settled: () => undefined,
-              },
-              view: (popover) =>
-                h.div.class("columns-popover").children(
-                  popover
-                    .trigger({
-                      element: h.button.class(
-                        hasHiddenColumns
-                          ? "columns-trigger is-customized"
-                          : "columns-trigger",
-                      ),
-                    })
-                    .children(
-                      "Columns",
-                      h.span
-                        .class("columns-badge")
-                        .children(`${shownColumnsCount}/${available.length}`),
-                      h.span.class("kit-select-icon").children("▾"),
-                    ),
-                  popover
-                    .portal(h.dialog.class("kit-popover-portal"))
-                    ?.children(
-                      popover
-                        .positioner(h.div.class("kit-popover-positioner"))
-                        .children(
-                          popover
-                            .popup(
-                              h.div.class("kit-popover-popup columns-menu"),
-                            )
-                            .children(
-                              h.div
-                                .class("columns-menu-header")
-                                .children(
-                                  popover
-                                    .title(h.h3.class("columns-menu-title"))
-                                    .children("Visible columns"),
-                                  hasHiddenColumns &&
-                                    h.button
-                                      .attr("type", "button")
-                                      .class("columns-reset")
-                                      .on(
-                                        "click",
-                                        TaskBoardMessage.ResetColumns(),
-                                      )
-                                      .children("Show all"),
-                                ),
-                              h.div.class("columns-menu-list").children(
-                                available.map((column) => {
-                                  const shown = !model.hidden.includes(
-                                    column.status,
-                                  )
-                                  const count = tasks.filter(
-                                    (task) => task.status === column.status,
-                                  ).length
-                                  return h.label
-                                    .key(column.status)
-                                    .class(`columns-menu-row ${column.status}`)
-                                    .children(
-                                      AppCheckbox(h, {
-                                        key: `col-vis-${column.status}`,
-                                        checked: shown,
-                                        ariaLabel: `Show ${column.label} column`,
-                                        onToggle: () =>
-                                          TaskBoardMessage.ToggledColumn({
-                                            status: column.status,
-                                          }),
-                                      }),
-                                      h.span
-                                        .class("status-dot")
-                                        .attr("aria-hidden", "true"),
-                                      h.span
-                                        .class("columns-menu-label")
-                                        .children(column.label),
-                                      h.span
-                                        .class("toggle-count")
-                                        .children(String(count)),
-                                    )
-                                }),
-                              ),
-                            ),
-                        ),
-                    ),
-                ),
-            }),
-          h.p
-            .class(
-              h.props.hasFilters
-                ? "board-summary muted is-filtered"
-                : "board-summary muted",
-            )
-            .attr("role", "status")
-            .children(h.props.summaryText),
-        ),
+        h.p
+          .class(
+            h.props.hasFilters
+              ? "board-summary muted is-filtered"
+              : "board-summary muted",
+          )
+          .attr("role", "status")
+          .children(h.props.summaryText),
       ),
       visible.length === 0
         ? h.div

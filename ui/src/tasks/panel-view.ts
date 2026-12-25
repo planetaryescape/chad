@@ -6,12 +6,13 @@ import {
   type TodoPage,
   type TriageChange,
 } from "#domain/todo"
+import { Popover } from "@effect/ui-kit"
 import { Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { AppSelect, AppToggleGroup } from "../components/kit.ts"
+import { AppCheckbox, AppSelect, AppToggleGroup } from "../components/kit.ts"
 import { retainedResult } from "../lifecycle/refresh.ts"
 import { TaskPriorityFilter, TaskSort } from "../routes.ts"
-import { priorityLabel, statusLabel } from "./board-model.ts"
+import { columns, priorityLabel, statusLabel } from "./board-model.ts"
 import { TaskBoard } from "./board.ts"
 import { TaskEditor } from "./editor.ts"
 import {
@@ -164,6 +165,7 @@ const PageBody = TasksPanelDef.fragment(
           activeProject: view.project.trim(),
           activePriority: view.priority,
           selected: model.selected,
+          hiddenColumns: model.hiddenColumns,
           disabled,
           summaryText: summaryText(
             filteredTasks.length,
@@ -183,6 +185,7 @@ const PageBody = TasksPanelDef.fragment(
             Message.ClickedProjectPill({ project }),
           ClickedPriority: ({ priority }) =>
             Message.ClickedPriorityPill({ priority }),
+          ResetColumns: () => Message.ResetColumns(),
         },
       }),
       showPagination &&
@@ -235,143 +238,321 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
   const activeFilterCount =
     (trimmedProject !== "" ? 1 : 0) +
     (view.priority !== "all" ? 1 : 0) +
-    (view.state !== "all" ? 1 : 0) +
-    (view.sort !== "priority" ? 1 : 0)
+    (view.state !== "all" ? 1 : 0)
+  const displayColumns =
+    view.state === "open"
+      ? columns.filter(
+          (column) => column.status !== "done" && column.status !== "cancelled",
+        )
+      : view.state === "closed"
+        ? columns.filter(
+            (column) =>
+              column.status === "done" || column.status === "cancelled",
+          )
+        : columns
+  const hasHiddenColumns =
+    view.state !== "closed" &&
+    displayColumns.some((column) => model.hiddenColumns.includes(column.status))
   return h.section
     .class("tasks-panel")
     .attr("aria-label", "Saved tasks")
     .children(
-      h.div
-        .class(model.filtersOpen ? "toolbar is-filters-open" : "toolbar")
-        .children(
-          h.form
-            .class("toolbar-filters")
-            .attr("aria-label", "Task filters")
-            .on("submit", Message.SubmittedFilters())
-            .children(
-              h.label.class("search").children(
-                h.span.class("search-icon").attr("aria-hidden", "true"),
-                h.input
-                  .attr("type", "search")
-                  .attr("aria-label", "Search tasks")
-                  .attr("placeholder", "Search tasks…")
-                  .attr("maxlength", "200")
-                  .value(view.search)
-                  .on("input", ({ value }) =>
-                    Message.UpdatedSearch({ search: value }),
-                  ),
-              ),
-              h.div.class("filter-controls").children(
-                AppSelect(h, {
-                  key: "task-project-filter",
-                  props: {
-                    value: trimmedProject,
-                    items: projectItems,
-                    ariaLabel: "Filter tasks by project",
-                  },
-                  onEmit: {
-                    Picked: ({ value }) =>
-                      Message.PickedProject({ project: value }),
-                  },
-                }),
-                AppSelect(h, {
-                  key: "task-priority-filter",
-                  props: {
-                    value: view.priority,
-                    items: priorityFilterItems,
-                    ariaLabel: "Filter tasks by priority",
-                  },
-                  onEmit: {
-                    Picked: ({ value }) =>
-                      Message.PickedPriority({
-                        priority: Option.getOrElse(
-                          Schema.decodeUnknownOption(TaskPriorityFilter)(value),
-                          () => "all",
-                        ),
-                      }),
-                  },
-                }),
-                AppSelect(h, {
-                  key: "task-sort",
-                  props: {
-                    value: view.sort,
-                    items: sortItems,
-                    ariaLabel: "Sort tasks",
-                  },
-                  onEmit: {
-                    Picked: ({ value }) =>
-                      Message.PickedSort({
-                        sort: Option.getOrElse(
-                          Schema.decodeUnknownOption(TaskSort)(value),
-                          () => "priority",
-                        ),
-                      }),
-                  },
-                }),
-                AppToggleGroup(h, {
-                  key: "task-scope",
-                  value: view.state,
-                  ariaLabel: "Task scope",
-                  items: stateOptions,
-                  onChange: (state) => Message.ClickedState({ state }),
-                }),
-              ),
+      h.div.class("toolbar").children(
+        h.form
+          .class("toolbar-filters")
+          .attr("aria-label", "Task filters")
+          .on("submit", Message.SubmittedFilters())
+          .children(
+            h.label.class("search").children(
+              h.span.class("search-icon").attr("aria-hidden", "true"),
+              h.input
+                .attr("type", "search")
+                .attr("aria-label", "Search tasks")
+                .attr("placeholder", "Search tasks…")
+                .attr("maxlength", "200")
+                .value(view.search)
+                .on("input", ({ value }) =>
+                  Message.UpdatedSearch({ search: value }),
+                ),
             ),
-          h.div.class("actions").children(
-            h.button
-              .attr("type", "button")
-              .class(
-                activeFilterCount > 0
-                  ? "mobile-filter-toggle has-active"
-                  : "mobile-filter-toggle",
-              )
-              .attr("aria-expanded", String(model.filtersOpen))
-              .attr(
-                "aria-label",
-                activeFilterCount > 0
-                  ? `Filters (${activeFilterCount} active)`
-                  : "Filters",
-              )
-              .on("click", Message.ToggledFilters())
-              .children(
-                h.span.class("filter-icon").attr("aria-hidden", "true"),
-                activeFilterCount > 0 &&
-                  h.span
-                    .class("filter-count-badge")
-                    .children(String(activeFilterCount)),
-              ),
-            AppToggleGroup(h, {
-              key: "task-layout",
-              className: "layout-toggle",
-              value: view.layout,
-              ariaLabel: "Layout",
-              items: [
-                { value: "board", label: "Board" },
-                { value: "list", label: "List" },
-              ],
-              onChange: (layout) => Message.ClickedLayout({ layout }),
+            Popover(h, {
+              key: "task-filters-popover",
+              props: {
+                open: model.filtersOpen,
+                side: "bottom",
+                align: "start",
+                sideOffset: 6,
+              },
+              onEmit: {
+                RequestedOpen: () => Message.OpenedFilters(),
+                RequestedClose: () => Message.ClosedFilters(),
+                Settled: () => undefined,
+              },
+              view: (popover) =>
+                h.div.class("toolbar-popover").children(
+                  popover
+                    .trigger({
+                      element: h.button
+                        .class(
+                          activeFilterCount > 0
+                            ? "toolbar-ghost has-active"
+                            : "toolbar-ghost",
+                        )
+                        .attr(
+                          "aria-label",
+                          activeFilterCount > 0
+                            ? `Filter (${activeFilterCount} active)`
+                            : "Filter",
+                        ),
+                    })
+                    .children(
+                      h.span.class("filter-icon").attr("aria-hidden", "true"),
+                      h.span.class("toolbar-ghost-label").children("Filter"),
+                      activeFilterCount > 0 &&
+                        h.span
+                          .class("filter-count-badge")
+                          .children(String(activeFilterCount)),
+                    ),
+                  popover
+                    .portal(h.dialog.class("kit-popover-portal"))
+                    ?.children(
+                      popover
+                        .positioner(h.div.class("kit-popover-positioner"))
+                        .children(
+                          popover
+                            .popup(
+                              h.div.class("kit-popover-popup toolbar-menu"),
+                            )
+                            .children(
+                              h.div
+                                .class("menu-header")
+                                .children(
+                                  popover
+                                    .title(h.h3.class("menu-title"))
+                                    .children("Filter tasks"),
+                                  activeFilterCount > 0 &&
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("menu-reset")
+                                      .on(
+                                        "click",
+                                        Message.ClickedClearFilters(),
+                                      )
+                                      .children("Reset"),
+                                ),
+                              h.div.class("menu-field").children(
+                                h.span.class("menu-label").children("Project"),
+                                AppSelect(h, {
+                                  key: "task-project-filter",
+                                  props: {
+                                    value: trimmedProject,
+                                    items: projectItems,
+                                    ariaLabel: "Filter tasks by project",
+                                  },
+                                  onEmit: {
+                                    Picked: ({ value }) =>
+                                      Message.PickedProject({ project: value }),
+                                  },
+                                }),
+                              ),
+                              h.div.class("menu-field").children(
+                                h.span.class("menu-label").children("Priority"),
+                                AppSelect(h, {
+                                  key: "task-priority-filter",
+                                  props: {
+                                    value: view.priority,
+                                    items: priorityFilterItems,
+                                    ariaLabel: "Filter tasks by priority",
+                                  },
+                                  onEmit: {
+                                    Picked: ({ value }) =>
+                                      Message.PickedPriority({
+                                        priority: Option.getOrElse(
+                                          Schema.decodeUnknownOption(
+                                            TaskPriorityFilter,
+                                          )(value),
+                                          () => "all",
+                                        ),
+                                      }),
+                                  },
+                                }),
+                              ),
+                              h.div.class("menu-field").children(
+                                h.span.class("menu-label").children("Scope"),
+                                AppToggleGroup(h, {
+                                  key: "task-scope",
+                                  value: view.state,
+                                  ariaLabel: "Task scope",
+                                  items: stateOptions,
+                                  onChange: (state) =>
+                                    Message.ClickedState({ state }),
+                                }),
+                              ),
+                            ),
+                        ),
+                    ),
+                ),
             }),
-            h.button
-              .attr("type", "button")
-              .class("primary new-task-btn")
-              .disabled(disabled)
-              .on("click", Message.ClickedCapture())
-              .children("New task"),
-            h.button
-              .attr("type", "button")
-              .class(model.blocked ? "refresh-btn is-blocked" : "refresh-btn")
-              .disabled(model.saving || h.queries.todos.waiting)
-              .on("click", Message.ClickedRefresh())
-              .children(
-                h.span.class("refresh-icon").attr("aria-hidden", "true"),
-                h.span
-                  .class("refresh-label")
-                  .children(
-                    model.blocked ? "Refresh & discard draft" : "Refresh tasks",
-                  ),
-              ),
           ),
+        h.div.class("actions").children(
+          Popover(h, {
+            key: "task-display-popover",
+            props: {
+              open: model.displayOpen,
+              side: "bottom",
+              align: "end",
+              sideOffset: 6,
+            },
+            onEmit: {
+              RequestedOpen: () => Message.OpenedDisplay(),
+              RequestedClose: () => Message.ClosedDisplay(),
+              Settled: () => undefined,
+            },
+            view: (popover) =>
+              h.div.class("toolbar-popover").children(
+                popover
+                  .trigger({
+                    element: h.button
+                      .class("toolbar-ghost")
+                      .attr("aria-label", "Display options"),
+                  })
+                  .children(
+                    h.span.class("display-icon").attr("aria-hidden", "true"),
+                    h.span.class("toolbar-ghost-label").children("Display"),
+                  ),
+                popover.portal(h.dialog.class("kit-popover-portal"))?.children(
+                  popover
+                    .positioner(h.div.class("kit-popover-positioner"))
+                    .children(
+                      popover
+                        .popup(h.div.class("kit-popover-popup toolbar-menu"))
+                        .children(
+                          h.div
+                            .class("menu-header")
+                            .children(
+                              popover
+                                .title(h.h3.class("menu-title"))
+                                .children("Display"),
+                            ),
+                          h.div.class("menu-field").children(
+                            h.span.class("menu-label").children("Layout"),
+                            AppToggleGroup(h, {
+                              key: "task-layout",
+                              value: view.layout,
+                              ariaLabel: "Layout",
+                              items: [
+                                { value: "board", label: "Board" },
+                                { value: "list", label: "List" },
+                              ],
+                              onChange: (layout) =>
+                                Message.ClickedLayout({ layout }),
+                            }),
+                          ),
+                          h.div.class("menu-field").children(
+                            h.span.class("menu-label").children("Sort"),
+                            AppSelect(h, {
+                              key: "task-sort",
+                              props: {
+                                value: view.sort,
+                                items: sortItems,
+                                ariaLabel: "Sort tasks",
+                              },
+                              onEmit: {
+                                Picked: ({ value }) =>
+                                  Message.PickedSort({
+                                    sort: Option.getOrElse(
+                                      Schema.decodeUnknownOption(TaskSort)(
+                                        value,
+                                      ),
+                                      () => "priority",
+                                    ),
+                                  }),
+                              },
+                            }),
+                          ),
+                          view.state !== "closed" &&
+                            h.div.class("menu-section").children(
+                              h.div
+                                .class("menu-section-head")
+                                .children(
+                                  h.span
+                                    .class("menu-label")
+                                    .children("Columns"),
+                                  hasHiddenColumns &&
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("menu-reset")
+                                      .on("click", Message.ResetColumns())
+                                      .children("Show all"),
+                                ),
+                              h.div.class("columns-menu-list").children(
+                                displayColumns.map((column) => {
+                                  const shown = !model.hiddenColumns.includes(
+                                    column.status,
+                                  )
+                                  const count = loadedTasks.filter(
+                                    (task) => task.status === column.status,
+                                  ).length
+                                  return h.label
+                                    .key(column.status)
+                                    .class(`columns-menu-row ${column.status}`)
+                                    .children(
+                                      AppCheckbox(h, {
+                                        key: `col-vis-${column.status}`,
+                                        checked: shown,
+                                        ariaLabel: `Show ${column.label} column`,
+                                        onToggle: () =>
+                                          Message.ToggledColumn({
+                                            status: column.status,
+                                          }),
+                                      }),
+                                      h.span
+                                        .class("status-dot")
+                                        .attr("aria-hidden", "true"),
+                                      h.span
+                                        .class("columns-menu-label")
+                                        .children(column.label),
+                                      h.span
+                                        .class("toggle-count")
+                                        .children(String(count)),
+                                    )
+                                }),
+                              ),
+                            ),
+                        ),
+                    ),
+                ),
+              ),
+          }),
+          h.button
+            .attr("type", "button")
+            .class("primary new-task-btn")
+            .disabled(disabled)
+            .on("click", Message.ClickedCapture())
+            .children("New task"),
+          h.button
+            .attr("type", "button")
+            .class(
+              model.blocked
+                ? "refresh-btn is-blocked"
+                : "toolbar-ghost refresh-btn",
+            )
+            .attr(
+              "title",
+              model.blocked ? "Refresh & discard draft" : "Refresh tasks",
+            )
+            .disabled(model.saving || h.queries.todos.waiting)
+            .on("click", Message.ClickedRefresh())
+            .children(
+              h.span.class("refresh-icon").attr("aria-hidden", "true"),
+              h.span
+                .class("refresh-label")
+                .children(
+                  model.blocked ? "Refresh & discard draft" : "Refresh tasks",
+                ),
+            ),
         ),
+      ),
       hasFilters &&
         h.div
           .class("active-filters")

@@ -120,6 +120,8 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
       sort: $.props.route?.search.sort ?? "priority",
       layout: $.props.route?.search.layout ?? "board",
       filtersOpen: false,
+      displayOpen: false,
+      hiddenColumns: ["cancelled"],
       knownProjects: project !== "" ? [project] : [],
       selected: [],
       draft: null,
@@ -241,7 +243,17 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
             ).pipe(Command.asNoop),
           )
     },
-    ToggledFilters: ($) => $.evolve({ filtersOpen: !$.model.filtersOpen }),
+    OpenedFilters: ($) => $.evolve({ filtersOpen: true, displayOpen: false }),
+    ClosedFilters: ($) => $.evolve({ filtersOpen: false }),
+    OpenedDisplay: ($) => $.evolve({ displayOpen: true, filtersOpen: false }),
+    ClosedDisplay: ($) => $.evolve({ displayOpen: false }),
+    ToggledColumn: ($, { status }) =>
+      $.evolve({
+        hiddenColumns: $.model.hiddenColumns.includes(status)
+          ? $.model.hiddenColumns.filter((entry) => entry !== status)
+          : [...$.model.hiddenColumns, status],
+      }),
+    ResetColumns: ($) => $.evolve({ hiddenColumns: [] }),
     PickedProject: ($, { project }) => {
       const input = taskInputState($.props, $.model)
       const search = input.search.trim()
