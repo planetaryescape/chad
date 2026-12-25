@@ -1,6 +1,6 @@
 import { Note } from "#domain/note"
 import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing"
-import { Locator, TestHost } from "@effect/ui/testing"
+import { Locator } from "@effect/ui/testing"
 import { expect, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
@@ -101,6 +101,13 @@ it.effect(
         )
         yield* play.type(HtmlLocator.label("Note project"), "chad")
         yield* play.click(HtmlLocator.role("button", { name: "Capture note" }))
+        yield* play
+          .expect(HtmlLocator.role("heading", { name: "Private" }))
+          .toExist()
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Injected" }))
+          .toBeAbsent()
+        yield* play.click(HtmlLocator.role("button", { name: "Source" }))
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Markdown source" }))
           .toExist()
@@ -242,7 +249,7 @@ it.effect(
         yield* play.click(
           HtmlLocator.role("button", { name: "Open note Reference" }),
         )
-        yield* play.expect(Locator.text("# Durable notes")).toExist()
+        yield* play.expect(Locator.text("Durable notes")).toExist()
         expect(writes).toBe(1)
       }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost())))
     }),

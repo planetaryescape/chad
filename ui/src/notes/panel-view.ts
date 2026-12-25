@@ -229,6 +229,10 @@ export const View = Def.view((h, model) => {
             NoteReader(h, {
               note: model.note,
               disabled,
+              mode: model.readerMode,
+              copied: model.copied,
+              onMode: (mode) => Message.ClickedReaderMode({ mode }),
+              onCopy: Message.ClickedCopyNote(),
               onEdit: Message.ClickedEdit(),
               onArchive: Message.ClickedArchive(),
               onRestore: Message.ClickedRestore(),

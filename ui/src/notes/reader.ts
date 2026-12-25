@@ -1,12 +1,17 @@
 import type { Note } from "#domain/note"
 import type { Html } from "@effect/ui/html"
 import { Timestamp } from "../components/timestamp.ts"
+import { MarkdownBody } from "./markdown.ts"
 
 export const NoteReader = <M>(
   h: Html.H<M>,
   options: {
     readonly note: Note
     readonly disabled: boolean
+    readonly mode: "rendered" | "source"
+    readonly copied: boolean
+    readonly onMode: (mode: "rendered" | "source") => M
+    readonly onCopy: M
     readonly onEdit: M
     readonly onArchive: M
     readonly onRestore: M
@@ -47,9 +52,28 @@ export const NoteReader = <M>(
           " · Updated ",
           Timestamp(h, note.updatedAt),
         ),
-      h.div
-        .class("actions")
-        .children(
+      h.div.class("note-reader-bar").children(
+        h.div
+          .class("segmented")
+          .attr("role", "group")
+          .attr("aria-label", "Note view mode")
+          .children(
+            h.button
+              .attr("type", "button")
+              .attr("aria-pressed", String(options.mode === "rendered"))
+              .on("click", options.onMode("rendered"))
+              .children("Preview"),
+            h.button
+              .attr("type", "button")
+              .attr("aria-pressed", String(options.mode === "source"))
+              .on("click", options.onMode("source"))
+              .children("Source"),
+          ),
+        h.div.class("actions").children(
+          h.button
+            .attr("type", "button")
+            .on("click", options.onCopy)
+            .children(options.copied ? "Copied" : "Copy"),
           h.button
             .attr("type", "button")
             .disabled(disabled)
@@ -67,10 +91,15 @@ export const NoteReader = <M>(
                 .on("click", options.onRestore)
                 .children("Restore note"),
         ),
-      h.h3.children("Markdown source"),
-      h.pre
-        .attr("aria-label", "Saved Markdown")
-        .class("note-body")
-        .children(note.body || "No content recorded."),
+      ),
+      options.mode === "source"
+        ? h.div.class("note-source-pane").children(
+            h.h3.children("Markdown source"),
+            h.pre
+              .attr("aria-label", "Saved Markdown")
+              .class("note-body")
+              .children(note.body || "No content recorded."),
+          )
+        : MarkdownBody(h, note.body),
     )
 }

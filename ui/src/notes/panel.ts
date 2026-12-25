@@ -26,6 +26,16 @@ const DebounceNoteFilters = Command.make(
     Effect.sleep("200 millis").pipe(Effect.as(Message.AppliedFilters({ seq }))),
 )
 
+const CopyNoteMarkdown = Command.make(
+  "CopyNoteMarkdown",
+  { args: { body: Schema.String } },
+  ({ body }) =>
+    Effect.tryPromise(() => navigator.clipboard.writeText(body)).pipe(
+      Effect.ignore,
+      Effect.as(Message.CopiedNote()),
+    ),
+)
+
 const changeState = Def.update(($, message) => {
   if (
     unavailable($.model) ||
@@ -67,6 +77,8 @@ export const NotesPanelNoDeps = Def.make({
       after: null,
       history: [],
       note: null,
+      readerMode: "rendered",
+      copied: false,
       loadingId: loadInitial ? initialNoteId : null,
       draft: null,
       saving: false,
@@ -265,6 +277,7 @@ export const NotesPanelNoDeps = Def.make({
       const step = $.evolve({
         loadingId: id,
         note: null,
+        copied: false,
         draft: null,
         error: null,
         notice: "",
@@ -282,7 +295,7 @@ export const NotesPanelNoDeps = Def.make({
     },
     ClosedReader: ($) => {
       if ($.model.saving) return $.model
-      const step = $.evolve({ note: null, draft: null })
+      const step = $.evolve({ note: null, draft: null, copied: false })
       return $.props.route === undefined
         ? step
         : step.run(
@@ -294,6 +307,14 @@ export const NotesPanelNoDeps = Def.make({
             ).pipe(Command.asNoop),
           )
     },
+    ClickedReaderMode: ($, { mode }) => $.evolve({ readerMode: mode }),
+    ClickedCopyNote: ($) =>
+      $.model.note === null
+        ? $.model
+        : $.evolve({ copied: true }).run(
+            CopyNoteMarkdown.make({ body: $.model.note.body }),
+          ),
+    CopiedNote: ($) => $.model,
     LoadedNote: ($, { id, note }) =>
       $.model.loadingId === id ? $.evolve({ loadingId: null, note }) : $.model,
     FailedLoad: ($, { id, reason }) =>
