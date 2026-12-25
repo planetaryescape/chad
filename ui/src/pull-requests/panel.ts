@@ -580,22 +580,14 @@ export const PullRequestsPanelNoDeps = Html.component({
       .attr("aria-label", "Open pull requests")
       .children(
         h.div.class("pull-filters").children(
-          AppToggleGroup(h, {
-            key: "pull-scopes",
-            value: state.scope,
-            ariaLabel: "Pull request scope",
-            className: "pull-scopes",
-            items: scopes,
-            onChange: (scope) =>
-              PullRequestsPanelMessage.ClickedScope({ scope }),
-          }),
-          h.div.class("read-toolbar pull-search").children(
-            h.label.children(
-              h.span.children("Title"),
+          h.div.class("pull-search").children(
+            h.label.class("search-field pull-search-input").children(
+              h.span.class("icon-search").attr("aria-hidden", "true"),
               h.input
                 .attr("type", "search")
+                .attr("aria-label", "Title")
                 .attr("maxlength", "120")
-                .attr("placeholder", "Search open pull requests")
+                .attr("placeholder", "Search open pull requests…")
                 .value(searchInput)
                 .on("input", ({ value }) =>
                   PullRequestsPanelMessage.UpdatedSearch({ value }),
@@ -604,11 +596,10 @@ export const PullRequestsPanelNoDeps = Html.component({
             AppAutocomplete(h, {
               key: "pull-repository-picker",
               props: {
-                label: "Repository",
                 ariaLabel: "Repository",
                 value: repositoryInput,
                 items: repositoryItems,
-                placeholder: "All repositories (search or owner/repo)",
+                placeholder: "All repositories",
                 emptyText:
                   "No loaded repository matches — type owner/repository to search GitHub",
                 maxLength: 240,
@@ -623,9 +614,27 @@ export const PullRequestsPanelNoDeps = Html.component({
             }),
             h.button
               .attr("type", "button")
+              .class("btn-ghost btn-icon pull-refresh-btn")
+              .attr("title", "Refresh pull requests")
               .disabled(waiting)
               .on("click", PullRequestsPanelMessage.ClickedRefresh())
-              .children(waiting ? "Refreshing…" : "Refresh pull requests"),
+              .children(
+                h.span.class("icon-refresh").attr("aria-hidden", "true"),
+                h.span
+                  .class("btn-icon-label")
+                  .children("Refresh pull requests"),
+              ),
+          ),
+          h.div.class("underline-tabs-bar pull-scopes-bar").children(
+            AppToggleGroup(h, {
+              key: "pull-scopes",
+              value: state.scope,
+              ariaLabel: "Pull request scope",
+              className: "underline-tabs pull-scopes",
+              items: scopes,
+              onChange: (scope) =>
+                PullRequestsPanelMessage.ClickedScope({ scope }),
+            }),
           ),
         ),
         (waiting || model.loadingMore) &&
