@@ -110,8 +110,7 @@ export const View = Def.view((h, model) => {
     view.search.trim() !== "" ||
     trimmedProject !== "" ||
     view.state !== "active"
-  const activeFilterCount =
-    (trimmedProject !== "" ? 1 : 0) + (view.state !== "active" ? 1 : 0)
+  const activeFilterCount = trimmedProject !== "" ? 1 : 0
   const ready =
     AsyncResult.isSuccess(h.queries.notes) && !h.queries.notes.waiting
   const disabled =
@@ -146,27 +145,23 @@ export const View = Def.view((h, model) => {
           .attr("aria-label", "Note filters")
           .on("submit", Message.SubmittedFilters())
           .children(
-            h.label.class("search").children(
-              h.span.class("notes-search-label").children("Search notes"),
-              h.span.class("notes-search-wrap").children(
-                h.span.class("notes-search-icon").attr("aria-hidden", "true"),
-                h.input
-                  .attr("type", "search")
-                  .attr("aria-label", "Search notes")
-                  .attr("placeholder", "Search notes…")
-                  .attr("maxlength", "200")
-                  .value(view.search)
-                  .disabled(model.saving || model.blocked)
-                  .on("input", ({ value }) =>
-                    Message.UpdatedSearch({ search: value }),
-                  ),
-              ),
+            h.label.class("search search-field").children(
+              h.span.class("icon-search").attr("aria-hidden", "true"),
+              h.input
+                .attr("type", "search")
+                .attr("aria-label", "Search notes")
+                .attr("placeholder", "Search notes…")
+                .attr("maxlength", "200")
+                .value(view.search)
+                .disabled(model.saving || model.blocked)
+                .on("input", ({ value }) =>
+                  Message.UpdatedSearch({ search: value }),
+                ),
             ),
             h.div.class("notes-filter-controls").children(
               AppAutocomplete(h, {
                 key: "notes-project-filter",
                 props: {
-                  label: "Filter by project",
                   ariaLabel: "Filter by project",
                   placeholder: "All projects",
                   emptyText:
@@ -184,41 +179,20 @@ export const View = Def.view((h, model) => {
                       : Message.UpdatedProject({ project: value }),
                 },
               }),
-              h.div.class("note-state-filter").children(
-                h.span.class("filter-label").children("Note state"),
-                AppToggleGroup<typeof Message.Type, typeof FilterState.Type>(
-                  h,
-                  {
-                    key: "note-state",
-                    value: view.state,
-                    ariaLabel: "Note state",
-                    disabled: model.saving || model.blocked,
-                    items: [
-                      { value: "active", label: "Active" },
-                      { value: "archived", label: "Archived" },
-                      { value: "all", label: "All" },
-                    ],
-                    onChange: (state) => Message.UpdatedState({ state }),
-                  },
-                ),
-              ),
-              h.div
-                .class("notes-filter-submit")
-                .children(
-                  h.button
-                    .attr("type", "submit")
-                    .disabled(disabled)
-                    .children("Apply note filters"),
-                ),
             ),
+            h.button
+              .attr("type", "submit")
+              .class("sr-only")
+              .disabled(disabled)
+              .children("Apply note filters"),
           ),
         h.div.class("actions").children(
           h.button
             .attr("type", "button")
             .class(
               activeFilterCount > 0
-                ? "notes-filter-toggle has-active"
-                : "notes-filter-toggle",
+                ? "btn-ghost notes-filter-toggle has-active"
+                : "btn-ghost notes-filter-toggle",
             )
             .attr("aria-expanded", String(model.filtersOpen))
             .attr(
@@ -229,7 +203,7 @@ export const View = Def.view((h, model) => {
             )
             .on("click", Message.ToggledFilters())
             .children(
-              h.span.class("notes-filter-icon").attr("aria-hidden", "true"),
+              h.span.class("icon-filter").attr("aria-hidden", "true"),
               activeFilterCount > 0 &&
                 h.span
                   .class("notes-filter-badge")
@@ -246,7 +220,11 @@ export const View = Def.view((h, model) => {
             .class(
               model.blocked
                 ? "notes-refresh-btn is-blocked"
-                : "notes-refresh-btn",
+                : "btn-ghost btn-icon notes-refresh-btn",
+            )
+            .attr(
+              "title",
+              model.blocked ? "Refresh notes & discard draft" : "Refresh notes",
             )
             .disabled(
               model.saving ||
@@ -255,15 +233,30 @@ export const View = Def.view((h, model) => {
             )
             .on("click", Message.ClickedRefresh())
             .children(
-              h.span.class("notes-refresh-icon").attr("aria-hidden", "true"),
+              h.span.class("icon-refresh").attr("aria-hidden", "true"),
               h.span
-                .class("notes-refresh-label")
+                .class(model.blocked ? "notes-refresh-label" : "btn-icon-label")
                 .children(
                   model.blocked
                     ? "Refresh notes & discard draft"
                     : "Refresh notes",
                 ),
             ),
+        ),
+        h.div.class("underline-tabs-bar notes-state-bar").children(
+          AppToggleGroup<typeof Message.Type, typeof FilterState.Type>(h, {
+            key: "note-state",
+            className: "underline-tabs",
+            value: view.state,
+            ariaLabel: "Note state",
+            disabled: model.saving || model.blocked,
+            items: [
+              { value: "active", label: "Active" },
+              { value: "archived", label: "Archived" },
+              { value: "all", label: "All" },
+            ],
+            onChange: (state) => Message.UpdatedState({ state }),
+          }),
         ),
         hasFilters &&
           h.div
