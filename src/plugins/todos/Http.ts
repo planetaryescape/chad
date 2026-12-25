@@ -296,6 +296,19 @@ export const start = Effect.fnUntraced(function* (options: Options) {
     ) {
       return yield* dashboard(pathname)
     }
+    if (pathname === "/api/memory" || pathname.startsWith("/api/memory/")) {
+      return HttpServerResponse.jsonUnsafe(
+        { error: { reason: "not_configured" } },
+        {
+          status: 503,
+          headers: {
+            "cache-control": "private, no-store",
+            "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer",
+          },
+        },
+      )
+    }
     return yield* app.pipe(
       Effect.catchTag("HttpServerError", (error) =>
         Effect.succeed(

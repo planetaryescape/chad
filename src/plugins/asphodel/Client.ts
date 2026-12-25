@@ -81,6 +81,185 @@ export const Kept = Schema.Struct({ kept: ids, unknown: ids })
 /** `POST /v1/banks/{bank}/unkeep`. */
 export const Unkept = Schema.Struct({ unkept: ids, unknown: ids })
 
+/** `POST /v1/banks/{bank}/documents/remove`. */
+export const DocumentRemoved = Schema.Struct({
+  document_id: Schema.String,
+  sources: ids,
+  forgotten: ids,
+  dequeued: Schema.Number,
+})
+
+/** `POST /v1/banks/{bank}/memories/{id}/retract`. */
+export const Retracted = Schema.Struct({
+  memory: Schema.String,
+  retracted_at: Schema.String,
+  reopened: ids,
+})
+
+/** `POST /v1/banks/{bank}/memories/{id}/end`. */
+export const Ended = Schema.Struct({
+  memory: Schema.String,
+  ended_at: Schema.String,
+})
+
+/** `POST /v1/banks/{bank}/memories/{id}/reopen`. */
+export const Reopened = Schema.Struct({
+  memory: Schema.String,
+})
+
+export const PurgeState = Schema.Literals(["unchecked", "running", "paused"])
+
+export const LlmRetrying = Schema.Struct({
+  caller: Schema.String,
+  since: Schema.String,
+  attempts: Schema.Number,
+  error: Schema.String,
+})
+
+export const BankStatus = Schema.Struct({
+  queued: Schema.Number,
+  failed_chunks: Schema.Number,
+  failed_refreshes: Schema.Number,
+})
+
+/** `GET /v1/status`. */
+export const Status = Schema.Struct({
+  version: Schema.String,
+  attention: Schema.Array(Schema.String),
+  purge: Schema.Struct({ state: PurgeState }),
+  banks: Schema.Record(Schema.String, BankStatus),
+  last_sweep: Schema.NullOr(Schema.Struct({ completed_at: Schema.String })),
+  last_backup_at: Schema.NullOr(Schema.String),
+  llm_retrying: Schema.Array(LlmRetrying),
+})
+
+/** `GET /v1/config`. */
+export const DaemonConfig = Schema.Struct({
+  version: Schema.String,
+  purge: Schema.Struct({ state: PurgeState }),
+  llm: Schema.NullOr(
+    Schema.Struct({
+      logged_in: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  fake_llm: Schema.optionalKey(Schema.Boolean),
+})
+
+export const StatusCounts = Schema.Struct({
+  live: Schema.Number,
+  superseded: Schema.Number,
+  ended: Schema.Number,
+  retracted: Schema.Number,
+  forgetting: Schema.Number,
+})
+
+export const BankOverview = Schema.Struct({
+  name: Schema.String,
+  turns: Schema.Number,
+  memories: StatusCounts,
+  kept: Schema.Number,
+  sources: Schema.Struct({
+    turns: Schema.Number,
+    documents: Schema.Number,
+  }),
+})
+
+/** `GET /v1/banks`. */
+export const Banks = Schema.Struct({
+  banks: Schema.Array(BankOverview),
+})
+
+export const Model = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  question: Schema.String,
+  entity: Schema.NullOr(Schema.String),
+  enabled: Schema.Boolean,
+  answer: Schema.NullOr(Schema.String),
+  cites: Schema.Array(Schema.String),
+  last_refreshed_at: Schema.NullOr(Schema.String),
+  last_error: Schema.NullOr(Schema.String),
+  last_error_at: Schema.NullOr(Schema.String),
+})
+
+/** `GET /v1/banks/{bank}/models`. */
+export const ModelList = Schema.Struct({
+  models: Schema.Array(Model),
+})
+
+export const MemoryKind = Schema.Literals([
+  "fact",
+  "event",
+  "state",
+  "task",
+  "recurring",
+])
+
+export const MemoryStatus = Schema.Literals([
+  "live",
+  "superseded",
+  "ended",
+  "retracted",
+  "forgetting",
+])
+
+export const SourceKind = Schema.Literals(["turn", "document"])
+
+export const Significance = Schema.Struct({
+  extracted: Schema.String,
+  owner: Schema.NullOr(Schema.String),
+  effective: Schema.String,
+  value: Schema.Number,
+})
+
+export const MemorySummary = Schema.Struct({
+  id: Schema.String,
+  sentence: Schema.String,
+  kind: MemoryKind,
+  phase: Schema.NullOr(Schema.String),
+  status: MemoryStatus,
+  significance: Significance,
+  observed_at: Schema.String,
+  created_at: Schema.String,
+  source: Schema.String,
+  source_kind: SourceKind,
+  document_id: Schema.NullOr(Schema.String),
+  session_id: Schema.NullOr(Schema.String),
+  superseded_by: Schema.NullOr(Schema.String),
+  ended_by: Schema.NullOr(Schema.String),
+  strength: Schema.NullOr(Schema.Number),
+  recallable: Schema.Boolean,
+})
+export type MemorySummary = typeof MemorySummary.Type
+
+/** `GET /v1/banks/{bank}/memories`. */
+export const MemoryPage = Schema.Struct({
+  memories: Schema.Array(MemorySummary),
+  next_cursor: Schema.NullOr(Schema.String),
+})
+
+export const Gone = Schema.Struct({
+  reason: Schema.String,
+})
+
+export const SourceSummary = Schema.Struct({
+  id: Schema.String,
+  document_id: Schema.NullOr(Schema.String),
+  observed_at: Schema.String,
+  ingested_at: Schema.String,
+  chunks: Schema.Number,
+  queued: Schema.Number,
+  failed: Schema.Number,
+  memories: Schema.Number,
+  gone: Schema.NullOr(Gone),
+})
+
+/** `GET /v1/banks/{bank}/sources`. */
+export const SourcePage = Schema.Struct({
+  sources: Schema.Array(SourceSummary),
+  next_cursor: Schema.NullOr(Schema.String),
+})
+
 /** `POST /v1/banks/{bank}/sessions/{id}/clear` answers 204 with no body, so nothing is read. */
 export const NoContent = Schema.Unknown
 

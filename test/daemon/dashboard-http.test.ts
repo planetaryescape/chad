@@ -203,6 +203,7 @@ test("browser identity is opt-in, host/origin guarded and never authorizes MCP; 
           "/activity",
           "/host",
           "/sentry",
+          "/memory",
           "/pull-requests",
           "/pull-requests/team/app/12",
         ]) {
@@ -220,11 +221,29 @@ test("browser identity is opt-in, host/origin guarded and never authorizes MCP; 
           "/api/activity",
           "/api/host",
           "/api/sentry",
+          "/api/memory",
+          "/api/memory/add",
         ]) {
           expect(
             (yield* send(port, route, { host: "todos.local" })).status,
           ).toBe(401)
         }
+        const memoryUnconfigured = yield* send(port, "/api/memory")
+        expect(memoryUnconfigured.status).toBe(503)
+        expect(memoryUnconfigured.text).toBe(
+          '{"error":{"reason":"not_configured"}}',
+        )
+        const memoryActionUnconfigured = yield* send(
+          port,
+          "/api/memory/add",
+          { ...browser, origin, "content-type": "application/json" },
+          "POST",
+          "{}",
+        )
+        expect(memoryActionUnconfigured.status).toBe(503)
+        expect(memoryActionUnconfigured.text).toBe(
+          '{"error":{"reason":"not_configured"}}',
+        )
         expect(
           (yield* send(port, "/api/todos", {
             ...browser,

@@ -19,6 +19,7 @@ import { KeyValueStore } from "effect/persistence"
 import * as Plugin from "../../Plugin.ts"
 import * as Session from "../../Session.ts"
 import * as Client from "./Client.ts"
+import * as Projection from "./Projection.ts"
 
 /** The major version of the daemon this plugin was written for. Another one only gets a warning. */
 const daemonMajor = "0"
@@ -56,6 +57,9 @@ class Asphodel extends Context.Service<Asphodel>()("asphodel/Asphodel", {
       ),
       timezone: Config.option(Config.String("timezone")),
       ingest: Config.Boolean("ingest").pipe(Config.withDefault(true)),
+      dashboardSync: Config.Boolean("dashboardSync").pipe(
+        Config.withDefault(true),
+      ),
     })
     // The setting, else the owner's timezone as chad has it.
     const timezone =
@@ -187,6 +191,16 @@ class Asphodel extends Context.Service<Asphodel>()("asphodel/Asphodel", {
       )
     }
 
+    const projection = Projection.make({
+      name,
+      bankName: config.bank,
+      timezone,
+      store,
+      ensureBank,
+      ok: client.ok,
+      bank,
+    })
+
     return {
       name,
       config,
@@ -195,6 +209,8 @@ class Asphodel extends Context.Service<Asphodel>()("asphodel/Asphodel", {
       spoolTurn,
       replaySpool,
       isOwnerTurn,
+      collectSnapshot: projection.collectSnapshot,
+      processCommands: projection.processCommands,
       /**
        * The system prompt block each session was given, by session id. Kept in the store so a restart or a reload of
        * the plugin does not fetch a second block for a session that already has one.
@@ -514,6 +530,26 @@ const SpoolReplay = Plugin.background(
   }),
 )
 
+const SnapshotSync = Plugin.background(
+  Effect.gen(function* () {
+    const asphodel = yield* Asphodel
+    if (!asphodel.config.dashboardSync) return
+    yield* asphodel.collectSnapshot.pipe(
+      Effect.repeat(Schedule.spaced("30 seconds")),
+    )
+  }),
+)
+
+const CommandPoll = Plugin.background(
+  Effect.gen(function* () {
+    const asphodel = yield* Asphodel
+    if (!asphodel.config.dashboardSync) return
+    yield* asphodel.processCommands.pipe(
+      Effect.repeat(Schedule.spaced("5 seconds")),
+    )
+  }),
+)
+
 const plugin = Layer.mergeAll(
   MemoryTools,
   PromptChunk,
@@ -521,6 +557,8 @@ const plugin = Layer.mergeAll(
   SyncTurn,
   SessionSwitch,
   SpoolReplay,
+  SnapshotSync,
+  CommandPoll,
 )
 
 export default plugin.pipe(Layer.provide(Asphodel.layer), Plugin.make)

@@ -3,11 +3,13 @@ import type { ChatThread } from "effect/chat"
 import { HttpClient } from "effect/http"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { expect, test } from "vitest"
 import type { Entry } from "../../dist/daemon/Plugins.js"
 import * as Plugin from "../../dist/Plugin.js"
 import * as Messages from "../../dist/Messages.js"
 import asphodel from "../../dist/plugins/asphodel/index.js"
+import * as Projection from "../../dist/plugins/asphodel/Projection.js"
 import { Turns } from "../../dist/Turns.js"
 import * as Daemon from "../fixtures/asphodel/daemon.ts"
 import { applied, write } from "../support/applied.ts"
@@ -18,7 +20,11 @@ import { type Call, results, runs } from "../support/model.ts"
 import { eventually, rows, says, sessions } from "../support/owner.ts"
 
 /** The plugin's settings, with the owner `local:owner` and the suite's timezone `Pacific/Auckland`. */
-const settings = { url: "http://asphodel:7720", ownerName: "Tim" }
+const settings = {
+  url: "http://asphodel:7720",
+  ownerName: "Tim",
+  dashboardSync: false,
+}
 
 /** `chad.json` with the bundled plugin turned on with `settings`. */
 const turnedOn = (options: Record<string, unknown>) =>
@@ -375,4 +381,229 @@ test("a session that starts while the asphodel daemon is down: three refused req
   expect(recovered[1]?.body).toMatchObject({ user_text: "and Monday?" })
   expect(recovered[2]?.body).toMatchObject({ user_text: "and Sunday?" })
   expect(keys(running)).toEqual([`block/${session}`])
+})
+
+const kvRead = (running: Scenario, key: string): string | undefined => {
+  const found = rows(
+    running,
+    `SELECT value FROM plugin_kv_asphodel WHERE id = '${key.replaceAll("'", "''")}'`,
+  )
+  const value = found[0]?.["value"]
+  if (typeof value === "string") return value
+  if (value instanceof Uint8Array) return new TextDecoder().decode(value)
+  return undefined
+}
+
+const kvWrite = (running: Scenario, key: string, value: string): void => {
+  const database = new DatabaseSync(join(running.data, "db/chad.db"), {
+    timeout: 5_000,
+  })
+  try {
+    database
+      .prepare(
+        "INSERT INTO plugin_kv_asphodel (id, value, value_type) VALUES (?, ?, 0) ON CONFLICT(id) DO UPDATE SET value = excluded.value, value_type = excluded.value_type",
+      )
+      .run(key, new TextEncoder().encode(value))
+  } finally {
+    database.close()
+  }
+}
+
+test("dashboardSync publishes snapshots into plugin_kv_asphodel and executes queued commands with sanitized results and immediate snapshot refresh", async () => {
+  const directory = fresh()
+  applied(join(directory, "data", "repo"), {
+    "chad.json": turnedOn({
+      url: "http://asphodel:7720",
+      ownerName: "Tim",
+      dashboardSync: true,
+    }),
+  })
+  const { daemon, clock, entry } = faked()
+  daemon.state.memoryPageSize = 1
+  const running = await scenario({ directory, plugins: [entry] })
+  await sent(daemon, 9)
+
+  const initialRaw = await eventually(
+    () => kvRead(running, Projection.snapshotKey),
+    (value) => value !== undefined,
+  )
+  const initial = JSON.parse(initialRaw!) as Projection.RawMemorySnapshot
+  expect(initial).toMatchObject({
+    version: 1,
+    bank: "chad",
+    health: {
+      ready: true,
+      version: "0.1.0",
+      queued: 0,
+      failedChunks: 0,
+      failedRefreshes: 0,
+      attention: [],
+      llmRetrying: [],
+      llmConfigured: true,
+      purgeState: "running",
+      lastSweepAt: "2026-12-25T00:00:00Z",
+      lastBackupAt: null,
+    },
+    counts: {
+      live: 2,
+      ended: 0,
+      retracted: 0,
+      superseded: 0,
+      forgetting: 0,
+      kept: 1,
+      turns: 2,
+      documents: 1,
+    },
+  })
+  expect(initial.models).toHaveLength(1)
+  expect(initial.models[0]).toMatchObject({
+    id: "model-1",
+    name: "profile",
+    lastRefreshedAt: "2026-12-25T01:00:00Z",
+  })
+  // Pagination fetched both memories across 2 pages (memoryPageSize = 1).
+  expect(initial.memories.map((memory) => memory.id)).toEqual(["m1", "m2"])
+  expect(initial.documents).toMatchObject([
+    { id: "src-doc-1", documentId: "seed-doc", gone: null },
+  ])
+  daemon.take()
+
+  // Enqueue commands covering AddMemory, KeepMemory, RetractMemory, ForgetMemory, SyncNote, UnsyncNote, and a failure.
+  const commands: ReadonlyArray<Projection.MemoryCommand> = [
+    {
+      _tag: "AddMemory",
+      id: "cmd-add",
+      createdAt: 1000,
+      documentId: "manual:1",
+      text: "Prefers black coffee.",
+      referenceDate: "2026-12-25",
+      project: "personal",
+    },
+    {
+      _tag: "KeepMemory",
+      id: "cmd-keep",
+      createdAt: 1001,
+      memoryId: "m1",
+    },
+    {
+      _tag: "RetractMemory",
+      id: "cmd-retract",
+      createdAt: 1002,
+      memoryId: "m2",
+    },
+    {
+      _tag: "ForgetMemory",
+      id: "cmd-forget",
+      createdAt: 1003,
+      memoryId: "m1",
+    },
+    {
+      _tag: "SyncNote",
+      id: "cmd-sync-note",
+      createdAt: 1004,
+      noteId: "note-42",
+      title: "Architecture",
+      body: "Use Effect v4.",
+      project: "chad",
+      updatedAt: Date.parse("2026-12-24T23:30:00Z"),
+    },
+    {
+      _tag: "UnsyncNote",
+      id: "cmd-unsync-note",
+      createdAt: 1005,
+      noteId: "note-42",
+    },
+    {
+      _tag: "RetractMemory",
+      id: "cmd-missing",
+      createdAt: 1006,
+      memoryId: "missing-secret-id",
+    },
+  ]
+  kvWrite(
+    running,
+    Projection.commandsKey,
+    JSON.stringify({ version: 1, commands }),
+  )
+  clock.advance("6 seconds")
+
+  const resultsRaw = await eventually(
+    () => kvRead(running, Projection.resultsKey),
+    (value) => value !== undefined,
+  )
+  const parsedResults = JSON.parse(resultsRaw!) as {
+    version: number
+    results: ReadonlyArray<Projection.MemoryCommandResult>
+  }
+  expect(parsedResults.version).toBe(1)
+  expect(
+    parsedResults.results.map(({ id, status, error }) => ({
+      id,
+      status,
+      error,
+    })),
+  ).toEqual([
+    { id: "cmd-add", status: "applied", error: null },
+    { id: "cmd-keep", status: "applied", error: null },
+    { id: "cmd-retract", status: "applied", error: null },
+    { id: "cmd-forget", status: "applied", error: null },
+    { id: "cmd-sync-note", status: "applied", error: null },
+    { id: "cmd-unsync-note", status: "applied", error: null },
+    { id: "cmd-missing", status: "failed", error: "daemon_error_404" },
+  ])
+  expect(resultsRaw).not.toContain("missing-secret-id")
+
+  const refreshedRaw = await eventually(
+    () => kvRead(running, Projection.snapshotKey),
+    (value) =>
+      value !== undefined &&
+      (JSON.parse(value) as Projection.RawMemorySnapshot).counts.retracted ===
+        1,
+  )
+  const refreshed = JSON.parse(refreshedRaw!) as Projection.RawMemorySnapshot
+  expect(refreshed.counts).toMatchObject({
+    live: 0,
+    retracted: 1,
+    forgetting: 1,
+    documents: 2,
+  })
+  expect(
+    refreshed.documents.map((doc) => ({
+      documentId: doc.documentId,
+      gone: doc.gone,
+    })),
+  ).toEqual([
+    { documentId: "chad-note:note-42", gone: "removed" },
+    { documentId: "manual:1", gone: null },
+    { documentId: "seed-doc", gone: null },
+  ])
+
+  const executed = daemon.take()
+  expect(executed.slice(0, 7).map(route)).toEqual([
+    "POST /documents",
+    "POST /keep",
+    "POST /memories/m2/retract",
+    "POST /forget",
+    "POST /documents",
+    "POST /documents/remove",
+    "POST /memories/missing-secret-id/retract",
+  ])
+  expect(executed[0]?.body).toEqual({
+    document_id: "manual:1",
+    text: "Project: personal\n\nPrefers black coffee.",
+    reference_date: "2026-12-25",
+    reference_date_exact: true,
+    timezone: "Pacific/Auckland",
+  })
+  expect(executed[4]?.body).toEqual({
+    document_id: "chad-note:note-42",
+    text: "# Architecture\nProject: chad\n\nUse Effect v4.",
+    // 2026-12-24T23:30:00Z is 2026-12-25 in Pacific/Auckland (UTC+13)
+    reference_date: "2026-12-25",
+    reference_date_exact: true,
+    timezone: "Pacific/Auckland",
+  })
+  expect(executed[5]?.body).toEqual({
+    document_id: "chad-note:note-42",
+  })
 })

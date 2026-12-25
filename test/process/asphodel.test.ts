@@ -17,7 +17,7 @@ test("a turn that a kill cut after its prefetch is resumed with no second prefet
   const fake = Daemon.make()
   const url = await serve(fake)
   const running = await daemon({
-    asphodel: { settings: { url, ownerName: "Tim" } },
+    asphodel: { settings: { url, ownerName: "Tim", dashboardSync: false } },
   })
   const { fakes } = running
   await fakes.model.script([
