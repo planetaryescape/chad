@@ -1,6 +1,13 @@
 import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
-import { Checkbox, Select, SelectItem, ToggleGroup } from "@effect/ui-kit"
+import {
+  Autocomplete,
+  AutocompleteItem,
+  Checkbox,
+  Select,
+  SelectItem,
+  ToggleGroup,
+} from "@effect/ui-kit"
 import { Schema } from "effect"
 import "./kit.css"
 
@@ -194,3 +201,136 @@ export const AppCheckbox = <M>(
             .children(checkbox.checked ? "✓" : ""),
         ),
   })
+
+const AutocompleteEvents = UiSchema.TaggedEnum({
+  Updated: { value: Schema.String, picked: Schema.Boolean },
+})
+
+const AutocompleteMessage = UiSchema.TaggedEnum({
+  Opened: {},
+  Closed: {},
+  Updated: { value: Schema.String, picked: Schema.Boolean },
+})
+
+export const AppAutocomplete = Html.component({
+  name: "AppAutocomplete",
+  props: Schema.Struct({
+    value: Schema.String,
+    items: Schema.Array(AutocompleteItem),
+    label: Schema.optionalKey(Schema.String),
+    ariaLabel: Schema.optionalKey(Schema.String),
+    placeholder: Schema.optionalKey(Schema.String),
+    emptyText: Schema.optionalKey(Schema.String),
+    maxLength: Schema.optionalKey(Schema.Int),
+    invalid: Schema.optionalKey(Schema.Boolean),
+    disabled: Schema.optionalKey(Schema.Boolean),
+  }),
+  model: Schema.Struct({
+    open: Schema.Boolean,
+  }),
+  message: AutocompleteMessage,
+  events: AutocompleteEvents,
+}).make({
+  init: () => ({ open: false }),
+  update: {
+    Opened: ($) => ($.props.disabled ? $.model : $.evolve({ open: true })),
+    Closed: ($) => $.evolve({ open: false }),
+    Updated: ($, { value, picked }) =>
+      $.evolve({ open: picked ? false : $.model.open }).emit(
+        AutocompleteEvents.Updated({ value, picked }),
+      ),
+  },
+  view: (h, model) => {
+    const props = h.props
+    return Autocomplete(h, {
+      props: {
+        open: model.open,
+        value: props.value,
+        items: props.items,
+        ...(props.disabled !== undefined ? { disabled: props.disabled } : {}),
+        openOnInputClick: true,
+        autoHighlight: true,
+        side: "bottom",
+        align: "start",
+        sideOffset: 4,
+      },
+      onEmit: {
+        RequestedOpen: () => AutocompleteMessage.Opened(),
+        RequestedClose: () => AutocompleteMessage.Closed(),
+        Updated: ({ value, reason }) =>
+          AutocompleteMessage.Updated({
+            value,
+            picked:
+              reason === "item-press" ||
+              reason === "clear-press" ||
+              reason === "input-clear",
+          }),
+        Highlighted: () => undefined,
+        Settled: () => undefined,
+      },
+      view: (autocomplete) => {
+        const inputLabel = props.ariaLabel ?? props.label
+        let input = autocomplete.input(h.input.class("kit-combobox-input"))
+        if (inputLabel !== undefined)
+          input = input.attr("aria-label", inputLabel)
+        if (props.placeholder !== undefined)
+          input = input.attr("placeholder", props.placeholder)
+        if (props.maxLength !== undefined)
+          input = input.attr("maxlength", String(props.maxLength))
+        if (props.invalid !== undefined)
+          input = input.attr("aria-invalid", String(props.invalid))
+        let list = autocomplete.list(h.div.class("kit-combobox-list"))
+        if (inputLabel !== undefined)
+          list = list.attr("aria-label", `${inputLabel} options`)
+        return h.div.class("kit-combobox").children(
+          props.label !== undefined &&
+            h.div.class("kit-select-label").children(props.label),
+          autocomplete.inputGroup(h.div.class("kit-combobox-group")).children(
+            input,
+            autocomplete
+              .clear({
+                element: h.button
+                  .class("kit-combobox-clear")
+                  .attr("aria-label", "Clear"),
+              })
+              ?.children("×"),
+            autocomplete
+              .trigger(
+                h.button
+                  .class("kit-combobox-trigger")
+                  .attr("aria-label", "Toggle options"),
+              )
+              .children(
+                autocomplete
+                  .icon(h.span.class("kit-select-icon"))
+                  .children("▾"),
+              ),
+          ),
+          autocomplete
+            .positioner(h.div.class("kit-select-positioner"))
+            .children(
+              autocomplete.popup(h.div.class("kit-select-popup")).children(
+                autocomplete
+                  .empty(h.div.class("kit-combobox-empty"))
+                  .children(props.emptyText ?? "No matching options"),
+                list.children(
+                  autocomplete.items.map(({ label, value }) =>
+                    autocomplete
+                      .item({
+                        element: h.div.class("kit-select-item"),
+                        value,
+                      })
+                      .children(
+                        h.span.class("kit-select-item-text").children(label),
+                        props.value === value &&
+                          h.span.class("kit-select-check").children("✓"),
+                      ),
+                  ),
+                ),
+              ),
+            ),
+        )
+      },
+    })
+  },
+})

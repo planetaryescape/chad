@@ -74,6 +74,7 @@ export const NotesPanelNoDeps = Def.make({
       filterSeq: 0,
       pendingFilter: false,
       state: $.props.route?.search.state ?? "active",
+      knownProjects: project !== "" ? [project] : [],
       after: null,
       history: [],
       note: null,
@@ -115,6 +116,33 @@ export const NotesPanelNoDeps = Def.make({
         pendingFilter: true,
         error: null,
       }).run(DebounceNoteFilters.make({ seq }))
+    },
+    PickedProject: ($, { project }) => {
+      if (unavailable($.model)) return $.model
+      const input = noteInputState($.props, $.model)
+      const search = input.search.trim()
+      const clean = project.trim()
+      const step = $.evolve({
+        search,
+        project: clean,
+        appliedSearch: search,
+        appliedProject: clean,
+        filterSeq: $.model.filterSeq + 1,
+        pendingFilter: false,
+        after: null,
+        history: [],
+        error: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { q: search, project: clean, state: input.state },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
     },
     ClickedProjectPill: ($, { project }) => {
       if (unavailable($.model)) return $.model
@@ -422,12 +450,25 @@ export const NotesPanelNoDeps = Def.make({
         : step.run(RefreshNotes.make({}))
     },
     ChangedNotes: ($) => {
+      const projects = new Set($.model.knownProjects)
+      if (AsyncResult.isSuccess($.queries.notes)) {
+        for (const note of $.queries.notes.value.notes) {
+          if (note.project !== null && note.project !== "") {
+            projects.add(note.project)
+          }
+        }
+      }
+      const knownProjects = [...projects].sort((a, b) => a.localeCompare(b))
       if (
         $.model.reconciling &&
         AsyncResult.isFailure($.queries.notes) &&
         !$.queries.notes.waiting
       )
-        return $.evolve({ retained: $.queries.notes, reconciling: false })
+        return $.evolve({
+          retained: $.queries.notes,
+          reconciling: false,
+          knownProjects,
+        })
       if (
         !$.model.reconciling ||
         $.queries.notes.waiting ||
@@ -435,9 +476,11 @@ export const NotesPanelNoDeps = Def.make({
       )
         return $.evolve({
           retained: retainedResult($.queries.notes, $.model.retained),
+          knownProjects,
         })
       return $.evolve({
         retained: $.queries.notes,
+        knownProjects,
         blocked: false,
         reconciling: false,
         draft: null,

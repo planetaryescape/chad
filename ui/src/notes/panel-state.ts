@@ -11,6 +11,7 @@ import { Draft, isValidIdentifier } from "./draft.ts"
 export const Message = UiSchema.TaggedEnum({
   UpdatedSearch: { search: Schema.String },
   UpdatedProject: { project: Schema.String },
+  PickedProject: { project: Schema.String },
   ClickedProjectPill: { project: Schema.String },
   UpdatedState: { state: FilterState },
   AppliedFilters: { seq: Schema.Natural },
@@ -53,6 +54,7 @@ export const Model = Schema.Struct({
   filterSeq: Schema.Natural,
   pendingFilter: Schema.Boolean,
   state: FilterState,
+  knownProjects: Schema.Array(Schema.String),
   after: Schema.NullOr(Schema.String),
   history: Schema.Array(Schema.NullOr(Schema.String)),
   note: Schema.NullOr(Note),

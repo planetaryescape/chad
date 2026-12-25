@@ -42,8 +42,9 @@
   align-items: end;
   flex-wrap: wrap;
 }
-.pull-search label {
-  flex: 1 1 200px;
+.pull-search label,
+.pull-search .kit-combobox {
+  flex: 1 1 220px;
 }
 .pull-search input {
   width: 100%;

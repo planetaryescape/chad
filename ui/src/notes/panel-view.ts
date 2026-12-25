@@ -1,7 +1,7 @@
 import { failureText, type FilterState, type Page } from "#domain/note"
 import { Option } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { AppToggleGroup } from "../components/kit.ts"
+import { AppAutocomplete, AppToggleGroup } from "../components/kit.ts"
 import { plainExcerpt } from "../components/plain-excerpt.ts"
 import { Timestamp } from "../components/timestamp.ts"
 import { retainedResult } from "../lifecycle/refresh.ts"
@@ -107,6 +107,19 @@ export const View = Def.view((h, model) => {
     AsyncResult.isSuccess(h.queries.notes) && !h.queries.notes.waiting
   const disabled =
     !ready || model.saving || model.blocked || model.loadingId !== null
+  const currentResult = retainedResult(h.queries.notes, model.retained)
+  const projectSet = new Set(model.knownProjects)
+  if (AsyncResult.isSuccess(currentResult)) {
+    for (const note of currentResult.value.notes) {
+      if (note.project !== null && note.project !== "") {
+        projectSet.add(note.project)
+      }
+    }
+  }
+  if (view.project.trim() !== "") projectSet.add(view.project.trim())
+  const projectItems = [...projectSet]
+    .sort((a, b) => a.localeCompare(b))
+    .map((project) => ({ value: project, label: project }))
   return h.section
     .class("notes-panel")
     .attr("aria-label", "Saved notes")
@@ -130,19 +143,26 @@ export const View = Def.view((h, model) => {
                   Message.UpdatedSearch({ search: value }),
                 ),
             ),
-            h.label.children(
-              h.span.children("Filter by project"),
-              h.input
-                .attr("aria-label", "Filter by project")
-                .attr("placeholder", "Project")
-                .attr("maxlength", "128")
-                .attr("aria-invalid", String(!validProject))
-                .value(view.project)
-                .disabled(model.saving || model.blocked)
-                .on("input", ({ value }) =>
-                  Message.UpdatedProject({ project: value }),
-                ),
-            ),
+            AppAutocomplete(h, {
+              key: "notes-project-filter",
+              props: {
+                label: "Filter by project",
+                ariaLabel: "Filter by project",
+                placeholder: "All projects",
+                emptyText: "No loaded project matches — press Enter to search",
+                maxLength: 128,
+                invalid: !validProject,
+                value: view.project,
+                items: projectItems,
+                disabled: model.saving || model.blocked,
+              },
+              onEmit: {
+                Updated: ({ value, picked }) =>
+                  picked
+                    ? Message.PickedProject({ project: value })
+                    : Message.UpdatedProject({ project: value }),
+              },
+            }),
             h.div.class("note-state-filter").children(
               h.span.class("filter-label").children("Note state"),
               AppToggleGroup<typeof Message.Type, typeof FilterState.Type>(h, {

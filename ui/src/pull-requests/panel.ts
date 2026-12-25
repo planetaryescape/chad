@@ -14,7 +14,7 @@ import { Html } from "@effect/ui/html"
 import { Effect, Layer, Option, Ref, Schema } from "effect"
 import { HttpClient } from "effect/http"
 import { AsyncResult } from "effect/reactivity"
-import { AppToggleGroup } from "../components/kit.ts"
+import { AppAutocomplete, AppToggleGroup } from "../components/kit.ts"
 import { retainedResult } from "../lifecycle/refresh.ts"
 import { AppRoute, PullRequestsRoute } from "../routes.ts"
 import { PullRequestFailure } from "./failure.ts"
@@ -163,6 +163,7 @@ export const PullRequestsPanelNoDeps = Html.component({
     streamedPages: Schema.Natural,
     loadingMore: Schema.Boolean,
     loadMoreError: Schema.NullOr(GitHubReadFailure),
+    knownRepositories: Schema.Array(Schema.String),
   }),
   message: PullRequestsPanelMessage,
   queries: {
@@ -199,13 +200,24 @@ export const PullRequestsPanelNoDeps = Html.component({
     streamedPages: 0,
     loadingMore: false,
     loadMoreError: null,
+    knownRepositories:
+      $.props.route.search.repository !== ""
+        ? [$.props.route.search.repository]
+        : [],
   }),
   update: {
     ChangedRequests: ($) => {
       const key = queryKeyOf($.props.route)
       const resetStream = $.model.streamKey !== key
+      const repos = new Set($.model.knownRepositories)
+      if (AsyncResult.isSuccess($.queries.requests)) {
+        for (const pr of $.queries.requests.value.requests) {
+          repos.add(pr.repository)
+        }
+      }
       return $.evolve({
         retained: retainedResult($.queries.requests, $.model.retained),
+        knownRepositories: [...repos].sort((a, b) => a.localeCompare(b)),
         ...(resetStream
           ? {
               streamKey: key,
@@ -264,9 +276,11 @@ export const PullRequestsPanelNoDeps = Html.component({
     },
     AppliedFilters: ($, { seq }) => {
       if (seq !== $.model.filterSeq || !$.model.pendingFilter) return $.model
+      const repoDraft = $.model.repositoryDraft.trim()
+      const applyRepo = repositoryValid(repoDraft)
       return $.evolve({
         history: [],
-        pendingFilter: false,
+        pendingFilter: !applyRepo,
         extraRequests: [],
         streamNext: null,
         streamedPages: 0,
@@ -275,7 +289,7 @@ export const PullRequestsPanelNoDeps = Html.component({
       }).run(
         Router.patchSearch(AppRoute, $.props.route, {
           q: $.model.searchDraft,
-          repository: $.model.repositoryDraft,
+          ...(applyRepo ? { repository: repoDraft } : {}),
           after: undefined,
           page: undefined,
         }).pipe(Command.asNoop),
@@ -346,6 +360,8 @@ export const PullRequestsPanelNoDeps = Html.component({
     },
     LoadedMore: ($, { key, page }) => {
       if (key !== queryKeyOf($.props.route)) return $.model
+      const repos = new Set($.model.knownRepositories)
+      for (const pr of page.requests) repos.add(pr.repository)
       return $.evolve({
         streamKey: key,
         extraRequests: mergePullRequests($.model.extraRequests, page.requests),
@@ -353,6 +369,7 @@ export const PullRequestsPanelNoDeps = Html.component({
         streamedPages: $.model.streamedPages + 1,
         loadingMore: false,
         loadMoreError: null,
+        knownRepositories: [...repos].sort((a, b) => a.localeCompare(b)),
       })
     },
     FailedLoadMore: ($, { key, reason }) => {
@@ -542,6 +559,22 @@ export const PullRequestsPanelNoDeps = Html.component({
         },
       )
 
+    const repositoryItems = [
+      ...new Set([
+        ...model.knownRepositories,
+        ...(state.repository !== "" ? [state.repository] : []),
+      ]),
+    ]
+      .sort((a, b) => a.localeCompare(b))
+      .map((repository) => ({ value: repository, label: repository }))
+    const repoSearchActive =
+      repositoryInput.trim() !== "" && !repositoryValid(repositoryInput.trim())
+    const hasMatchingRepoSuggestion =
+      repoSearchActive &&
+      repositoryItems.some((item) =>
+        item.label.toLowerCase().includes(repositoryInput.trim().toLowerCase()),
+      )
+
     return h.section
       .class("read-panel pull-panel")
       .attr("aria-label", "Open pull requests")
@@ -568,18 +601,26 @@ export const PullRequestsPanelNoDeps = Html.component({
                   PullRequestsPanelMessage.UpdatedSearch({ value }),
                 ),
             ),
-            h.label.children(
-              h.span.children("Repository"),
-              h.input
-                .attr("type", "text")
-                .attr("maxlength", "240")
-                .attr("placeholder", "owner/repository")
-                .value(repositoryInput)
-                .attr("aria-invalid", String(!repositoryValid(repositoryInput)))
-                .on("input", ({ value }) =>
-                  PullRequestsPanelMessage.UpdatedRepository({ value }),
-                ),
-            ),
+            AppAutocomplete(h, {
+              key: "pull-repository-picker",
+              props: {
+                label: "Repository",
+                ariaLabel: "Repository",
+                value: repositoryInput,
+                items: repositoryItems,
+                placeholder: "All repositories (search or owner/repo)",
+                emptyText:
+                  "No loaded repository matches — type owner/repository to search GitHub",
+                maxLength: 240,
+                invalid: repoSearchActive && !hasMatchingRepoSuggestion,
+              },
+              onEmit: {
+                Updated: ({ value, picked }) =>
+                  picked
+                    ? PullRequestsPanelMessage.ClickedRepository({ value })
+                    : PullRequestsPanelMessage.UpdatedRepository({ value }),
+              },
+            }),
             h.button
               .attr("type", "button")
               .disabled(waiting)
@@ -592,31 +633,33 @@ export const PullRequestsPanelNoDeps = Html.component({
             .class("pull-progress")
             .attr("aria-hidden", "true")
             .children(h.span.class("pull-progress-bar")),
-        !repositoryValid(repositoryInput)
-          ? h.p
-              .attr("role", "status")
-              .children(
-                "Enter a repository as owner/repository, or clear the filter.",
-              )
-          : AsyncResult.match(current, {
-              onInitial: () =>
-                h.div.children(
-                  h.p
-                    .class("sr-only")
-                    .attr("role", "status")
-                    .children("Reading open pull requests…"),
-                  PullRequestSkeleton(h),
-                ),
-              onFailure: ({ cause, previousSuccess }) =>
-                h.div.class("projection-content").children(
-                  PullRequestFailure(h, cause, Option.isSome(previousSuccess)),
-                  Option.match(previousSuccess, {
-                    onNone: () => null,
-                    onSome: ({ value }) => renderRows(value, false),
-                  }),
-                ),
-              onSuccess: ({ value }) => renderRows(value, waiting),
-            }),
+        repoSearchActive &&
+          !hasMatchingRepoSuggestion &&
+          h.p
+            .class("field-hint is-error")
+            .attr("role", "status")
+            .children(
+              "Pick a repository from the list, enter owner/repository, or clear the filter.",
+            ),
+        AsyncResult.match(current, {
+          onInitial: () =>
+            h.div.children(
+              h.p
+                .class("sr-only")
+                .attr("role", "status")
+                .children("Reading open pull requests…"),
+              PullRequestSkeleton(h),
+            ),
+          onFailure: ({ cause, previousSuccess }) =>
+            h.div.class("projection-content").children(
+              PullRequestFailure(h, cause, Option.isSome(previousSuccess)),
+              Option.match(previousSuccess, {
+                onNone: () => null,
+                onSome: ({ value }) => renderRows(value, false),
+              }),
+            ),
+          onSuccess: ({ value }) => renderRows(value, waiting),
+        }),
         model.loadingMore &&
           h.div
             .class("pull-streaming-more")
