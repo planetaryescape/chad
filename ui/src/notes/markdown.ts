@@ -85,7 +85,7 @@ const isBlockBoundary = (line: string) => {
   return (
     trimmed === "" ||
     /^#{1,6}\s+/.test(trimmed) ||
-    /^```/.test(trimmed) ||
+    trimmed.startsWith("```") ||
     /^(?:---+|\*\*\*+|___+)$/.test(trimmed) ||
     /^>\s?/.test(trimmed) ||
     /^[-*+]\s+/.test(trimmed) ||
