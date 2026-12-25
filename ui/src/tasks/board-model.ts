@@ -55,15 +55,3 @@ export const excerpt = (description: string) => {
   const paragraph = plainExcerpt(description.trim().split(/\n\s*\n/)[0] ?? "")
   return paragraph.length > 180 ? `${paragraph.slice(0, 177)}…` : paragraph
 }
-
-export const hasExpandableDetails = (task: Todo, summary: string) => {
-  if (task.sources.length > 0) return true
-  const trimmed = task.description.trim()
-  if (trimmed === "") return false
-  if (task.status === "done" || task.status === "cancelled") return true
-  return (
-    trimmed.includes("\n") ||
-    summary.endsWith("…") ||
-    trimmed.length > summary.length + 4
-  )
-}

@@ -119,6 +119,7 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
       priority: $.props.route?.search.priority ?? "all",
       sort: $.props.route?.search.sort ?? "priority",
       layout: $.props.route?.search.layout ?? "board",
+      filtersOpen: false,
       knownProjects: project !== "" ? [project] : [],
       selected: [],
       draft: null,
@@ -240,6 +241,7 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
             ).pipe(Command.asNoop),
           )
     },
+    ToggledFilters: ($) => $.evolve({ filtersOpen: !$.model.filtersOpen }),
     PickedProject: ($, { project }) => {
       const input = taskInputState($.props, $.model)
       const search = input.search.trim()
@@ -349,6 +351,7 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
         pendingFilter: false,
         state: "all",
         priority: "all",
+        filtersOpen: false,
         after: null,
         history: [],
         selected: [],

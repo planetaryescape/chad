@@ -232,107 +232,146 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
       .sort((a, b) => a.localeCompare(b))
       .map((project) => ({ value: project, label: project })),
   ]
+  const activeFilterCount =
+    (trimmedProject !== "" ? 1 : 0) +
+    (view.priority !== "all" ? 1 : 0) +
+    (view.state !== "all" ? 1 : 0) +
+    (view.sort !== "priority" ? 1 : 0)
   return h.section
     .class("tasks-panel")
     .attr("aria-label", "Saved tasks")
     .children(
-      h.div.class("toolbar").children(
-        h.form
-          .class("toolbar-filters")
-          .attr("aria-label", "Task filters")
-          .on("submit", Message.SubmittedFilters())
-          .children(
-            h.label.class("search").children(
-              h.input
-                .attr("type", "search")
-                .attr("aria-label", "Search tasks")
-                .attr("placeholder", "Search all tasks…")
-                .attr("maxlength", "200")
-                .value(view.search)
-                .on("input", ({ value }) =>
-                  Message.UpdatedSearch({ search: value }),
-                ),
-            ),
-            AppSelect(h, {
-              key: "task-project-filter",
-              props: {
-                value: trimmedProject,
-                items: projectItems,
-                ariaLabel: "Filter tasks by project",
-              },
-              onEmit: {
-                Picked: ({ value }) =>
-                  Message.PickedProject({ project: value }),
-              },
-            }),
-            AppSelect(h, {
-              key: "task-priority-filter",
-              props: {
-                value: view.priority,
-                items: priorityFilterItems,
-                ariaLabel: "Filter tasks by priority",
-              },
-              onEmit: {
-                Picked: ({ value }) =>
-                  Message.PickedPriority({
-                    priority: Option.getOrElse(
-                      Schema.decodeUnknownOption(TaskPriorityFilter)(value),
-                      () => "all",
-                    ),
-                  }),
-              },
-            }),
-            AppSelect(h, {
-              key: "task-sort",
-              props: {
-                value: view.sort,
-                items: sortItems,
-                ariaLabel: "Sort tasks",
-              },
-              onEmit: {
-                Picked: ({ value }) =>
-                  Message.PickedSort({
-                    sort: Option.getOrElse(
-                      Schema.decodeUnknownOption(TaskSort)(value),
-                      () => "priority",
-                    ),
-                  }),
-              },
-            }),
-            AppToggleGroup(h, {
-              key: "task-scope",
-              value: view.state,
-              ariaLabel: "Task scope",
-              items: stateOptions,
-              onChange: (state) => Message.ClickedState({ state }),
-            }),
-          ),
-        h.div.class("actions").children(
-          AppToggleGroup(h, {
-            key: "task-layout",
-            value: view.layout,
-            ariaLabel: "Layout",
-            items: [
-              { value: "board", label: "Board" },
-              { value: "list", label: "List" },
-            ],
-            onChange: (layout) => Message.ClickedLayout({ layout }),
-          }),
-          h.button
-            .attr("type", "button")
-            .class("primary")
-            .disabled(disabled)
-            .on("click", Message.ClickedCapture())
-            .children("New task"),
-          h.button
-            .attr("type", "button")
-            .disabled(model.saving || h.queries.todos.waiting)
-            .on("click", Message.ClickedRefresh())
+      h.div
+        .class(model.filtersOpen ? "toolbar is-filters-open" : "toolbar")
+        .children(
+          h.form
+            .class("toolbar-filters")
+            .attr("aria-label", "Task filters")
+            .on("submit", Message.SubmittedFilters())
             .children(
-              model.blocked ? "Refresh & discard draft" : "Refresh tasks",
+              h.label.class("search").children(
+                h.span.class("search-icon").attr("aria-hidden", "true"),
+                h.input
+                  .attr("type", "search")
+                  .attr("aria-label", "Search tasks")
+                  .attr("placeholder", "Search tasks…")
+                  .attr("maxlength", "200")
+                  .value(view.search)
+                  .on("input", ({ value }) =>
+                    Message.UpdatedSearch({ search: value }),
+                  ),
+              ),
+              h.div.class("filter-controls").children(
+                AppSelect(h, {
+                  key: "task-project-filter",
+                  props: {
+                    value: trimmedProject,
+                    items: projectItems,
+                    ariaLabel: "Filter tasks by project",
+                  },
+                  onEmit: {
+                    Picked: ({ value }) =>
+                      Message.PickedProject({ project: value }),
+                  },
+                }),
+                AppSelect(h, {
+                  key: "task-priority-filter",
+                  props: {
+                    value: view.priority,
+                    items: priorityFilterItems,
+                    ariaLabel: "Filter tasks by priority",
+                  },
+                  onEmit: {
+                    Picked: ({ value }) =>
+                      Message.PickedPriority({
+                        priority: Option.getOrElse(
+                          Schema.decodeUnknownOption(TaskPriorityFilter)(value),
+                          () => "all",
+                        ),
+                      }),
+                  },
+                }),
+                AppSelect(h, {
+                  key: "task-sort",
+                  props: {
+                    value: view.sort,
+                    items: sortItems,
+                    ariaLabel: "Sort tasks",
+                  },
+                  onEmit: {
+                    Picked: ({ value }) =>
+                      Message.PickedSort({
+                        sort: Option.getOrElse(
+                          Schema.decodeUnknownOption(TaskSort)(value),
+                          () => "priority",
+                        ),
+                      }),
+                  },
+                }),
+                AppToggleGroup(h, {
+                  key: "task-scope",
+                  value: view.state,
+                  ariaLabel: "Task scope",
+                  items: stateOptions,
+                  onChange: (state) => Message.ClickedState({ state }),
+                }),
+              ),
             ),
+          h.div.class("actions").children(
+            h.button
+              .attr("type", "button")
+              .class(
+                activeFilterCount > 0
+                  ? "mobile-filter-toggle has-active"
+                  : "mobile-filter-toggle",
+              )
+              .attr("aria-expanded", String(model.filtersOpen))
+              .attr(
+                "aria-label",
+                activeFilterCount > 0
+                  ? `Filters (${activeFilterCount} active)`
+                  : "Filters",
+              )
+              .on("click", Message.ToggledFilters())
+              .children(
+                h.span.class("filter-icon").attr("aria-hidden", "true"),
+                activeFilterCount > 0 &&
+                  h.span
+                    .class("filter-count-badge")
+                    .children(String(activeFilterCount)),
+              ),
+            AppToggleGroup(h, {
+              key: "task-layout",
+              className: "layout-toggle",
+              value: view.layout,
+              ariaLabel: "Layout",
+              items: [
+                { value: "board", label: "Board" },
+                { value: "list", label: "List" },
+              ],
+              onChange: (layout) => Message.ClickedLayout({ layout }),
+            }),
+            h.button
+              .attr("type", "button")
+              .class("primary new-task-btn")
+              .disabled(disabled)
+              .on("click", Message.ClickedCapture())
+              .children("New task"),
+            h.button
+              .attr("type", "button")
+              .class(model.blocked ? "refresh-btn is-blocked" : "refresh-btn")
+              .disabled(model.saving || h.queries.todos.waiting)
+              .on("click", Message.ClickedRefresh())
+              .children(
+                h.span.class("refresh-icon").attr("aria-hidden", "true"),
+                h.span
+                  .class("refresh-label")
+                  .children(
+                    model.blocked ? "Refresh & discard draft" : "Refresh tasks",
+                  ),
+              ),
+          ),
         ),
-      ),
       hasFilters &&
         h.div
           .class("active-filters")
