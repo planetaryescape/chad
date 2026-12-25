@@ -74,6 +74,7 @@ export const NotesPanelNoDeps = Def.make({
       filterSeq: 0,
       pendingFilter: false,
       state: $.props.route?.search.state ?? "active",
+      filtersOpen: false,
       knownProjects: project !== "" ? [project] : [],
       after: null,
       history: [],
@@ -246,6 +247,7 @@ export const NotesPanelNoDeps = Def.make({
             }).pipe(Command.asNoop),
           )
     },
+    ToggledFilters: ($) => $.evolve({ filtersOpen: !$.model.filtersOpen }),
     ClickedClearFilters: ($) => {
       if (unavailable($.model)) return $.model
       const step = $.evolve({
@@ -256,6 +258,7 @@ export const NotesPanelNoDeps = Def.make({
         filterSeq: $.model.filterSeq + 1,
         pendingFilter: false,
         state: "active",
+        filtersOpen: false,
         after: null,
         history: [],
         error: null,

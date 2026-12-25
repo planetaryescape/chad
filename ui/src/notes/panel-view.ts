@@ -3,7 +3,7 @@ import { Option } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { AppAutocomplete, AppToggleGroup } from "../components/kit.ts"
 import { plainExcerpt } from "../components/plain-excerpt.ts"
-import { Timestamp } from "../components/timestamp.ts"
+import { CompactDate } from "../components/timestamp.ts"
 import { retainedResult } from "../lifecycle/refresh.ts"
 import { NoteEditor } from "./editor.ts"
 import {
@@ -27,6 +27,7 @@ const PageBody = Def.fragment(
     const showPagination = model.history.length > 0 || page.next !== null
     return h.div.class("notes-list").children(
       h.p
+        .class("notes-count-bar")
         .attr("role", "status")
         .children(
           `${page.notes.length} ${page.notes.length === 1 ? "note" : "notes"} · page ${model.history.length + 1}${page.next !== null ? " · more available" : ""}`,
@@ -43,34 +44,39 @@ const PageBody = Def.fragment(
               : "note-summary",
           )
           .children(
-            h.h3.children(note.title),
-            h.p.class("muted note-summary-meta").children(
-              note.project !== null
-                ? h.button
-                    .attr("type", "button")
-                    .class(
-                      activeProject === note.project
-                        ? "project is-clickable is-active"
-                        : "project is-clickable",
-                    )
-                    .attr(
-                      "title",
-                      activeProject === note.project
-                        ? `Clear project filter (${note.project})`
-                        : `Filter notes by ${note.project}`,
-                    )
-                    .on(
-                      "click",
-                      Message.ClickedProjectPill({ project: note.project }),
-                    )
-                    .children(note.project)
-                : h.span.class("project none").children("No project"),
-              " · ",
-              note.state,
-              " · ",
-              Timestamp(h, note.updatedAt),
-            ),
+            h.div
+              .class("note-summary-head")
+              .children(
+                h.h3.children(note.title),
+                h.span.class("note-chevron").attr("aria-hidden", "true"),
+              ),
             summary !== "" && h.p.class("note-excerpt").children(summary),
+            h.div.class("muted note-summary-meta").children(
+              note.project !== null &&
+                h.button
+                  .attr("type", "button")
+                  .class(
+                    activeProject === note.project
+                      ? "project is-clickable is-active"
+                      : "project is-clickable",
+                  )
+                  .attr(
+                    "title",
+                    activeProject === note.project
+                      ? `Clear project filter (${note.project})`
+                      : `Filter notes by ${note.project}`,
+                  )
+                  .on(
+                    "click",
+                    Message.ClickedProjectPill({ project: note.project }),
+                  )
+                  .children(note.project),
+              note.state === "archived" &&
+                h.span.class("note-state-badge").children("Archived"),
+              h.span
+                .class("note-updated")
+                .children(CompactDate(h, note.updatedAt)),
+            ),
             h.button
               .attr("type", "button")
               .attr("aria-label", `Open note ${note.title}`)
@@ -99,10 +105,13 @@ const PageBody = Def.fragment(
 export const View = Def.view((h, model) => {
   const view = noteInputState(h.props, model)
   const validProject = projectFilterValid(view.project)
+  const trimmedProject = view.project.trim()
   const hasFilters =
     view.search.trim() !== "" ||
-    view.project.trim() !== "" ||
+    trimmedProject !== "" ||
     view.state !== "active"
+  const activeFilterCount =
+    (trimmedProject !== "" ? 1 : 0) + (view.state !== "active" ? 1 : 0)
   const ready =
     AsyncResult.isSuccess(h.queries.notes) && !h.queries.notes.waiting
   const disabled =
@@ -116,12 +125,19 @@ export const View = Def.view((h, model) => {
       }
     }
   }
-  if (view.project.trim() !== "") projectSet.add(view.project.trim())
+  if (trimmedProject !== "") projectSet.add(trimmedProject)
   const projectItems = [...projectSet]
     .sort((a, b) => a.localeCompare(b))
     .map((project) => ({ value: project, label: project }))
+  const panelClass = [
+    "notes-panel",
+    model.blocked ? "is-blocked" : "",
+    model.filtersOpen ? "is-filters-open" : "",
+  ]
+    .filter(Boolean)
+    .join(" ")
   return h.section
-    .class("notes-panel")
+    .class(panelClass)
     .attr("aria-label", "Saved notes")
     .children(
       h.div.class("notes-index").children(
@@ -131,74 +147,107 @@ export const View = Def.view((h, model) => {
           .on("submit", Message.SubmittedFilters())
           .children(
             h.label.class("search").children(
-              h.span.children("Search notes"),
-              h.input
-                .attr("type", "search")
-                .attr("aria-label", "Search notes")
-                .attr("placeholder", "Search titles & bodies…")
-                .attr("maxlength", "200")
-                .value(view.search)
-                .disabled(model.saving || model.blocked)
-                .on("input", ({ value }) =>
-                  Message.UpdatedSearch({ search: value }),
+              h.span.class("notes-search-label").children("Search notes"),
+              h.span.class("notes-search-wrap").children(
+                h.span.class("notes-search-icon").attr("aria-hidden", "true"),
+                h.input
+                  .attr("type", "search")
+                  .attr("aria-label", "Search notes")
+                  .attr("placeholder", "Search notes…")
+                  .attr("maxlength", "200")
+                  .value(view.search)
+                  .disabled(model.saving || model.blocked)
+                  .on("input", ({ value }) =>
+                    Message.UpdatedSearch({ search: value }),
+                  ),
+              ),
+            ),
+            h.div.class("notes-filter-controls").children(
+              AppAutocomplete(h, {
+                key: "notes-project-filter",
+                props: {
+                  label: "Filter by project",
+                  ariaLabel: "Filter by project",
+                  placeholder: "All projects",
+                  emptyText:
+                    "No loaded project matches — press Enter to search",
+                  maxLength: 128,
+                  invalid: !validProject,
+                  value: view.project,
+                  items: projectItems,
+                  disabled: model.saving || model.blocked,
+                },
+                onEmit: {
+                  Updated: ({ value, picked }) =>
+                    picked
+                      ? Message.PickedProject({ project: value })
+                      : Message.UpdatedProject({ project: value }),
+                },
+              }),
+              h.div.class("note-state-filter").children(
+                h.span.class("filter-label").children("Note state"),
+                AppToggleGroup<typeof Message.Type, typeof FilterState.Type>(
+                  h,
+                  {
+                    key: "note-state",
+                    value: view.state,
+                    ariaLabel: "Note state",
+                    disabled: model.saving || model.blocked,
+                    items: [
+                      { value: "active", label: "Active" },
+                      { value: "archived", label: "Archived" },
+                      { value: "all", label: "All" },
+                    ],
+                    onChange: (state) => Message.UpdatedState({ state }),
+                  },
+                ),
+              ),
+              h.div
+                .class("notes-filter-submit")
+                .children(
+                  h.button
+                    .attr("type", "submit")
+                    .disabled(disabled)
+                    .children("Apply note filters"),
                 ),
             ),
-            AppAutocomplete(h, {
-              key: "notes-project-filter",
-              props: {
-                label: "Filter by project",
-                ariaLabel: "Filter by project",
-                placeholder: "All projects",
-                emptyText: "No loaded project matches — press Enter to search",
-                maxLength: 128,
-                invalid: !validProject,
-                value: view.project,
-                items: projectItems,
-                disabled: model.saving || model.blocked,
-              },
-              onEmit: {
-                Updated: ({ value, picked }) =>
-                  picked
-                    ? Message.PickedProject({ project: value })
-                    : Message.UpdatedProject({ project: value }),
-              },
-            }),
-            h.div.class("note-state-filter").children(
-              h.span.class("filter-label").children("Note state"),
-              AppToggleGroup<typeof Message.Type, typeof FilterState.Type>(h, {
-                key: "note-state",
-                value: view.state,
-                ariaLabel: "Note state",
-                disabled: model.saving || model.blocked,
-                items: [
-                  { value: "active", label: "Active" },
-                  { value: "archived", label: "Archived" },
-                  { value: "all", label: "All" },
-                ],
-                onChange: (state) => Message.UpdatedState({ state }),
-              }),
-            ),
-            h.button
-              .attr("type", "submit")
-              .disabled(disabled)
-              .children("Apply note filters"),
-            hasFilters &&
-              h.button
-                .attr("type", "button")
-                .class("clear-filters")
-                .disabled(model.saving || model.blocked)
-                .on("click", Message.ClickedClearFilters())
-                .children("Clear"),
           ),
         h.div.class("actions").children(
           h.button
             .attr("type", "button")
-            .class("primary")
+            .class(
+              activeFilterCount > 0
+                ? "notes-filter-toggle has-active"
+                : "notes-filter-toggle",
+            )
+            .attr("aria-expanded", String(model.filtersOpen))
+            .attr(
+              "aria-label",
+              activeFilterCount > 0
+                ? `Filters (${activeFilterCount} active)`
+                : "Filters",
+            )
+            .on("click", Message.ToggledFilters())
+            .children(
+              h.span.class("notes-filter-icon").attr("aria-hidden", "true"),
+              activeFilterCount > 0 &&
+                h.span
+                  .class("notes-filter-badge")
+                  .children(String(activeFilterCount)),
+            ),
+          h.button
+            .attr("type", "button")
+            .class("primary new-note-btn")
             .disabled(disabled)
             .on("click", Message.ClickedCapture())
             .children("New note"),
           h.button
             .attr("type", "button")
+            .class(
+              model.blocked
+                ? "notes-refresh-btn is-blocked"
+                : "notes-refresh-btn",
+            )
             .disabled(
               model.saving ||
                 model.loadingId !== null ||
@@ -206,9 +255,49 @@ export const View = Def.view((h, model) => {
             )
             .on("click", Message.ClickedRefresh())
             .children(
-              model.blocked ? "Refresh notes & discard draft" : "Refresh notes",
+              h.span.class("notes-refresh-icon").attr("aria-hidden", "true"),
+              h.span
+                .class("notes-refresh-label")
+                .children(
+                  model.blocked
+                    ? "Refresh notes & discard draft"
+                    : "Refresh notes",
+                ),
             ),
         ),
+        hasFilters &&
+          h.div
+            .class("notes-active-filters")
+            .attr("aria-label", "Active note filters")
+            .children(
+              trimmedProject !== "" &&
+                h.button
+                  .attr("type", "button")
+                  .class("filter-chip")
+                  .on("click", Message.PickedProject({ project: "" }))
+                  .children(`Project: ${trimmedProject}`, h.span.children("×")),
+              view.state !== "active" &&
+                h.button
+                  .attr("type", "button")
+                  .class("filter-chip")
+                  .on("click", Message.UpdatedState({ state: "active" }))
+                  .children(`State: ${view.state}`, h.span.children("×")),
+              view.search.trim() !== "" &&
+                h.button
+                  .attr("type", "button")
+                  .class("filter-chip")
+                  .on("click", Message.UpdatedSearch({ search: "" }))
+                  .children(
+                    `Search: ${view.search.trim()}`,
+                    h.span.children("×"),
+                  ),
+              h.button
+                .attr("type", "button")
+                .class("clear-filters")
+                .disabled(model.saving || model.blocked)
+                .on("click", Message.ClickedClearFilters())
+                .children("Clear"),
+            ),
         !validProject &&
           h.p
             .class("field-hint is-error")

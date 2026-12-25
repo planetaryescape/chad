@@ -618,10 +618,10 @@ kbd {
   button,
   input,
   select {
-    min-height: 42px;
+    min-height: 38px;
   }
   .segmented button {
-    min-height: 36px;
+    min-height: 34px;
   }
   input,
   select,
@@ -652,8 +652,8 @@ kbd {
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px 12px;
-    padding: 8px 14px;
+    gap: 5px 10px;
+    padding: 6px 12px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
@@ -662,28 +662,32 @@ kbd {
     gap: 8px;
   }
   .brand-portrait {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
   }
   .brand-name {
     font-size: 15px;
   }
   .sidebar .command-trigger {
     margin: 0 0 0 auto;
-    min-height: 34px;
-    padding: 4px 10px;
-    gap: 8px;
+    min-height: 30px;
+    padding: 3px 10px;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .sidebar .command-trigger kbd {
+    display: none;
   }
   .sidebar nav {
     order: 1;
     display: flex;
     flex-wrap: nowrap;
-    gap: 4px;
+    gap: 3px;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
-    margin: 0 -14px;
-    padding: 2px 14px 2px;
-    flex-basis: calc(100% + 28px);
+    margin: 0 -12px;
+    padding: 1px 12px 2px;
+    flex-basis: calc(100% + 24px);
     scrollbar-width: none;
   }
   .sidebar nav::-webkit-scrollbar {
@@ -691,8 +695,8 @@ kbd {
   }
   .sidebar nav a {
     flex: none;
-    min-height: 34px;
-    padding: 5px 10px;
+    min-height: 30px;
+    padding: 4px 10px;
     font-size: 13px;
     white-space: nowrap;
   }
@@ -703,7 +707,15 @@ kbd {
     min-height: auto;
   }
   .topbar {
-    padding: 10px 14px;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
   h1 {
     font-size: 16px;
