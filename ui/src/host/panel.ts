@@ -52,9 +52,13 @@ export const HostPanelNoDeps = Html.component({
           .children(
             h.button
               .attr("type", "button")
+              .class("btn-ghost")
               .disabled(h.queries.status.waiting)
               .on("click", HostPanelMessage.ClickedRefresh())
-              .children("Refresh host"),
+              .children(
+                h.span.class("icon-refresh").attr("aria-hidden", "true"),
+                "Refresh host",
+              ),
           ),
         AsyncResult.match(retainedResult(h.queries.status, model.retained), {
           onInitial: () =>

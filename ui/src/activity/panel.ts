@@ -110,9 +110,13 @@ export const ActivityPanelNoDeps = ActivityPanelDef.make({
           .children(
             h.button
               .attr("type", "button")
+              .class("btn-ghost")
               .disabled(h.queries.activity.waiting)
               .on("click", ActivityPanelMessage.ClickedRefresh())
-              .children("Refresh activity"),
+              .children(
+                h.span.class("icon-refresh").attr("aria-hidden", "true"),
+                "Refresh activity",
+              ),
           ),
         AsyncResult.match(retainedResult(h.queries.activity, model.retained), {
           onInitial: () =>

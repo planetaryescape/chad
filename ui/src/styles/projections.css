@@ -235,17 +235,81 @@
   justify-content: space-between;
   gap: 8px 12px;
 }
-.sentry-filters,
 .sentry-toolbar-right {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  padding-bottom: 4px;
 }
 .sentry-page-indicator {
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
+}
+.sentry-filter-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1;
+}
+.sentry-menu {
+  width: min(256px, calc(100vw - 24px));
+  padding: 12px;
+  display: grid;
+  gap: 12px;
+}
+.sentry-menu-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.sentry-menu-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.sentry-menu-reset {
+  min-height: 0;
+  padding: 1px 6px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 11.5px;
+  color: var(--accent);
+}
+.sentry-menu-reset:hover:not(:disabled) {
+  background: var(--accent-wash);
+}
+.sentry-menu-field {
+  display: grid;
+  gap: 6px;
+}
+.sentry-menu-label {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--muted);
+}
+.sentry-menu .kit-select,
+.sentry-menu .kit-select-trigger {
+  width: 100%;
+  min-width: 0;
+}
+.sentry-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .sentry-feed {
   display: grid;

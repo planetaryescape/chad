@@ -3,6 +3,7 @@ import { ReadFailure } from "#domain/projection"
 import { ListSentry } from "#queries/list-sentry"
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
+import { Popover } from "@effect/ui-kit"
 import { Effect, Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { AppSelect, AppToggleGroup } from "../components/kit.ts"
@@ -31,6 +32,8 @@ const SentryPanelMessage = UiSchema.TaggedEnum({
   PickedLevel: { level: LevelFilter },
   PickedProject: { project: Schema.String },
   PickedEnvironment: { environment: Schema.String },
+  OpenedFilters: {},
+  ClosedFilters: {},
   ClickedClearFilters: {},
   ToggledEvidence: { deliveryId: Schema.String },
 })
@@ -49,6 +52,7 @@ const SentryPanelDef = Html.component({
     level: LevelFilter,
     project: Schema.String,
     environment: Schema.String,
+    filtersOpen: Schema.Boolean,
     expanded: Schema.Array(Schema.String),
   }),
   message: SentryPanelMessage,
@@ -147,6 +151,7 @@ export const SentryPanelNoDeps = SentryPanelDef.make({
     level: "all",
     project: "",
     environment: "",
+    filtersOpen: false,
     expanded: [],
   }),
   update: {
@@ -183,6 +188,8 @@ export const SentryPanelNoDeps = SentryPanelDef.make({
     PickedLevel: ($, { level }) => $.evolve({ level }),
     PickedProject: ($, { project }) => $.evolve({ project }),
     PickedEnvironment: ($, { environment }) => $.evolve({ environment }),
+    OpenedFilters: ($) => $.evolve({ filtersOpen: true }),
+    ClosedFilters: ($) => $.evolve({ filtersOpen: false }),
     ClickedClearFilters: ($) =>
       $.evolve({ level: "all", project: "", environment: "" }),
     ToggledEvidence: ($, { deliveryId }) =>
@@ -207,83 +214,192 @@ export const SentryPanelNoDeps = SentryPanelDef.make({
         ...(model.environment !== "" ? [model.environment] : []),
       ]),
     ].sort((a, b) => a.localeCompare(b))
-    const hasFilters =
-      model.level !== "all" || model.project !== "" || model.environment !== ""
+    const activePopoverCount =
+      (model.project !== "" ? 1 : 0) + (model.environment !== "" ? 1 : 0)
+    const hasFilterOptions = projects.length > 0 || environments.length > 0
     const pageNumber = model.history.length + 1
     return h.section
       .class("read-panel sentry-panel")
       .attr("aria-label", "Admitted Sentry alerts")
       .children(
-        h.div.class("sentry-toolbar").children(
-          h.div.class("sentry-filters").children(
-            AppToggleGroup(h, {
-              key: "sentry-level",
-              value: model.level,
-              ariaLabel: "Alert level",
-              items: levelItems,
-              onChange: (level) => SentryPanelMessage.PickedLevel({ level }),
-            }),
-            projects.length > 0 &&
-              AppSelect(h, {
-                key: "sentry-project",
+        h.div.class("underline-tabs-bar sentry-toolbar").children(
+          AppToggleGroup(h, {
+            key: "sentry-level",
+            className: "underline-tabs",
+            value: model.level,
+            ariaLabel: "Alert level",
+            items: levelItems,
+            onChange: (level) => SentryPanelMessage.PickedLevel({ level }),
+          }),
+          h.div.class("sentry-toolbar-right").children(
+            hasFilterOptions &&
+              Popover(h, {
+                key: "sentry-filters-popover",
                 props: {
-                  value: model.project,
-                  ariaLabel: "Filter alerts by project",
-                  items: [
-                    { value: "", label: "All projects" },
-                    ...projects.map((project) => ({
-                      value: project,
-                      label: project,
-                    })),
-                  ],
+                  open: model.filtersOpen,
+                  side: "bottom",
+                  align: "end",
+                  sideOffset: 6,
                 },
                 onEmit: {
-                  Picked: ({ value }) =>
-                    SentryPanelMessage.PickedProject({ project: value }),
+                  RequestedOpen: () => SentryPanelMessage.OpenedFilters(),
+                  RequestedClose: () => SentryPanelMessage.ClosedFilters(),
+                  Settled: () => undefined,
                 },
+                view: (popover) =>
+                  h.div.class("sentry-filter-popover").children(
+                    popover
+                      .trigger({
+                        element: h.button
+                          .class(
+                            activePopoverCount > 0
+                              ? "btn-ghost has-active"
+                              : "btn-ghost",
+                          )
+                          .attr(
+                            "aria-label",
+                            activePopoverCount > 0
+                              ? `Filter (${activePopoverCount} active)`
+                              : "Filter",
+                          ),
+                      })
+                      .children(
+                        h.span.class("icon-filter").attr("aria-hidden", "true"),
+                        "Filter",
+                        activePopoverCount > 0 &&
+                          h.span
+                            .class("sentry-filter-badge")
+                            .children(String(activePopoverCount)),
+                      ),
+                    popover
+                      .portal(h.dialog.class("kit-popover-portal"))
+                      ?.children(
+                        popover
+                          .positioner(h.div.class("kit-popover-positioner"))
+                          .children(
+                            popover
+                              .popup(
+                                h.div.class("kit-popover-popup sentry-menu"),
+                              )
+                              .children(
+                                h.div
+                                  .class("sentry-menu-header")
+                                  .children(
+                                    popover
+                                      .title(h.h3.class("sentry-menu-title"))
+                                      .children("Filter alerts"),
+                                    activePopoverCount > 0 &&
+                                      h.button
+                                        .attr("type", "button")
+                                        .class("sentry-menu-reset")
+                                        .on(
+                                          "click",
+                                          SentryPanelMessage.ClickedClearFilters(),
+                                        )
+                                        .children("Reset"),
+                                  ),
+                                projects.length > 0 &&
+                                  h.div.class("sentry-menu-field").children(
+                                    h.span
+                                      .class("sentry-menu-label")
+                                      .children("Project"),
+                                    AppSelect(h, {
+                                      key: "sentry-project",
+                                      props: {
+                                        value: model.project,
+                                        ariaLabel: "Filter alerts by project",
+                                        items: [
+                                          { value: "", label: "All projects" },
+                                          ...projects.map((project) => ({
+                                            value: project,
+                                            label: project,
+                                          })),
+                                        ],
+                                      },
+                                      onEmit: {
+                                        Picked: ({ value }) =>
+                                          SentryPanelMessage.PickedProject({
+                                            project: value,
+                                          }),
+                                      },
+                                    }),
+                                  ),
+                                environments.length > 0 &&
+                                  h.div.class("sentry-menu-field").children(
+                                    h.span
+                                      .class("sentry-menu-label")
+                                      .children("Environment"),
+                                    AppSelect(h, {
+                                      key: "sentry-environment",
+                                      props: {
+                                        value: model.environment,
+                                        ariaLabel:
+                                          "Filter alerts by environment",
+                                        items: [
+                                          {
+                                            value: "",
+                                            label: "All environments",
+                                          },
+                                          ...environments.map(
+                                            (environment) => ({
+                                              value: environment,
+                                              label: environment,
+                                            }),
+                                          ),
+                                        ],
+                                      },
+                                      onEmit: {
+                                        Picked: ({ value }) =>
+                                          SentryPanelMessage.PickedEnvironment({
+                                            environment: value,
+                                          }),
+                                      },
+                                    }),
+                                  ),
+                              ),
+                          ),
+                      ),
+                  ),
               }),
-            environments.length > 0 &&
-              AppSelect(h, {
-                key: "sentry-environment",
-                props: {
-                  value: model.environment,
-                  ariaLabel: "Filter alerts by environment",
-                  items: [
-                    { value: "", label: "All environments" },
-                    ...environments.map((environment) => ({
-                      value: environment,
-                      label: environment,
-                    })),
-                  ],
-                },
-                onEmit: {
-                  Picked: ({ value }) =>
-                    SentryPanelMessage.PickedEnvironment({
-                      environment: value,
-                    }),
-                },
-              }),
-            hasFilters &&
-              h.button
-                .attr("type", "button")
-                .class("clear-filters")
-                .on("click", SentryPanelMessage.ClickedClearFilters())
-                .children("Clear"),
+            h.span
+              .class("sentry-page-indicator")
+              .attr("role", "status")
+              .children(`Sentry page ${pageNumber}`),
+            h.button
+              .attr("type", "button")
+              .class("btn-ghost btn-icon")
+              .attr("title", "Refresh Sentry")
+              .disabled(h.queries.sentry.waiting)
+              .on("click", SentryPanelMessage.ClickedRefresh())
+              .children(
+                h.span.class("icon-refresh").attr("aria-hidden", "true"),
+                h.span.class("btn-icon-label").children("Refresh Sentry"),
+              ),
           ),
-          h.div
-            .class("sentry-toolbar-right")
-            .children(
-              h.span
-                .class("sentry-page-indicator")
-                .attr("role", "status")
-                .children(`Sentry page ${pageNumber}`),
+        ),
+        activePopoverCount > 0 &&
+          h.div.class("sentry-active-filters").children(
+            model.project !== "" &&
               h.button
                 .attr("type", "button")
-                .disabled(h.queries.sentry.waiting)
-                .on("click", SentryPanelMessage.ClickedRefresh())
-                .children("Refresh Sentry"),
-            ),
-        ),
+                .class("filter-chip")
+                .on("click", SentryPanelMessage.PickedProject({ project: "" }))
+                .children(`Project: ${model.project}`, h.span.children("×")),
+            model.environment !== "" &&
+              h.button
+                .attr("type", "button")
+                .class("filter-chip")
+                .on(
+                  "click",
+                  SentryPanelMessage.PickedEnvironment({ environment: "" }),
+                )
+                .children(`Env: ${model.environment}`, h.span.children("×")),
+            h.button
+              .attr("type", "button")
+              .class("clear-filters")
+              .on("click", SentryPanelMessage.ClickedClearFilters())
+              .children("Clear"),
+          ),
         AsyncResult.match(result, {
           onInitial: () =>
             h.div.class("sentry-feed is-loading").children(
