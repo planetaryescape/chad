@@ -191,6 +191,22 @@ const referenceDateFor = (epochMillis: number, timezone: string): string => {
     : "1970-01-01"
 }
 
+const isLlmConfigured = (config: typeof Client.DaemonConfig.Type): boolean => {
+  if (config.fake_llm) return true
+  if (config.llm === null) return false
+  if (config.llm.auth === "api_key") {
+    const tuning = config.tuning?.llm
+    if (tuning === undefined) return true
+    return (
+      typeof tuning.model === "string" &&
+      tuning.model.length > 0 &&
+      typeof tuning.endpoint === "string" &&
+      tuning.endpoint.length > 0
+    )
+  }
+  return config.llm.logged_in ?? true
+}
+
 const sanitizeError = (error: Client.DaemonFailure): string =>
   Match.value(error).pipe(
     Match.tagsExhaustive({
@@ -283,10 +299,7 @@ export const make = (deps: Dependencies) => {
           attempts: item.attempts,
           error: item.error,
         })),
-        llmConfigured: Boolean(
-          daemonConfig.fake_llm ||
-          (daemonConfig.llm !== null && (daemonConfig.llm.logged_in ?? true)),
-        ),
+        llmConfigured: isLlmConfigured(daemonConfig),
         purgeState: status.purge.state,
         lastSweepAt: status.last_sweep?.completed_at ?? null,
         lastBackupAt: status.last_backup_at,

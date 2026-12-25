@@ -51,11 +51,17 @@ export const make = () => {
     config: {
       version: "0.1.0",
       purge: { state: "running" as "unchecked" | "running" | "paused" },
-      llm: { auth: "api_key", token_file: null, logged_in: true } as {
+      llm: { auth: "api_key", token_file: null, logged_in: false } as {
         auth: string
         token_file: string | null
         logged_in: boolean
       } | null,
+      tuning: {
+        llm: {
+          model: "gemma4-asphodel" as string | null,
+          endpoint: "http://127.0.0.1:11434/v1" as string | null,
+        },
+      },
       fake_llm: false,
     },
     models: [

@@ -139,7 +139,18 @@ export const DaemonConfig = Schema.Struct({
   purge: Schema.Struct({ state: PurgeState }),
   llm: Schema.NullOr(
     Schema.Struct({
+      auth: Schema.optionalKey(Schema.String),
       logged_in: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  tuning: Schema.optionalKey(
+    Schema.Struct({
+      llm: Schema.optionalKey(
+        Schema.Struct({
+          model: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          endpoint: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        }),
+      ),
     }),
   ),
   fake_llm: Schema.optionalKey(Schema.Boolean),
