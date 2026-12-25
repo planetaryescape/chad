@@ -2,7 +2,7 @@
 
 An isolated Effect UI frontend. Native task persistence and private HTTP access belong to Chad, not this package. Task status changes never start work.
 
-This slice implements paginated task browsing, page-local search and selection, capture, edit, status changes, completion, cancellation, and simple batch triage. Activity, Host, and Sentry read native projections, with explicit unavailable and not-configured states.
+This slice implements multi-page task browsing, server-side search and filtering, URL-backed view state, capture, edit, status changes, completion, cancellation, and simple batch triage. Activity, Host, and Sentry read native projections, with explicit unavailable and not-configured states.
 
 Notes supports capture, full Markdown-source reading, editing, archive and restore.
 Its search runs on the server across titles and bodies, with project/state filters
@@ -22,9 +22,9 @@ DevTools packages are pinned but not activated. There is no inspector server, di
 
 ## Behavior boundaries
 
-- Each read requests at most 100 tasks and follows the server's opaque cursor using Next page. Counts, search, and batch selection describe only the current page.
-- Mutations carry the displayed revision and never retry automatically. A failed or ambiguous mutation preserves the draft, blocks further writes, and asks for an explicit refresh. A successful reconciliation read discards the old draft; it does not replay the request or prove an ambiguous operation failed.
-- New tasks require an owner-chosen stable ID. Capture creates no sources in this slice; existing source evidence remains visible and edit does not rewrite it.
+- Each `/api/todos` request asks for at most 100 tasks; the UI follows cursors automatically up to 5 pages (matching the 500-task store cap) and exposes Previous/Next page if more exist. Search, project, and scope filters run on the server and are synced to URL search params.
+- Mutations carry the displayed revision and never retry automatically. Deterministic `invalid_input` rejections keep the draft editable without blocking; conflict or uncertain failures preserve the draft, block further writes, and ask for an explicit refresh. A successful reconciliation read discards the old draft; it does not replay the request or prove an ambiguous operation failed.
+- New tasks auto-suggest a stable ID slug from the title until the owner edits the Task ID field. Capture creates no sources in this slice; existing source evidence remains visible and edit does not rewrite it. Done and cancelled tasks are terminal and omit edit actions.
 - Native Scene tests cover component behavior. Play tests replace the HTTP client through an Effect Layer. Neither proves browser authentication, layout, durable storage, or server crash recovery.
 - Notes fetch full content before editing, never an excerpt. Markdown is displayed
   as text, without interpreting HTML. Failed saves preserve the draft, disable

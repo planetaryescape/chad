@@ -12,6 +12,7 @@ import { App } from "../src/app.ts"
 import { dashboardHost, navigate } from "./navigation.ts"
 import { InitialWindowFocus } from "../src/lifecycle/browser-activity.ts"
 import { firstPage, firstTask } from "./fixtures.ts"
+const singlePage = { ...firstPage, next: null }
 import {
   hostStatus,
   recentActivity,
@@ -73,7 +74,7 @@ it.effect(
               { error: { reason: "storage" } },
               { status: 503 },
             )
-          return Response.json(firstPage)
+          return Response.json(singlePage)
         }),
       )
       yield* Effect.gen(function* () {
@@ -86,9 +87,7 @@ it.effect(
             yield* play.click(HtmlLocator.label(`Select ${firstTask.title}`))
             yield* play.click(button("Complete selected"))
             yield* advance("30 seconds")
-            yield* play
-              .expect(Locator.text("1 selected on this page"))
-              .toExist()
+            yield* play.expect(Locator.text("1 selected")).toExist()
             yield* play
               .expect(
                 HtmlLocator.role("region", { name: "Confirm task change" }),
@@ -209,7 +208,7 @@ it.effect(
       const writes: Array<unknown> = []
       const api = transport((request, url) =>
         Effect.sync(() => {
-          if (url.pathname === "/api/todos") return Response.json(firstPage)
+          if (url.pathname === "/api/todos") return Response.json(singlePage)
           if (request.method === "POST") {
             if (request.body._tag === "Uint8Array")
               writes.push(
@@ -309,7 +308,7 @@ it.effect(
           const read =
             reads === 2
               ? Deferred.await(slowRead)
-              : Effect.succeed(Response.json(firstPage))
+              : Effect.succeed(Response.json(singlePage))
           return read.pipe(
             Effect.tap(() =>
               Effect.sync(() => {
@@ -337,7 +336,7 @@ it.effect(
         expect(reads).toBe(2)
         yield* play.expect(HtmlLocator.label("Title")).toHaveValue("Still mine")
         yield* focus("blur")
-        yield* Deferred.succeed(slowRead, Response.json(firstPage))
+        yield* Deferred.succeed(slowRead, Response.json(singlePage))
         yield* TestHost.settle
         expect(completedReads).toBe(2)
         yield* advance("30 seconds")

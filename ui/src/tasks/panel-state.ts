@@ -1,11 +1,18 @@
-import { FailureReason, Operation, TodoPage } from "#domain/todo"
+import {
+  FailureReason,
+  Operation,
+  TaskLayout,
+  TaskListState,
+  TodoPage,
+} from "#domain/todo"
 import { ListTodos } from "#queries/list-todos"
 import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { RefreshProps } from "../lifecycle/refresh.ts"
-import { Draft } from "./draft.ts"
+import { TasksRoute } from "../routes.ts"
+import { Draft, isValidIdentifier } from "./draft.ts"
 
 export const BatchAction = Schema.Literals([
   "Complete",
@@ -18,7 +25,13 @@ export type BatchAction = typeof BatchAction.Type
 
 export const TasksPanelMessage = UiSchema.TaggedEnum({
   UpdatedSearch: { search: Schema.String },
-  ClickedLayout: { layout: Schema.Literals(["board", "list"]) },
+  UpdatedProject: { project: Schema.String },
+  AppliedFilters: { seq: Schema.Natural },
+  SubmittedFilters: {},
+  ClickedState: { state: TaskListState },
+  ClickedLayout: { layout: TaskLayout },
+  ClickedClearFilters: {},
+  ClickedClearSelection: {},
   ClickedCapture: {},
   UpdatedDraft: { draft: Draft },
   ClosedEditor: {},
@@ -42,12 +55,24 @@ export const TasksPanelMessage = UiSchema.TaggedEnum({
   FailedMutateTodos: { reason: FailureReason },
 })
 
+export const TasksPanelProps = Schema.Struct({
+  ...RefreshProps.fields,
+  route: Schema.optionalKey(TasksRoute),
+})
+export type TasksPanelProps = typeof TasksPanelProps.Type
+
 export const TasksPanelModel = Schema.Struct({
   retained: AsyncResult.Schema({ success: TodoPage, error: FailureReason }),
   after: Schema.NullOr(Schema.String),
   history: Schema.Array(Schema.NullOr(Schema.String)),
   search: Schema.String,
-  layout: Schema.Literals(["board", "list"]),
+  project: Schema.String,
+  appliedSearch: Schema.String,
+  appliedProject: Schema.String,
+  filterSeq: Schema.Natural,
+  pendingFilter: Schema.Boolean,
+  state: TaskListState,
+  layout: TaskLayout,
   selected: Schema.Array(Schema.String),
   draft: Schema.NullOr(Draft),
   pending: Schema.NullOr(Operation),
@@ -58,20 +83,61 @@ export const TasksPanelModel = Schema.Struct({
   error: Schema.NullOr(FailureReason),
 })
 
+export const taskAppliedFilters = (
+  props: TasksPanelProps,
+  model: typeof TasksPanelModel.Type,
+) =>
+  props.route !== undefined
+    ? {
+        search: props.route.search.q,
+        project: props.route.search.project,
+        state: props.route.search.state,
+        layout: props.route.search.layout,
+      }
+    : {
+        search: model.appliedSearch,
+        project: model.appliedProject,
+        state: model.state,
+        layout: model.layout,
+      }
+
+export const taskInputState = (
+  props: TasksPanelProps,
+  model: typeof TasksPanelModel.Type,
+) => {
+  const applied = taskAppliedFilters(props, model)
+  return {
+    ...applied,
+    search: model.pendingFilter ? model.search : applied.search,
+    project: model.pendingFilter ? model.project : applied.project,
+  }
+}
+
+export const projectFilterValid = (value: string) =>
+  value.trim() === "" || isValidIdentifier(value)
+
 export const TasksPanelDef = Html.component({
   name: "TasksPanel",
-  props: RefreshProps,
+  props: TasksPanelProps,
   model: TasksPanelModel,
   message: TasksPanelMessage,
   queries: {
     todos: {
       query: ListTodos,
-      args: ({ model, props }) =>
-        props.active !== false &&
-        !model.saving &&
-        (!model.blocked || model.reconciling)
-          ? { after: model.after }
-          : undefined,
+      args: ({ model, props }) => {
+        const applied = taskAppliedFilters(props, model)
+        return props.active !== false &&
+          !model.saving &&
+          (!model.blocked || model.reconciling) &&
+          projectFilterValid(applied.project)
+          ? {
+              query: applied.search.trim(),
+              project: applied.project.trim(),
+              state: applied.state,
+              after: model.after,
+            }
+          : undefined
+      },
       onChange: () => TasksPanelMessage.ChangedTodos(),
     },
   },

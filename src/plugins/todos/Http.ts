@@ -259,10 +259,7 @@ export const start = Effect.fnUntraced(function* (options: Options) {
       request.headers["authorization"] === undefined &&
       request.headers["tailscale-user-login"] ===
         Redacted.value(options.browserLogin) &&
-      (browserApi ||
-        pathname === "/" ||
-        pathname === "/index.html" ||
-        pathname.startsWith("/assets/"))
+      (browserApi || Dashboard.isDashboardPath(pathname))
     if (!bearer && !browser) return response(401)
     const host = request.headers["host"]
     const origin = request.headers["origin"]
@@ -295,9 +292,7 @@ export const start = Effect.fnUntraced(function* (options: Options) {
     if (buffered.success.byteLength > bodyLimit) return response(413)
     if (
       (request.method === "GET" || request.method === "HEAD") &&
-      (pathname === "/" ||
-        pathname === "/index.html" ||
-        pathname.startsWith("/assets/"))
+      Dashboard.isDashboardPath(pathname)
     ) {
       return yield* dashboard(pathname)
     }

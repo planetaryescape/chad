@@ -1,26 +1,98 @@
-import { failureText, type TodoPage } from "#domain/todo"
+import {
+  failureText,
+  type Operation,
+  type TaskListState,
+  type Todo,
+  type TodoPage,
+  type TriageChange,
+} from "#domain/todo"
 import { Option } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { retainedResult } from "../lifecycle/refresh.ts"
+import { statusLabel } from "./board-model.ts"
 import { TaskBoard } from "./board.ts"
 import { TaskEditor } from "./editor.ts"
 import {
+  projectFilterValid,
+  taskAppliedFilters,
+  taskInputState,
   TasksPanelDef,
   TasksPanelMessage as Message,
   TasksPanelModel,
 } from "./panel-state.ts"
 
+const stateOptions: ReadonlyArray<{
+  readonly value: TaskListState
+  readonly label: string
+}> = [
+  { value: "all", label: "All" },
+  { value: "open", label: "Open" },
+  { value: "closed", label: "Closed" },
+]
+
+const taskLabel = (tasks: ReadonlyArray<Todo>, id: string) => {
+  const task = tasks.find((entry) => entry.id === id)
+  return task === undefined ? id : `“${task.title}” (${id})`
+}
+
+const describePending = (pending: Operation, tasks: ReadonlyArray<Todo>) => {
+  switch (pending._tag) {
+    case "Complete":
+      return `Mark ${taskLabel(tasks, pending.id)} as done?`
+    case "Cancel":
+      return `Cancel ${taskLabel(tasks, pending.id)}?`
+    case "SetStatus":
+      return `Move ${taskLabel(tasks, pending.id)} to ${statusLabel[pending.status]}?`
+    case "Triage":
+      return `Apply changes to ${pending.changes.length} selected task${pending.changes.length === 1 ? "" : "s"}?`
+    default:
+      return `Apply change to ${taskLabel(tasks, pending.id)}?`
+  }
+}
+
+const describeChange = (change: TriageChange, tasks: ReadonlyArray<Todo>) => {
+  const label = taskLabel(tasks, change.id)
+  switch (change._tag) {
+    case "Complete":
+      return `${label} → Done`
+    case "Cancel":
+      return `${label} → Cancelled`
+    case "SetStatus":
+      return `${label} → ${statusLabel[change.status]}`
+    case "Edit":
+      return `${label} → Edit`
+  }
+}
+
+const summaryText = (
+  page: TodoPage,
+  pageNumber: number,
+  hasFilters: boolean,
+) => {
+  const count = `${page.tasks.length} ${page.tasks.length === 1 ? "task" : "tasks"}`
+  const parts = [hasFilters ? `${count} matched` : count]
+  if (pageNumber > 1) parts.push(`page ${pageNumber}`)
+  if (page.next !== null) parts.push("more available")
+  return parts.join(" · ")
+}
+
 const PageBody = TasksPanelDef.fragment(
   (h, page: TodoPage, stale: boolean, model: typeof TasksPanelModel.Type) => {
+    const view = taskAppliedFilters(h.props, model)
+    const hasFilters =
+      view.search.trim() !== "" ||
+      view.project.trim() !== "" ||
+      view.state !== "all"
     const disabled =
       stale || h.queries.todos.waiting || model.saving || model.blocked
-    return h.div.children(
+    const showPagination = model.history.length > 0 || page.next !== null
+    return h.div.class("tasks-body").children(
       model.selected.length > 0 &&
         h.div
           .class("batch-bar")
           .attr("aria-label", "Selected task actions")
           .children(
-            h.p.children(`${model.selected.length} selected on this page`),
+            h.p.children(`${model.selected.length} selected`),
             h.div.class("actions").children(
               h.button
                 .attr("type", "button")
@@ -47,15 +119,22 @@ const PageBody = TasksPanelDef.fragment(
                 .disabled(disabled)
                 .on("click", Message.ClickedBatch({ action: "waiting" }))
                 .children("Waiting selected"),
+              h.button
+                .attr("type", "button")
+                .disabled(model.saving)
+                .on("click", Message.ClickedClearSelection())
+                .children("Clear selection"),
             ),
           ),
       TaskBoard(h, {
         props: {
           tasks: page.tasks,
-          search: model.search,
-          layout: model.layout,
+          hasFilters,
+          state: view.state,
+          layout: view.layout,
           selected: model.selected,
           disabled,
+          summaryText: summaryText(page, model.history.length + 1, hasFilters),
         },
         onEmit: {
           ToggledSelection: ({ id }) => Message.ToggledTaskSelection({ id }),
@@ -66,42 +145,92 @@ const PageBody = TasksPanelDef.fragment(
             Message.RequestedTaskStatus({ id, status }),
         },
       }),
-      h.div.class("pagination").children(
-        h.button
-          .attr("type", "button")
-          .disabled(disabled || model.history.length === 0)
-          .on("click", Message.ClickedPrevious())
-          .children("Previous page"),
-        h.button
-          .attr("type", "button")
-          .disabled(disabled || page.next === null)
-          .on("click", Message.ClickedNext())
-          .children("Next page"),
-      ),
+      showPagination &&
+        h.div.class("pagination").children(
+          h.button
+            .attr("type", "button")
+            .disabled(disabled || model.history.length === 0)
+            .on("click", Message.ClickedPrevious())
+            .children("Previous page"),
+          h.button
+            .attr("type", "button")
+            .disabled(disabled || page.next === null)
+            .on("click", Message.ClickedNext())
+            .children("Next page"),
+        ),
     )
   },
 )
 
 export const TasksPanelView = TasksPanelDef.view((h, model) => {
+  const view = taskInputState(h.props, model)
+  const validProject = projectFilterValid(view.project)
+  const hasFilters =
+    view.search.trim() !== "" ||
+    view.project.trim() !== "" ||
+    view.state !== "all"
   const ready =
     AsyncResult.isSuccess(h.queries.todos) && !h.queries.todos.waiting
   const disabled = model.saving || model.blocked || !ready
   const pending = model.pending
+  const currentResult = retainedResult(h.queries.todos, model.retained)
+  const loadedTasks = AsyncResult.isSuccess(currentResult)
+    ? currentResult.value.tasks
+    : []
   return h.section
     .class("tasks-panel")
     .attr("aria-label", "Saved tasks")
     .children(
       h.div.class("toolbar").children(
-        h.label.class("search").children(
-          h.input
-            .attr("type", "search")
-            .attr("aria-label", "Search this page")
-            .attr("placeholder", "Search tasks")
-            .value(model.search)
-            .on("input", ({ value }) =>
-              Message.UpdatedSearch({ search: value }),
+        h.form
+          .class("toolbar-filters")
+          .attr("aria-label", "Task filters")
+          .on("submit", Message.SubmittedFilters())
+          .children(
+            h.label.class("search").children(
+              h.input
+                .attr("type", "search")
+                .attr("aria-label", "Search tasks")
+                .attr("placeholder", "Search all tasks…")
+                .attr("maxlength", "200")
+                .value(view.search)
+                .on("input", ({ value }) =>
+                  Message.UpdatedSearch({ search: value }),
+                ),
             ),
-        ),
+            h.label.class("project-filter").children(
+              h.input
+                .attr("type", "search")
+                .attr("aria-label", "Filter tasks by project")
+                .attr("placeholder", "Project")
+                .attr("maxlength", "128")
+                .attr("aria-invalid", String(!validProject))
+                .value(view.project)
+                .on("input", ({ value }) =>
+                  Message.UpdatedProject({ project: value }),
+                ),
+            ),
+            h.div
+              .class("segmented")
+              .attr("role", "group")
+              .attr("aria-label", "Task scope")
+              .children(
+                stateOptions.map((option) =>
+                  h.button
+                    .key(option.value)
+                    .attr("type", "button")
+                    .attr("aria-pressed", String(view.state === option.value))
+                    .on("click", Message.ClickedState({ state: option.value }))
+                    .children(option.label),
+                ),
+              ),
+            hasFilters &&
+              h.button
+                .attr("type", "button")
+                .class("clear-filters")
+                .on("click", Message.ClickedClearFilters())
+                .children("Clear"),
+          ),
         h.div.class("actions").children(
           h.div
             .class("segmented")
@@ -110,12 +239,12 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
             .children(
               h.button
                 .attr("type", "button")
-                .attr("aria-pressed", String(model.layout === "board"))
+                .attr("aria-pressed", String(view.layout === "board"))
                 .on("click", Message.ClickedLayout({ layout: "board" }))
                 .children("Board"),
               h.button
                 .attr("type", "button")
-                .attr("aria-pressed", String(model.layout === "list"))
+                .attr("aria-pressed", String(view.layout === "list"))
                 .on("click", Message.ClickedLayout({ layout: "list" }))
                 .children("List"),
             ),
@@ -134,6 +263,13 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
             ),
         ),
       ),
+      !validProject &&
+        h.p
+          .class("field-hint is-error")
+          .attr("role", "status")
+          .children(
+            "Project filter must start with a letter or digit and use only letters, digits, ., _, : or -.",
+          ),
       model.notice !== "" &&
         h.p.class("notice").attr("role", "status").children(model.notice),
       model.error !== null &&
@@ -157,22 +293,13 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
           .attr("aria-label", "Confirm task change")
           .children(
             h.h2.children("Confirm task change"),
-            h.p.children(
-              pending._tag === "Triage"
-                ? `Apply this triage to ${pending.changes.length} selected tasks?`
-                : `Apply ${pending._tag.toLocaleLowerCase()} to task ${pending.id}?`,
-            ),
-            pending._tag === "SetStatus" &&
-              h.p.children(`New saved status: ${pending.status}`),
+            h.p.children(describePending(pending, loadedTasks)),
             pending._tag === "Triage" &&
               h.ul.children(
                 pending.changes.map((change) =>
                   h.li
                     .key(change.id)
-                    .children(
-                      `${change.id}: ${change._tag}`,
-                      change._tag === "SetStatus" && ` (${change.status})`,
-                    ),
+                    .children(describeChange(change, loadedTasks)),
                 ),
               ),
             h.div
@@ -191,23 +318,24 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
                   .children("Keep unchanged"),
               ),
           ),
-      AsyncResult.match(retainedResult(h.queries.todos, model.retained), {
-        onInitial: () =>
-          h.p.attr("role", "status").children("Loading saved tasks…"),
-        onFailure: ({ previousSuccess }) =>
-          h.div.children(
-            h.p
-              .class("warning")
-              .attr("role", "alert")
-              .children(
-                "Could not refresh saved tasks. Any tasks below are from the last successful read; changes are disabled.",
-              ),
-            Option.match(previousSuccess, {
-              onNone: () => null,
-              onSome: ({ value }) => PageBody(h, value, true, model),
-            }),
-          ),
-        onSuccess: ({ value }) => PageBody(h, value, false, model),
-      }),
+      validProject &&
+        AsyncResult.match(currentResult, {
+          onInitial: () =>
+            h.p.attr("role", "status").children("Loading saved tasks…"),
+          onFailure: ({ previousSuccess }) =>
+            h.div.class("tasks-body").children(
+              h.p
+                .class("warning")
+                .attr("role", "alert")
+                .children(
+                  "Could not refresh saved tasks. Any tasks below are from the last successful read; changes are disabled.",
+                ),
+              Option.match(previousSuccess, {
+                onNone: () => null,
+                onSome: ({ value }) => PageBody(h, value, true, model),
+              }),
+            ),
+          onSuccess: ({ value }) => PageBody(h, value, false, model),
+        }),
     )
 })

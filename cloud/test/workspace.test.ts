@@ -109,6 +109,21 @@ describe("cloud workspace", () => {
         })
         expect(completed.status).toBe("done")
         expect(
+          (yield* todos.list({ query: "updated", limit: 100 })).tasks.map(
+            (task) => task.id,
+          ),
+        ).toEqual(["task-a"])
+        expect(
+          (yield* todos.list({ state: "open", limit: 100 })).tasks.map(
+            (task) => task.id,
+          ),
+        ).toEqual(["task-b", "task-c"])
+        expect(
+          (yield* todos.list({ state: "closed", limit: 100 })).tasks.map(
+            (task) => task.id,
+          ),
+        ).toEqual(["task-a"])
+        expect(
           (yield* todos
             .cancel({ id: "task-a", expectedRevision: 3 })
             .pipe(Effect.flip)).reason,

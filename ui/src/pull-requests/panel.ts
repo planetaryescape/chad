@@ -268,7 +268,7 @@ export const PullRequestsPanelNoDeps = Html.component({
             ),
           h.div.class("read-toolbar pull-search").children(
             h.label.children(
-              "Title",
+              h.span.children("Title"),
               h.input
                 .attr("type", "search")
                 .attr("maxlength", "120")
@@ -279,7 +279,7 @@ export const PullRequestsPanelNoDeps = Html.component({
                 ),
             ),
             h.label.children(
-              "Repository",
+              h.span.children("Repository"),
               h.input
                 .attr("type", "text")
                 .attr("maxlength", "240")

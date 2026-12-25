@@ -31,6 +31,7 @@ const safeActions = new Set([
   "Refresh activity",
   "Refresh host",
   "Refresh Sentry",
+  "Refresh pull requests",
 ])
 
 export const commands = (

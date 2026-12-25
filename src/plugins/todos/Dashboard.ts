@@ -11,6 +11,15 @@ const headers = {
 }
 const empty = (status: number) => HttpServerResponse.empty({ status, headers })
 
+const pagePath =
+  /^\/(?:notes|catalog|activity|host|sentry|pull-requests(?:\/[a-zA-Z0-9_-]+\/(?!\.{1,2}\/)[a-zA-Z0-9_.-]+\/[1-9][0-9]{0,9})?)$/
+
+export const isDashboardPath = (pathname: string) =>
+  pathname === "/" ||
+  pathname === "/index.html" ||
+  pathname.startsWith("/assets/") ||
+  pagePath.test(pathname)
+
 export const make = Effect.fnUntraced(function* (
   directory: string | undefined,
 ) {
@@ -30,7 +39,11 @@ export const make = Effect.fnUntraced(function* (
     function* (pathname: string) {
       let name: string
       let contentType: string
-      if (pathname === "/" || pathname === "/index.html") {
+      if (
+        pathname === "/" ||
+        pathname === "/index.html" ||
+        pagePath.test(pathname)
+      ) {
         name = "index.html"
         contentType = "text/html; charset=utf-8"
       } else if (

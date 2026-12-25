@@ -104,9 +104,25 @@ export const App = Html.component({
             const panel = () => {
               switch (section) {
                 case "Tasks":
-                  return TasksPanel(h, { props })
+                  return TasksPanel(h, {
+                    props: {
+                      ...props,
+                      route:
+                        lastRoute._tag === "Tasks"
+                          ? lastRoute
+                          : AppRoute.Tasks(),
+                    },
+                  })
                 case "Notes":
-                  return NotesPanel(h, { props })
+                  return NotesPanel(h, {
+                    props: {
+                      ...props,
+                      route:
+                        lastRoute._tag === "Notes"
+                          ? lastRoute
+                          : AppRoute.Notes(),
+                    },
+                  })
                 case "Activity":
                   return ActivityPanel(h, { props })
                 case "Host":

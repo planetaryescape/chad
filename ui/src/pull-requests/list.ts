@@ -90,8 +90,10 @@ export const PullRequestRows = <M>(
                       h.span
                         .class(
                           request.review === "CHANGES_REQUESTED"
-                            ? "warning"
-                            : "",
+                            ? "pull-status is-warning"
+                            : request.review === "APPROVED"
+                              ? "pull-status is-settled"
+                              : "pull-status is-unknown",
                         )
                         .children(
                           request.review === null
@@ -102,8 +104,10 @@ export const PullRequestRows = <M>(
                         .class(
                           request.checks === "FAILURE" ||
                             request.checks === "ERROR"
-                            ? "warning"
-                            : "",
+                            ? "pull-status is-warning"
+                            : request.checks === "SUCCESS"
+                              ? "pull-status is-settled"
+                              : "pull-status is-unknown",
                         )
                         .children(
                           request.checks === null

@@ -11,6 +11,18 @@ export const Status = Schema.Literals([
   "cancelled",
 ])
 export type Status = typeof Status.Type
+export const TaskListState = Schema.Literals(["all", "open", "closed"])
+export type TaskListState = typeof TaskListState.Type
+export const TaskLayout = Schema.Literals(["board", "list"])
+export type TaskLayout = typeof TaskLayout.Type
+
+export const TodoFilters = Schema.Struct({
+  query: Schema.String,
+  project: Schema.String,
+  state: TaskListState,
+  after: Schema.NullOr(Schema.String),
+})
+export type TodoFilters = typeof TodoFilters.Type
 
 export const Source = Schema.Struct({
   kind: Schema.String,

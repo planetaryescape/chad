@@ -1,15 +1,30 @@
 import { Operation } from "#domain/note"
 import { ListNotes } from "#queries/list-notes"
-import { Component } from "@effect/ui"
+import { Command, Component, Router } from "@effect/ui"
+import { Effect, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { retainedResult } from "../lifecycle/refresh.ts"
+import { AppRoute } from "../routes.ts"
 import { LoadNote, MutateNotes, RefreshNotes } from "./commands.ts"
-import { editDraft, emptyDraft, operationOf } from "./draft.ts"
-import { Def, Model } from "./panel-state.ts"
+import {
+  editDraft,
+  emptyDraft,
+  isDraftValid,
+  isValidIdentifier,
+  operationOf,
+} from "./draft.ts"
+import { Def, Message, Model, noteInputState } from "./panel-state.ts"
 import { View } from "./panel-view.ts"
 
 const unavailable = (model: typeof Model.Type) =>
   model.saving || model.blocked || model.loadingId !== null
+
+const DebounceNoteFilters = Command.make(
+  "DebounceNoteFilters",
+  { args: { seq: Schema.Natural } },
+  ({ seq }) =>
+    Effect.sleep("200 millis").pipe(Effect.as(Message.AppliedFilters({ seq }))),
+)
 
 const changeState = Def.update(($, message) => {
   if (
@@ -35,44 +50,159 @@ const changeState = Def.update(($, message) => {
 })
 
 export const NotesPanelNoDeps = Def.make({
-  init: () => ({
-    retained: AsyncResult.initial(),
-    search: "",
-    project: "",
-    state: "active",
-    appliedSearch: "",
-    appliedProject: "",
-    appliedState: "active",
-    after: null,
-    history: [],
-    note: null,
-    loadingId: null,
-    draft: null,
-    saving: false,
-    blocked: false,
-    reconciling: false,
-    error: null,
-    notice: "",
-  }),
+  init: ($) => {
+    const search = $.props.route?.search.q ?? ""
+    const project = $.props.route?.search.project ?? ""
+    const initialNoteId = $.props.route?.search.note.trim() ?? ""
+    const loadInitial = initialNoteId !== "" && isValidIdentifier(initialNoteId)
+    const model: typeof Model.Type = {
+      retained: AsyncResult.initial(),
+      search,
+      project,
+      appliedSearch: search,
+      appliedProject: project,
+      filterSeq: 0,
+      pendingFilter: false,
+      state: $.props.route?.search.state ?? "active",
+      after: null,
+      history: [],
+      note: null,
+      loadingId: loadInitial ? initialNoteId : null,
+      draft: null,
+      saving: false,
+      blocked: false,
+      reconciling: false,
+      error: null,
+      notice: "",
+    }
+    return loadInitial
+      ? $.set(model).run(LoadNote.make({ id: initialNoteId }))
+      : model
+  },
   update: {
-    UpdatedSearch: ($, { search }) =>
-      unavailable($.model) ? $.model : $.evolve({ search }),
-    UpdatedProject: ($, { project }) =>
-      unavailable($.model) ? $.model : $.evolve({ project }),
-    UpdatedState: ($, { state }) =>
-      unavailable($.model) ? $.model : $.evolve({ state }),
-    SubmittedFilters: ($) => {
-      if (unavailable($.model) || $.queries.notes.waiting) return $.model
+    UpdatedSearch: ($, { search }) => {
+      if (unavailable($.model)) return $.model
+      const input = noteInputState($.props, $.model)
+      const seq = $.model.filterSeq + 1
       return $.evolve({
-        appliedSearch: $.model.search.trim(),
-        appliedProject: $.model.project.trim(),
-        appliedState: $.model.state,
+        search,
+        project: input.project,
+        filterSeq: seq,
+        pendingFilter: true,
+        error: null,
+      }).run(DebounceNoteFilters.make({ seq }))
+    },
+    UpdatedProject: ($, { project }) => {
+      if (unavailable($.model)) return $.model
+      const input = noteInputState($.props, $.model)
+      const seq = $.model.filterSeq + 1
+      return $.evolve({
+        search: input.search,
+        project,
+        filterSeq: seq,
+        pendingFilter: true,
+        error: null,
+      }).run(DebounceNoteFilters.make({ seq }))
+    },
+    AppliedFilters: ($, { seq }) => {
+      if (seq !== $.model.filterSeq || !$.model.pendingFilter) return $.model
+      const search = $.model.search.trim()
+      const project = $.model.project.trim()
+      const step = $.evolve({
+        appliedSearch: search,
+        appliedProject: project,
+        pendingFilter: false,
         after: null,
         history: [],
-        note: null,
-        draft: null,
         error: null,
       })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(AppRoute, $.props.route, {
+              q: search,
+              project,
+            }).pipe(Command.asNoop),
+          )
+    },
+    UpdatedState: ($, { state }) => {
+      if (unavailable($.model)) return $.model
+      const input = noteInputState($.props, $.model)
+      const search = input.search.trim()
+      const project = input.project.trim()
+      const step = $.evolve({
+        search,
+        project,
+        appliedSearch: search,
+        appliedProject: project,
+        filterSeq: $.model.filterSeq + 1,
+        pendingFilter: false,
+        state,
+        after: null,
+        history: [],
+        error: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { q: search, project, state },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
+    },
+    SubmittedFilters: ($) => {
+      if (unavailable($.model) || $.queries.notes.waiting) return $.model
+      const input = noteInputState($.props, $.model)
+      const search = input.search.trim()
+      const project = input.project.trim()
+      const step = $.evolve({
+        search,
+        project,
+        appliedSearch: search,
+        appliedProject: project,
+        filterSeq: $.model.filterSeq + 1,
+        pendingFilter: false,
+        after: null,
+        history: [],
+        error: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(AppRoute, $.props.route, {
+              q: search,
+              project,
+              state: input.state,
+            }).pipe(Command.asNoop),
+          )
+    },
+    ClickedClearFilters: ($) => {
+      if (unavailable($.model)) return $.model
+      const step = $.evolve({
+        search: "",
+        project: "",
+        appliedSearch: "",
+        appliedProject: "",
+        filterSeq: $.model.filterSeq + 1,
+        pendingFilter: false,
+        state: "active",
+        after: null,
+        history: [],
+        error: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { q: "", project: "", state: "active" },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
     },
     ClickedNext: ($) => {
       if (
@@ -110,12 +240,19 @@ export const NotesPanelNoDeps = Def.make({
         !AsyncResult.isSuccess($.queries.notes)
       )
         return $.model
-      return $.evolve({
+      const step = $.evolve({
         draft: emptyDraft(),
         note: null,
         error: null,
         notice: "",
       })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(AppRoute, $.props.route, { note: "" }).pipe(
+              Command.asNoop,
+            ),
+          )
     },
     OpenedNote: ($, { id }) => {
       if (
@@ -125,13 +262,37 @@ export const NotesPanelNoDeps = Def.make({
         !$.queries.notes.value.notes.some((note) => note.id === id)
       )
         return $.model
-      return $.evolve({
+      const step = $.evolve({
         loadingId: id,
         note: null,
         draft: null,
         error: null,
         notice: "",
       }).run(LoadNote.make({ id }))
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { note: id },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
+    },
+    ClosedReader: ($) => {
+      if ($.model.saving) return $.model
+      const step = $.evolve({ note: null, draft: null })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { note: "" },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
     },
     LoadedNote: ($, { id, note }) =>
       $.model.loadingId === id ? $.evolve({ loadingId: null, note }) : $.model,
@@ -150,16 +311,26 @@ export const NotesPanelNoDeps = Def.make({
       return $.evolve({ draft: editDraft($.model.note), error: null })
     },
     UpdatedDraft: ($, { draft }) =>
-      unavailable($.model) ? $.model : $.evolve({ draft }),
-    ClosedEditor: ($) => ($.model.saving ? $.model : $.evolve({ draft: null })),
+      unavailable($.model)
+        ? $.model
+        : $.evolve({
+            draft,
+            error: $.model.error === "invalid_input" ? null : $.model.error,
+          }),
+    ClosedEditor: ($) =>
+      $.model.saving
+        ? $.model
+        : $.evolve({
+            draft: null,
+            error: $.model.error === "invalid_input" ? null : $.model.error,
+          }),
     SubmittedDraft: ($) => {
       if (
         unavailable($.model) ||
         $.queries.notes.waiting ||
         !AsyncResult.isSuccess($.queries.notes) ||
         $.model.draft === null ||
-        $.model.draft.title.trim() === "" ||
-        $.model.draft.id.trim() === ""
+        !isDraftValid($.model.draft)
       )
         return $.model
       return $.evolve({ saving: true, error: null, notice: "" }).run(
@@ -168,17 +339,25 @@ export const NotesPanelNoDeps = Def.make({
     },
     ClickedArchive: ($) => $.combine(changeState),
     ClickedRestore: ($) => $.combine(changeState),
-    SavedNote: ($, { note }) =>
-      $.evolve({
+    SavedNote: ($, { note }) => {
+      const step = $.evolve({
         saving: false,
         draft: null,
         note,
         notice: "Note saved. Refreshing saved summaries…",
-      }),
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(AppRoute, $.props.route, { note: note.id }).pipe(
+              Command.asNoop,
+            ),
+          )
+    },
     FailedSave: ($, { reason }) =>
       $.evolve({
         saving: false,
-        blocked: true,
+        blocked: reason !== "invalid_input",
         error: reason,
         notice: "",
       }),

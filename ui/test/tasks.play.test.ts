@@ -4,6 +4,7 @@ import { Locator, TestHost } from "@effect/ui/testing"
 import { expect, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { TestClock } from "effect/testing"
 import { App } from "../src/app.ts"
 import { dashboardHost, navigate } from "./navigation.ts"
 import { firstPage, firstTask, lastPage } from "./fixtures.ts"
@@ -26,12 +27,12 @@ const transport = (
   )
 
 it.effect(
-  "searches a page, sends one batch, keeps stale records visible, and follows the cursor",
+  "loads past the first 100 tasks, runs server-side search and filters in the URL, sends one batch, and keeps stale records visible",
   () =>
     Effect.gen(function* () {
       let unavailable = false
       const writes: Array<unknown> = []
-      const cursors: Array<string | null> = []
+      const reads: Array<URLSearchParams> = []
       const api = transport((request, url) => {
         if (request.method === "POST") {
           expect(url.pathname).toBe("/api/todos/triage")
@@ -51,32 +52,63 @@ it.effect(
         if (url.pathname === "/api/host") return Response.json(hostStatus)
         expect(url.pathname).toBe("/api/todos")
         expect(url.searchParams.get("limit")).toBe("100")
-        const after = url.searchParams.get("after")
-        cursors.push(after)
+        reads.push(new URLSearchParams(url.searchParams))
         if (unavailable) {
           return Response.json(
             { error: { reason: "storage" } },
             { status: 503 },
           )
         }
+        const query = url.searchParams.get("query")?.toLowerCase() ?? null
+        const after = url.searchParams.get("after")
+        if (query !== null) {
+          const all = [...firstPage.tasks, ...lastPage.tasks]
+          return Response.json({
+            tasks: all.filter((task) =>
+              `${task.id} ${task.title} ${task.description}`
+                .toLowerCase()
+                .includes(query),
+            ),
+            next: null,
+          })
+        }
         return Response.json(after === null ? firstPage : lastPage)
       })
 
       yield* Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, {})
+        const router = yield* Router.Router
         yield* play
           .expect(HtmlLocator.role("heading", { name: firstTask.title }))
           .toExist()
-        expect((yield* Router.Router).location().url).toBe("/")
+        yield* play
+          .expect(HtmlLocator.role("heading", { name: "Later saved task" }))
+          .toExist()
+        expect(reads.map((params) => params.get("after"))).toEqual([
+          null,
+          firstPage.next,
+        ])
+        expect(router.location().url).toBe("/")
         yield* play
           .expect(HtmlLocator.role("link", { name: "Catalog" }))
           .toBeAbsent()
-        yield* play.type(HtmlLocator.label("Search this page"), "host metrics")
+
+        yield* play.type(HtmlLocator.label("Search tasks"), "host metrics")
+        yield* TestClock.adjust("200 millis").pipe(
+          Effect.andThen(TestHost.settle),
+        )
+        expect(reads.at(-1)?.get("query")).toBe("host metrics")
+        expect(
+          new URL(router.location().url, "http://127.0.0.1").searchParams.get(
+            "q",
+          ),
+        ).toBe("host metrics")
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Review Sentry issue" }))
           .toBeAbsent()
+
         yield* play.click(HtmlLocator.label(`Select ${firstTask.title}`))
-        yield* play.expect(Locator.text("1 selected on this page")).toExist()
+        yield* play.expect(Locator.text("1 selected")).toExist()
         yield* play.click(
           HtmlLocator.role("button", { name: "Complete selected" }),
         )
@@ -126,19 +158,11 @@ it.effect(
         yield* play
           .expect(HtmlLocator.role("button", { name: "Refresh tasks" }))
           .toExist()
-        yield* play.type(HtmlLocator.label("Search this page"), "")
-        yield* play.click(HtmlLocator.role("button", { name: "Next page" }))
+        yield* play.click(HtmlLocator.role("button", { name: "Clear" }))
+        expect(router.location().url).toBe("/")
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Later saved task" }))
           .toExist()
-        yield* play
-          .expect(HtmlLocator.role("heading", { name: firstTask.title }))
-          .toBeAbsent()
-        yield* play
-          .expect(HtmlLocator.role("button", { name: "Next page" }))
-          .toBeDisabled()
-        expect(cursors).toContain(firstPage.next)
-        expect(writes).toHaveLength(1)
 
         yield* navigate("Host")
         yield* play
@@ -148,9 +172,6 @@ it.effect(
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Later saved task" }))
           .toExist()
-        yield* play
-          .expect(HtmlLocator.role("button", { name: "Next page" }))
-          .toBeDisabled()
         expect(writes).toHaveLength(1)
       }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost("/catalog"))))
     }),

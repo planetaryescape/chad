@@ -245,6 +245,16 @@ test("REST, native writers and both MCP revisions share one revision-checked tod
           continuation.text,
         ),
       ).toMatchObject({ tasks: [{ id: "native" }], next: null })
+      const searched = yield* send(port, "/api/todos?query=HTTP&state=open")
+      expect(
+        yield* Schema.decodeEffect(Schema.fromJsonString(Page))(searched.text),
+      ).toMatchObject({ tasks: [{ id: "http" }], next: null })
+      const closedSearch = yield* send(port, "/api/todos?state=closed")
+      expect(
+        yield* Schema.decodeEffect(Schema.fromJsonString(Page))(
+          closedSearch.text,
+        ),
+      ).toMatchObject({ tasks: [], next: null })
       const triaged = yield* post(port, "/api/todos/triage", {
         changes: [
           {

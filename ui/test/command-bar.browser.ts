@@ -132,7 +132,7 @@ export const verifyPaletteSafety = () => {
   ].map((element) => element.textContent ?? "")
   assert(
     labels.every((label) =>
-      /^(Go to |Search |New task$|New note$|Board$|List$|Refresh (tasks|notes|activity|host|Sentry)$)/.test(
+      /^(Go to |Search |New task$|New note$|Board$|List$|Refresh (tasks|notes|activity|host|Sentry|pull requests)$)/.test(
         label,
       ),
     ),

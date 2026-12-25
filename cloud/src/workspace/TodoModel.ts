@@ -63,8 +63,13 @@ export const Triage = Schema.Struct({
   changes: Schema.Array(Change).check(Schema.isBetweenLength(1, 100)),
 })
 export type Triage = typeof Triage.Type
+export const ListState = Schema.Literals(["open", "closed", "all"])
 export const List = Schema.Struct({
+  query: Schema.optionalKey(
+    Schema.String.check(Schema.isBetweenLength(1, 200), Schema.isTrimmed()),
+  ),
   status: Schema.optionalKey(Status),
+  state: Schema.optionalKey(ListState),
   project: Schema.optionalKey(Identifier),
   after: Schema.optionalKey(Identifier),
   limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),

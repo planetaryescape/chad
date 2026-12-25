@@ -1,4 +1,6 @@
+import { FilterState as NoteFilterState } from "#domain/note"
 import { PullRequestScope } from "#domain/pull-requests"
+import { TaskLayout, TaskListState } from "#domain/todo"
 import { Route } from "@effect/ui"
 import { Effect, Match, Schema } from "effect"
 import type { Section } from "./navigation.ts"
@@ -11,6 +13,26 @@ const page = (maximum: number) =>
   Schema.Int.check(Schema.isBetween({ minimum: 1, maximum })).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(1)),
   )
+const tasksSearch = {
+  q: text(200),
+  project: text(128),
+  state: TaskListState.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed<TaskListState>("all")),
+  ),
+  layout: TaskLayout.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed<TaskLayout>("board")),
+  ),
+}
+const notesSearch = {
+  q: text(200),
+  project: text(128),
+  state: NoteFilterState.pipe(
+    Schema.withDecodingDefaultKey(
+      Effect.succeed<typeof NoteFilterState.Type>("active"),
+    ),
+  ),
+  note: text(128),
+}
 const search = {
   scope: PullRequestScope.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed<PullRequestScope>("all")),
@@ -29,8 +51,8 @@ const search = {
 }
 export const AppRoute = Route.union(
   {
-    Tasks: Route.make("/"),
-    Notes: Route.make("/notes"),
+    Tasks: Route.make("/", { search: tasksSearch }),
+    Notes: Route.make("/notes", { search: notesSearch }),
     Activity: Route.make("/activity"),
     Host: Route.make("/host"),
     Sentry: Route.make("/sentry"),
@@ -56,6 +78,10 @@ export const AppRoute = Route.union(
   })),
 )
 export type AppRoute = typeof AppRoute.Type
+export const TasksRoute = AppRoute.subset(["Tasks"])
+export type TasksRoute = typeof TasksRoute.Type
+export const NotesRoute = AppRoute.subset(["Notes"])
+export type NotesRoute = typeof NotesRoute.Type
 export const PullRequestsRoute = AppRoute.subset([
   "PullRequests",
   "PullRequest",

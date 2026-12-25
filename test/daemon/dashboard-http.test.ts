@@ -199,6 +199,21 @@ test("browser identity is opt-in, host/origin guarded and never authorizes MCP; 
           "",
         )
         for (const route of [
+          "/notes",
+          "/activity",
+          "/host",
+          "/sentry",
+          "/pull-requests",
+          "/pull-requests/team/app/12",
+        ]) {
+          const page = yield* send(port, route)
+          expect(page.status).toBe(200)
+          expect(page.text).toBe("<main>Chad</main>")
+          expect(
+            (yield* send(port, route, { host: "todos.local" })).status,
+          ).toBe(401)
+        }
+        for (const route of [
           "/",
           "/api/todos",
           "/api/catalog",

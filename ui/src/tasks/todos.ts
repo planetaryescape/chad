@@ -4,9 +4,12 @@ import {
   Todo,
   TodoPage,
   TodosError,
+  type TodoFilters,
 } from "#domain/todo"
 import { Context, Effect, Layer, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+
+const maxAutoPages = 5
 
 const decodeResponse = <S extends Schema.Constraint>(
   response: HttpClientResponse.HttpClientResponse,
@@ -25,7 +28,7 @@ const decodeResponse = <S extends Schema.Constraint>(
 export class Todos extends Context.Service<
   Todos,
   {
-    readonly list: (after: string | null) => Effect.Effect<TodoPage, TodosError>
+    readonly list: (input: TodoFilters) => Effect.Effect<TodoPage, TodosError>
     readonly mutate: (
       operation: Operation,
     ) => Effect.Effect<ReadonlyArray<Todo>, TodosError>
@@ -36,14 +39,48 @@ export class Todos extends Context.Service<
     Effect.gen(function* () {
       const client = yield* HttpClient.HttpClient
 
+      const listPage = Effect.fnUntraced(function* (
+        input: TodoFilters,
+        after: string | null,
+      ) {
+        const params = new URLSearchParams({ limit: "100" })
+        const query = input.query.trim()
+        const project = input.project.trim()
+        if (query !== "") params.set("query", query)
+        if (project !== "") params.set("project", project)
+        if (input.state !== "all") params.set("state", input.state)
+        if (after !== null) params.set("after", after)
+        const response = yield* client.get(`/api/todos?${params}`, {
+          headers: { accept: "application/json" },
+        })
+        return yield* decodeResponse(response, TodoPage)
+      })
+
       const list = Effect.fn("Todos.list")(
-        function* (after: string | null) {
-          const params = new URLSearchParams({ limit: "100" })
-          if (after !== null) params.set("after", after)
-          const response = yield* client.get(`/api/todos?${params}`, {
-            headers: { accept: "application/json" },
-          })
-          return yield* decodeResponse(response, TodoPage)
+        function* (input: TodoFilters) {
+          const tasks: Array<Todo> = []
+          const seenIds = new Set<string>()
+          const seenCursors = new Set<string>()
+          let cursor = input.after
+          let next: string | null = null
+          for (let pageIndex = 0; pageIndex < maxAutoPages; pageIndex++) {
+            const page = yield* listPage(input, cursor)
+            for (const task of page.tasks) {
+              if (!seenIds.has(task.id)) {
+                seenIds.add(task.id)
+                tasks.push(task)
+              }
+            }
+            next = page.next
+            if (next === null) break
+            if (seenCursors.has(next)) {
+              next = null
+              break
+            }
+            seenCursors.add(next)
+            cursor = next
+          }
+          return TodoPage.make({ tasks, next })
         },
         Effect.timeout("15 seconds"),
         Effect.mapError((error) =>

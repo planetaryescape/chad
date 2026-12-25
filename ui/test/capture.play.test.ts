@@ -1,11 +1,11 @@
 import { Todo } from "#domain/todo"
 import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing"
-import { TestHost } from "@effect/ui/testing"
 import { expect, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { TasksPanel } from "../src/tasks/panel.ts"
 import { firstTask } from "./fixtures.ts"
+import { dashboardHost } from "./navigation.ts"
 
 it.effect(
   "captures and completes through native persistence before refreshing the board",
@@ -93,8 +93,11 @@ it.effect(
         yield* play
           .expect(HtmlLocator.role("button", { name: "Complete Saved task" }))
           .toBeAbsent()
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Edit Saved task" }))
+          .toBeAbsent()
         expect(endpoints).toEqual(["/api/todos/capture", "/api/todos/complete"])
         expect(saved[0]?.status).toBe("done")
-      }).pipe(Effect.provide(Layer.mergeAll(api, TestHost.layer())))
+      }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost())))
     }),
 )

@@ -54,6 +54,18 @@ export const installCommandBar = (document: Document) => {
     close()
     command?.run()
   }
+  const syncSelection = () => {
+    const items = list.querySelectorAll<HTMLLIElement>("[role='option']")
+    items.forEach((item, index) => {
+      item.setAttribute("aria-selected", String(index === active))
+    })
+    if (shown.length === 0) {
+      input.removeAttribute("aria-activedescendant")
+    } else {
+      input.setAttribute("aria-activedescendant", `command-${active}`)
+      items[active]?.scrollIntoView({ block: "nearest" })
+    }
+  }
   const render = () => {
     shown = commands(document, input.value)
     active = Math.min(active, Math.max(0, shown.length - 1))
@@ -72,7 +84,7 @@ export const installCommandBar = (document: Document) => {
         item.addEventListener("mousemove", () => {
           if (active === index) return
           active = index
-          render()
+          syncSelection()
         })
         item.addEventListener("click", () => execute(index))
         return item
@@ -85,10 +97,7 @@ export const installCommandBar = (document: Document) => {
       list.append(empty)
       input.removeAttribute("aria-activedescendant")
     } else {
-      input.setAttribute("aria-activedescendant", `command-${active}`)
-      list
-        .querySelector('[aria-selected="true"]')
-        ?.scrollIntoView({ block: "nearest" })
+      syncSelection()
     }
   }
   const describeStatus = () => {
@@ -146,7 +155,7 @@ export const installCommandBar = (document: Document) => {
         event.preventDefault()
         const step = event.key === "ArrowDown" ? 1 : -1
         active = (active + step + shown.length) % Math.max(1, shown.length)
-        render()
+        syncSelection()
       } else if (event.key === "Enter") {
         event.preventDefault()
         execute(active)
@@ -196,6 +205,33 @@ export const installCommandBar = (document: Document) => {
         event.preventDefault()
         if (overlay.open) close()
         else open()
+        return
+      }
+      if (
+        event.key === "/" &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !overlay.open
+      ) {
+        const target = event.target
+        if (
+          target instanceof HTMLElement &&
+          (target.matches("input, textarea, select") ||
+            target.isContentEditable)
+        ) {
+          return
+        }
+        const search = [
+          ...(currentPanel(document)?.querySelectorAll<HTMLInputElement>(
+            "input[type='search']",
+          ) ?? []),
+        ].find((element) => visible(element) && !element.disabled)
+        if (search !== undefined) {
+          event.preventDefault()
+          search.focus()
+          search.select()
+        }
       }
     },
     options,

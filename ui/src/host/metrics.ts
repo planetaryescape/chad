@@ -18,7 +18,7 @@ const Metric = <M>(
   format: (value: number) => string = String,
 ) =>
   h.div
-    .class("metric")
+    .class(signal._tag === "Available" ? "metric" : "metric is-unavailable")
     .children(
       h.dt.children(label),
       h.dd.children(

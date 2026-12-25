@@ -132,15 +132,37 @@ export class Todos extends Context.Service<
               (error) => new T.TodoError({ reason: error.reason }),
             ),
           )
+          const scope = parsed.state ?? "all"
+          const query = parsed.query?.toLowerCase()
           const tasks = state.tasks
-            .filter(
-              (task) =>
-                (parsed.status === undefined ||
-                  task.status === parsed.status) &&
-                (parsed.project === undefined ||
-                  task.project === parsed.project) &&
-                (parsed.after === undefined || task.id > parsed.after),
-            )
+            .filter((task) => {
+              const closed =
+                task.status === "done" || task.status === "cancelled"
+              if (scope === "open" && closed) return false
+              if (scope === "closed" && !closed) return false
+              if (parsed.status !== undefined && task.status !== parsed.status)
+                return false
+              if (
+                parsed.project !== undefined &&
+                task.project !== parsed.project
+              )
+                return false
+              if (parsed.after !== undefined && !(task.id > parsed.after))
+                return false
+              if (
+                query !== undefined &&
+                ![
+                  task.id,
+                  task.title,
+                  task.description,
+                  task.project ?? "",
+                  ...task.sources.map((source) => source.excerpt),
+                ].some((value) => value.toLowerCase().includes(query))
+              ) {
+                return false
+              }
+              return true
+            })
             .sort((a, b) => (a.id < b.id ? -1 : Number(a.id > b.id)))
           const page = tasks.slice(0, parsed.limit)
           return {

@@ -1,10 +1,20 @@
 import type { Todo } from "#domain/todo"
 import type { Html } from "@effect/ui/html"
-import { excerpt, isActive } from "./board-model.ts"
+import { Timestamp } from "../components/timestamp.ts"
+import {
+  excerpt,
+  hasExpandableDetails,
+  isActive,
+  priorityLabel,
+} from "./board-model.ts"
 
 const TaskSources = <M>(h: Html.H<M>, task: Todo) =>
   h.details.class("task-details").children(
-    h.summary.children("Details & sources"),
+    h.summary.children(
+      task.sources.length > 0
+        ? `Details & sources (${task.sources.length})`
+        : "Full description",
+    ),
     h.p
       .class("task-description")
       .children(task.description || "No description recorded."),
@@ -46,7 +56,9 @@ export const TaskCard = <M>(
   },
 ) => {
   const { task, disabled } = options
+  const active = isActive(task)
   const summary = excerpt(task.description)
+  const expandable = hasExpandableDetails(task, summary)
   return h.article
     .key(task.id)
     .class(
@@ -57,7 +69,7 @@ export const TaskCard = <M>(
         .class("card-heading")
         .children(
           h.code.class("serial").attr("title", task.id).children(task.id),
-          isActive(task) &&
+          active &&
             h.input
               .attr("type", "checkbox")
               .attr("aria-label", `Select ${task.title}`)
@@ -73,21 +85,29 @@ export const TaskCard = <M>(
           h.span
             .class(task.project === null ? "project none" : "project")
             .children(task.project ?? "No project"),
+          task.priority > 0 &&
+            h.span
+              .class(`priority p${task.priority}`)
+              .attr(
+                "title",
+                `Priority ${task.priority} (${priorityLabel[task.priority]})`,
+              )
+              .children(`P${task.priority} · ${priorityLabel[task.priority]}`),
+          h.span.class("task-updated").children(Timestamp(h, task.updatedAt)),
           h.span
-            .class(`priority p${task.priority}`)
-            .attr("title", "Priority, 0 lowest to 3 highest")
-            .children(`Priority ${task.priority}`),
-          h.span.class("revision").children(`Revision ${task.revision}`),
+            .class("revision")
+            .attr("title", `Revision ${task.revision}`)
+            .children(`r${task.revision}`),
         ),
-      TaskSources(h, task),
-      h.div.class("actions card-actions").children(
-        h.button
-          .attr("type", "button")
-          .attr("aria-label", `Edit ${task.title}`)
-          .disabled(disabled)
-          .on("click", options.onEdit(task.id))
-          .children("Edit"),
-        isActive(task) && [
+      expandable && TaskSources(h, task),
+      active &&
+        h.div.class("actions card-actions").children(
+          h.button
+            .attr("type", "button")
+            .attr("aria-label", `Edit ${task.title}`)
+            .disabled(disabled)
+            .on("click", options.onEdit(task.id))
+            .children("Edit"),
           h.button
             .attr("type", "button")
             .class("complete")
@@ -117,7 +137,6 @@ export const TaskCard = <M>(
               h.option.attr("value", "in_progress").children("In progress"),
               h.option.attr("value", "waiting").children("Waiting"),
             ),
-        ],
-      ),
+        ),
     )
 }

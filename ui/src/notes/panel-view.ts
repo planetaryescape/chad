@@ -1,10 +1,17 @@
 import { failureText, FilterState, type Page } from "#domain/note"
 import { Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { retainedResult } from "../lifecycle/refresh.ts"
 import { plainExcerpt } from "../components/plain-excerpt.ts"
+import { Timestamp } from "../components/timestamp.ts"
+import { retainedResult } from "../lifecycle/refresh.ts"
 import { NoteEditor } from "./editor.ts"
-import { Def, Message, Model } from "./panel-state.ts"
+import {
+  Def,
+  Message,
+  Model,
+  noteInputState,
+  projectFilterValid,
+} from "./panel-state.ts"
 import { NoteReader } from "./reader.ts"
 
 const PageBody = Def.fragment(
@@ -15,16 +22,18 @@ const PageBody = Def.fragment(
       model.blocked ||
       model.loadingId !== null ||
       h.queries.notes.waiting
+    const showPagination = model.history.length > 0 || page.next !== null
     return h.div.class("notes-list").children(
       h.p
         .attr("role", "status")
         .children(
-          `${page.notes.length} notes · page ${model.history.length + 1}`,
+          `${page.notes.length} ${page.notes.length === 1 ? "note" : "notes"} · page ${model.history.length + 1}${page.next !== null ? " · more available" : ""}`,
         ),
       page.notes.length === 0 &&
         h.p.class("empty").children("No notes match these filters."),
-      page.notes.map((note) =>
-        h.article
+      page.notes.map((note) => {
+        const summary = plainExcerpt(note.excerpt)
+        return h.article
           .key(note.id)
           .class(
             model.note?.id === note.id
@@ -34,34 +43,49 @@ const PageBody = Def.fragment(
           .children(
             h.h3.children(note.title),
             h.p
-              .class("muted")
-              .children(`${note.project ?? "No project"} · ${note.state}`),
-            h.p.class("note-excerpt").children(plainExcerpt(note.excerpt)),
+              .class("muted note-summary-meta")
+              .children(
+                h.span
+                  .class(note.project === null ? "project none" : "project")
+                  .children(note.project ?? "No project"),
+                " · ",
+                note.state,
+                " · ",
+                Timestamp(h, note.updatedAt),
+              ),
+            summary !== "" && h.p.class("note-excerpt").children(summary),
             h.button
               .attr("type", "button")
               .attr("aria-label", `Open note ${note.title}`)
               .disabled(disabled)
               .class("note-open")
               .on("click", Message.OpenedNote({ id: note.id })),
-          ),
-      ),
-      h.div.class("actions").children(
-        h.button
-          .attr("type", "button")
-          .disabled(disabled || model.history.length === 0)
-          .on("click", Message.ClickedPrevious())
-          .children("Previous notes"),
-        h.button
-          .attr("type", "button")
-          .disabled(disabled || page.next === null)
-          .on("click", Message.ClickedNext())
-          .children("Next notes"),
-      ),
+          )
+      }),
+      showPagination &&
+        h.div.class("actions").children(
+          h.button
+            .attr("type", "button")
+            .disabled(disabled || model.history.length === 0)
+            .on("click", Message.ClickedPrevious())
+            .children("Previous notes"),
+          h.button
+            .attr("type", "button")
+            .disabled(disabled || page.next === null)
+            .on("click", Message.ClickedNext())
+            .children("Next notes"),
+        ),
     )
   },
 )
 
 export const View = Def.view((h, model) => {
+  const view = noteInputState(h.props, model)
+  const validProject = projectFilterValid(view.project)
+  const hasFilters =
+    view.search.trim() !== "" ||
+    view.project.trim() !== "" ||
+    view.state !== "active"
   const ready =
     AsyncResult.isSuccess(h.queries.notes) && !h.queries.notes.waiting
   const disabled =
@@ -76,13 +100,14 @@ export const View = Def.view((h, model) => {
           .attr("aria-label", "Note filters")
           .on("submit", Message.SubmittedFilters())
           .children(
-            h.label.children(
+            h.label.class("search").children(
               h.span.children("Search notes"),
               h.input
                 .attr("type", "search")
                 .attr("aria-label", "Search notes")
+                .attr("placeholder", "Search titles & bodies…")
                 .attr("maxlength", "200")
-                .value(model.search)
+                .value(view.search)
                 .disabled(model.saving || model.blocked)
                 .on("input", ({ value }) =>
                   Message.UpdatedSearch({ search: value }),
@@ -92,8 +117,10 @@ export const View = Def.view((h, model) => {
               h.span.children("Filter by project"),
               h.input
                 .attr("aria-label", "Filter by project")
+                .attr("placeholder", "Project")
                 .attr("maxlength", "128")
-                .value(model.project)
+                .attr("aria-invalid", String(!validProject))
+                .value(view.project)
                 .disabled(model.saving || model.blocked)
                 .on("input", ({ value }) =>
                   Message.UpdatedProject({ project: value }),
@@ -103,13 +130,13 @@ export const View = Def.view((h, model) => {
               h.span.children("Note state"),
               h.select
                 .attr("aria-label", "Note state")
-                .value(model.state)
+                .value(view.state)
                 .disabled(model.saving || model.blocked)
                 .on("change", ({ value }) =>
                   Message.UpdatedState({
                     state: Option.getOrElse(
                       Schema.decodeUnknownOption(FilterState)(value),
-                      () => model.state,
+                      () => view.state,
                     ),
                   }),
                 )
@@ -123,6 +150,13 @@ export const View = Def.view((h, model) => {
               .attr("type", "submit")
               .disabled(disabled)
               .children("Apply note filters"),
+            hasFilters &&
+              h.button
+                .attr("type", "button")
+                .class("clear-filters")
+                .disabled(model.saving || model.blocked)
+                .on("click", Message.ClickedClearFilters())
+                .children("Clear"),
           ),
         h.div.class("actions").children(
           h.button
@@ -143,6 +177,13 @@ export const View = Def.view((h, model) => {
               model.blocked ? "Refresh notes & discard draft" : "Refresh notes",
             ),
         ),
+        !validProject &&
+          h.p
+            .class("field-hint is-error")
+            .attr("role", "status")
+            .children(
+              "Project filter must start with a letter or digit and use only letters, digits, ., _, : or -.",
+            ),
         model.notice !== "" &&
           h.p.class("notice").attr("role", "status").children(model.notice),
         model.error !== null &&
@@ -153,24 +194,25 @@ export const View = Def.view((h, model) => {
         model.saving && h.p.attr("role", "status").children("Saving note…"),
         model.loadingId !== null &&
           h.p.attr("role", "status").children("Loading full note…"),
-        AsyncResult.match(retainedResult(h.queries.notes, model.retained), {
-          onInitial: () =>
-            h.p.attr("role", "status").children("Loading saved notes…"),
-          onFailure: ({ previousSuccess }) =>
-            h.div.children(
-              h.p
-                .class("warning")
-                .attr("role", "alert")
-                .children(
-                  "Could not refresh notes. Any summaries below are stale; changes are disabled.",
-                ),
-              Option.match(previousSuccess, {
-                onNone: () => null,
-                onSome: ({ value }) => PageBody(h, value, true, model),
-              }),
-            ),
-          onSuccess: ({ value }) => PageBody(h, value, false, model),
-        }),
+        validProject &&
+          AsyncResult.match(retainedResult(h.queries.notes, model.retained), {
+            onInitial: () =>
+              h.p.attr("role", "status").children("Loading saved notes…"),
+            onFailure: ({ previousSuccess }) =>
+              h.div.children(
+                h.p
+                  .class("warning")
+                  .attr("role", "alert")
+                  .children(
+                    "Could not refresh notes. Any summaries below are stale; changes are disabled.",
+                  ),
+                Option.match(previousSuccess, {
+                  onNone: () => null,
+                  onSome: ({ value }) => PageBody(h, value, true, model),
+                }),
+              ),
+            onSuccess: ({ value }) => PageBody(h, value, false, model),
+          }),
       ),
       (model.draft !== null || model.note !== null) &&
         h.div.class("notes-sheet").children(
@@ -190,6 +232,7 @@ export const View = Def.view((h, model) => {
               onEdit: Message.ClickedEdit(),
               onArchive: Message.ClickedArchive(),
               onRestore: Message.ClickedRestore(),
+              onClose: Message.ClosedReader(),
             }),
         ),
     )

@@ -133,6 +133,10 @@ it.effect(
         yield* play
           .expect(HtmlLocator.role("button", { name: "Archive note" }))
           .toBeDisabled(false)
+        yield* play.click(HtmlLocator.role("button", { name: "Close note" }))
+        yield* play
+          .expect(HtmlLocator.role("heading", { name: "Markdown source" }))
+          .toBeAbsent()
         expect(writes).toEqual([
           {
             path: "/api/notes/capture",

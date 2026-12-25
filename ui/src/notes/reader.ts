@@ -1,5 +1,6 @@
 import type { Note } from "#domain/note"
 import type { Html } from "@effect/ui/html"
+import { Timestamp } from "../components/timestamp.ts"
 
 export const NoteReader = <M>(
   h: Html.H<M>,
@@ -9,6 +10,7 @@ export const NoteReader = <M>(
     readonly onEdit: M
     readonly onArchive: M
     readonly onRestore: M
+    readonly onClose: M
   },
 ) => {
   const { note, disabled } = options
@@ -16,16 +18,34 @@ export const NoteReader = <M>(
     .class("note-reader")
     .attr("aria-label", "Saved note")
     .children(
-      h.h2.children(note.title),
-      h.p
-        .class("muted")
+      h.div
+        .class("note-reader-header")
         .children(
-          `${note.project ?? "No project"} · ${note.state} · revision ${note.revision}`,
+          h.div
+            .class("note-reader-heading")
+            .children(
+              h.code.class("serial").attr("title", note.id).children(note.id),
+              h.h2.children(note.title),
+            ),
+          h.button
+            .attr("type", "button")
+            .class("note-close")
+            .attr("aria-label", "Close note")
+            .on("click", options.onClose)
+            .children("Close"),
         ),
       h.p
-        .class("muted")
+        .class("muted note-reader-meta")
         .children(
-          `ID: ${note.id} · Updated ${new Date(note.updatedAt).toISOString()}`,
+          h.span
+            .class(note.project === null ? "project none" : "project")
+            .children(note.project ?? "No project"),
+          " · ",
+          note.state,
+          " · ",
+          `revision ${note.revision}`,
+          " · Updated ",
+          Timestamp(h, note.updatedAt),
         ),
       h.div
         .class("actions")
@@ -51,6 +71,6 @@ export const NoteReader = <M>(
       h.pre
         .attr("aria-label", "Saved Markdown")
         .class("note-body")
-        .children(note.body),
+        .children(note.body || "No content recorded."),
     )
 }

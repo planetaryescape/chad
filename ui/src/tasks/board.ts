@@ -1,8 +1,8 @@
-import { Todo } from "#domain/todo"
+import { TaskLayout, TaskListState, Todo } from "#domain/todo"
 import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
-import { columns, visibleTasks } from "./board-model.ts"
+import { columns, sortColumnTasks } from "./board-model.ts"
 import { TaskCard } from "./card.ts"
 
 const eventFields = {
@@ -21,7 +21,22 @@ export const TaskBoardEvents = UiSchema.TaggedEnum(eventFields)
 const TaskBoardMessage = UiSchema.TaggedEnum({
   ...eventFields,
   ToggledColumn: { status: Todo.fields.status },
+  ResetColumns: {},
 })
+
+const scopeColumns = (state: TaskListState) => {
+  if (state === "open") {
+    return columns.filter(
+      (column) => column.status !== "done" && column.status !== "cancelled",
+    )
+  }
+  if (state === "closed") {
+    return columns.filter(
+      (column) => column.status === "done" || column.status === "cancelled",
+    )
+  }
+  return columns
+}
 
 export const TaskBoard = Html.component({
   name: "TaskBoard",
@@ -29,8 +44,10 @@ export const TaskBoard = Html.component({
     tasks: Schema.Array(Todo),
     selected: Schema.Array(Schema.String),
     disabled: Schema.Boolean,
-    search: Schema.String,
-    layout: Schema.Literals(["board", "list"]),
+    hasFilters: Schema.Boolean,
+    state: TaskListState,
+    layout: TaskLayout,
+    summaryText: Schema.String,
   }),
   model: Schema.Struct({ hidden: Schema.Array(Todo.fields.status) }),
   message: TaskBoardMessage,
@@ -45,93 +62,116 @@ export const TaskBoard = Html.component({
           : [...$.model.hidden, message.status],
       })
     }
+    if (message._tag === "ResetColumns") {
+      return $.evolve({ hidden: [] })
+    }
     return $.props.disabled ? $.model : $.emit(message)
   },
   view: (h, model) => {
-    const tasks = visibleTasks(h.props.tasks, h.props.search)
+    const tasks = h.props.tasks
+    const available = scopeColumns(h.props.state)
+    const visible = available.filter(
+      (column) =>
+        h.props.state === "closed" || !model.hidden.includes(column.status),
+    )
     return h.div.class("task-board-frame").children(
-      h.div
-        .class("column-toggles")
-        .attr("role", "group")
-        .attr("aria-label", "Visible columns")
-        .children(
-          columns.map((column) => {
-            const shown = !model.hidden.includes(column.status)
-            return h.button
-              .key(column.status)
-              .attr("type", "button")
-              .class(`column-toggle ${column.status}`)
-              .attr("aria-pressed", String(shown))
-              .attr(
-                "aria-label",
-                `${shown ? "Hide" : "Show"} ${column.label} column`,
-              )
-              .on(
-                "click",
-                TaskBoardMessage.ToggledColumn({ status: column.status }),
-              )
-              .children(
-                column.label,
-                h.span
-                  .class("toggle-count")
-                  .children(
-                    String(
-                      tasks.filter((task) => task.status === column.status)
-                        .length,
-                    ),
-                  ),
-              )
-          }),
-        ),
-      h.div
-        .class(`task-board ${h.props.layout}`)
-        .attr("role", "region")
-        .attr("aria-label", "Tasks on this page")
-        .attr("tabindex", "0")
-        .children(
-          columns
-            .filter((column) => !model.hidden.includes(column.status))
-            .map((column) => {
-              const cards = tasks.filter(
+      h.div.class("board-subbar").children(
+        h.div
+          .class("column-toggles")
+          .attr("role", "group")
+          .attr("aria-label", "Visible columns")
+          .children(
+            available.map((column) => {
+              const shown =
+                h.props.state === "closed" ||
+                !model.hidden.includes(column.status)
+              const count = tasks.filter(
                 (task) => task.status === column.status,
-              )
-              return h.section
+              ).length
+              return h.button
                 .key(column.status)
-                .class(`task-column ${column.status}`)
-                .attr("aria-label", `${column.label} tasks`)
+                .attr("type", "button")
+                .class(`column-toggle ${column.status}`)
+                .attr("aria-pressed", String(shown))
+                .attr(
+                  "aria-label",
+                  `${shown ? "Hide" : "Show"} ${column.label} column`,
+                )
+                .disabled(h.props.state === "closed")
+                .on(
+                  "click",
+                  TaskBoardMessage.ToggledColumn({ status: column.status }),
+                )
                 .children(
-                  h.header
-                    .class("column-heading")
-                    .children(
-                      h.h2.children(column.label),
-                      h.span.class("count").children(String(cards.length)),
-                    ),
-                  cards.map((task) =>
-                    TaskCard(h, {
-                      task,
-                      selected: h.props.selected.includes(task.id),
-                      disabled: h.props.disabled,
-                      onSelection: (id) =>
-                        TaskBoardEvents.ToggledSelection({ id }),
-                      onEdit: (id) => TaskBoardEvents.RequestedEdit({ id }),
-                      onComplete: (id) =>
-                        TaskBoardEvents.RequestedComplete({ id }),
-                      onCancel: (id) => TaskBoardEvents.RequestedCancel({ id }),
-                      onStatus: (id, status) =>
-                        TaskBoardEvents.RequestedStatus({ id, status }),
-                    }),
-                  ),
-                  cards.length === 0 &&
-                    h.p
-                      .class("empty")
-                      .children(
-                        h.props.search.trim() === ""
-                          ? "No tasks on this page."
-                          : "No matching tasks on this page.",
-                      ),
+                  column.label,
+                  h.span.class("toggle-count").children(String(count)),
                 )
             }),
-        ),
+          ),
+        h.p
+          .class("board-summary muted")
+          .attr("role", "status")
+          .children(h.props.summaryText),
+      ),
+      visible.length === 0
+        ? h.div
+            .class("empty-columns")
+            .children(
+              h.p.class("empty").children("All columns are hidden."),
+              h.button
+                .attr("type", "button")
+                .on("click", TaskBoardMessage.ResetColumns())
+                .children("Show all columns"),
+            )
+        : h.div
+            .class(`task-board ${h.props.layout}`)
+            .attr("role", "region")
+            .attr("aria-label", "Saved tasks list")
+            .attr("tabindex", "0")
+            .children(
+              visible.map((column) => {
+                const cards = sortColumnTasks(
+                  tasks.filter((task) => task.status === column.status),
+                  column.status,
+                )
+                return h.section
+                  .key(column.status)
+                  .class(`task-column ${column.status}`)
+                  .attr("aria-label", `${column.label} tasks`)
+                  .children(
+                    h.header
+                      .class("column-heading")
+                      .children(
+                        h.h2.children(column.label),
+                        h.span.class("count").children(String(cards.length)),
+                      ),
+                    cards.map((task) =>
+                      TaskCard(h, {
+                        task,
+                        selected: h.props.selected.includes(task.id),
+                        disabled: h.props.disabled,
+                        onSelection: (id) =>
+                          TaskBoardEvents.ToggledSelection({ id }),
+                        onEdit: (id) => TaskBoardEvents.RequestedEdit({ id }),
+                        onComplete: (id) =>
+                          TaskBoardEvents.RequestedComplete({ id }),
+                        onCancel: (id) =>
+                          TaskBoardEvents.RequestedCancel({ id }),
+                        onStatus: (id, status) =>
+                          TaskBoardEvents.RequestedStatus({ id, status }),
+                      }),
+                    ),
+                    cards.length === 0 &&
+                      h.p
+                        .class("empty")
+                        .children(
+                          h.props.hasFilters
+                            ? "No matching tasks."
+                            : "No tasks here.",
+                        ),
+                  )
+              }),
+            ),
     )
   },
 })

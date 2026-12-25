@@ -86,8 +86,13 @@ export const Triage = Schema.Struct({
   changes: Schema.Array(Change).check(Schema.isBetweenLength(1, 100)),
 })
 export type Triage = typeof Triage.Type
+export const ListState = Schema.Literals(["open", "closed", "all"])
 export const List = Schema.Struct({
+  query: Schema.optionalKey(
+    Schema.String.check(Schema.isBetweenLength(1, 200), Schema.isTrimmed()),
+  ),
   status: Schema.optionalKey(Status),
+  state: Schema.optionalKey(ListState),
   project: Schema.optionalKey(Identifier),
   after: Schema.optionalKey(Identifier),
   limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
@@ -256,15 +261,37 @@ export class Todos extends Context.Service<
           })(input).pipe(
             Effect.mapError(() => new TodoError({ reason: "invalid_input" })),
           )
+          const state = parsed.state ?? "all"
+          const query = parsed.query?.toLowerCase()
           const tasks = (yield* read)
-            .filter(
-              (task) =>
-                (parsed.status === undefined ||
-                  task.status === parsed.status) &&
-                (parsed.project === undefined ||
-                  task.project === parsed.project) &&
-                (parsed.after === undefined || task.id > parsed.after),
-            )
+            .filter((task) => {
+              const closed =
+                task.status === "done" || task.status === "cancelled"
+              if (state === "open" && closed) return false
+              if (state === "closed" && !closed) return false
+              if (parsed.status !== undefined && task.status !== parsed.status)
+                return false
+              if (
+                parsed.project !== undefined &&
+                task.project !== parsed.project
+              )
+                return false
+              if (parsed.after !== undefined && !(task.id > parsed.after))
+                return false
+              if (
+                query !== undefined &&
+                ![
+                  task.id,
+                  task.title,
+                  task.description,
+                  task.project ?? "",
+                  ...task.sources.map((source) => source.excerpt),
+                ].some((value) => value.toLowerCase().includes(query))
+              ) {
+                return false
+              }
+              return true
+            })
             .sort((a, b) => {
               if (a.id === b.id) return 0
               return a.id < b.id ? -1 : 1

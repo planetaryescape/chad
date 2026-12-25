@@ -1,21 +1,30 @@
 import { Operation, TriageChange, type Todo } from "#domain/todo"
 import { ListTodos } from "#queries/list-todos"
-import { Command, Component } from "@effect/ui"
-import { Effect, Layer } from "effect"
+import { Command, Component, Router } from "@effect/ui"
+import { Effect, Layer, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { retainedResult } from "../lifecycle/refresh.ts"
+import { AppRoute } from "../routes.ts"
 import { isActive } from "./board-model.ts"
-import { draftOperation, editDraft, emptyDraft } from "./draft.ts"
+import { draftOperation, editDraft, emptyDraft, isDraftValid } from "./draft.ts"
 import {
   BatchAction,
   TasksPanelDef,
   TasksPanelMessage as Message,
+  taskInputState,
 } from "./panel-state.ts"
 import { TasksPanelView } from "./panel-view.ts"
 import { Todos } from "./todos.ts"
 
 export const RefreshTodos = Command.make("RefreshTodos", { args: {} }, () =>
   ListTodos.invalidate().pipe(Effect.as(Component.noop)),
+)
+
+const DebounceTaskFilters = Command.make(
+  "DebounceTaskFilters",
+  { args: { seq: Schema.Natural } },
+  ({ seq }) =>
+    Effect.sleep("200 millis").pipe(Effect.as(Message.AppliedFilters({ seq }))),
 )
 
 export class MutateTodos extends Command.Service<MutateTodos>()(
@@ -93,24 +102,167 @@ const prepareChange = TasksPanelDef.update(
 )
 
 export const TasksPanelNoDeps = TasksPanelDef.make({
-  init: () => ({
-    retained: AsyncResult.initial(),
-    after: null,
-    history: [],
-    search: "",
-    layout: "board",
-    selected: [],
-    draft: null,
-    pending: null,
-    saving: false,
-    blocked: false,
-    reconciling: false,
-    notice: "",
-    error: null,
-  }),
+  init: ($) => {
+    const search = $.props.route?.search.q ?? ""
+    const project = $.props.route?.search.project ?? ""
+    return {
+      retained: AsyncResult.initial(),
+      after: null,
+      history: [],
+      search,
+      project,
+      appliedSearch: search,
+      appliedProject: project,
+      filterSeq: 0,
+      pendingFilter: false,
+      state: $.props.route?.search.state ?? "all",
+      layout: $.props.route?.search.layout ?? "board",
+      selected: [],
+      draft: null,
+      pending: null,
+      saving: false,
+      blocked: false,
+      reconciling: false,
+      notice: "",
+      error: null,
+    }
+  },
   update: {
-    UpdatedSearch: ($, { search }) => $.evolve({ search }),
-    ClickedLayout: ($, { layout }) => $.evolve({ layout }),
+    UpdatedSearch: ($, { search }) => {
+      const input = taskInputState($.props, $.model)
+      const seq = $.model.filterSeq + 1
+      return $.evolve({
+        search,
+        project: input.project,
+        filterSeq: seq,
+        pendingFilter: true,
+      }).run(DebounceTaskFilters.make({ seq }))
+    },
+    UpdatedProject: ($, { project }) => {
+      const input = taskInputState($.props, $.model)
+      const seq = $.model.filterSeq + 1
+      return $.evolve({
+        search: input.search,
+        project,
+        filterSeq: seq,
+        pendingFilter: true,
+      }).run(DebounceTaskFilters.make({ seq }))
+    },
+    AppliedFilters: ($, { seq }) => {
+      if (seq !== $.model.filterSeq || !$.model.pendingFilter) return $.model
+      const search = $.model.search.trim()
+      const project = $.model.project.trim()
+      const step = $.evolve({
+        appliedSearch: search,
+        appliedProject: project,
+        pendingFilter: false,
+        after: null,
+        history: [],
+        selected: [],
+        pending: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(AppRoute, $.props.route, {
+              q: search,
+              project,
+            }).pipe(Command.asNoop),
+          )
+    },
+    SubmittedFilters: ($) => {
+      const input = taskInputState($.props, $.model)
+      const search = input.search.trim()
+      const project = input.project.trim()
+      const seq = $.model.filterSeq + 1
+      const step = $.evolve({
+        search,
+        project,
+        appliedSearch: search,
+        appliedProject: project,
+        filterSeq: seq,
+        pendingFilter: false,
+        after: null,
+        history: [],
+        selected: [],
+        pending: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(AppRoute, $.props.route, {
+              q: search,
+              project,
+            }).pipe(Command.asNoop),
+          )
+    },
+    ClickedState: ($, { state }) => {
+      const input = taskInputState($.props, $.model)
+      const search = input.search.trim()
+      const project = input.project.trim()
+      const step = $.evolve({
+        search,
+        project,
+        appliedSearch: search,
+        appliedProject: project,
+        filterSeq: $.model.filterSeq + 1,
+        pendingFilter: false,
+        state,
+        after: null,
+        history: [],
+        selected: [],
+        pending: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { q: search, project, state },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
+    },
+    ClickedLayout: ($, { layout }) => {
+      const step = $.evolve({ layout })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { layout },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
+    },
+    ClickedClearFilters: ($) => {
+      const step = $.evolve({
+        search: "",
+        project: "",
+        appliedSearch: "",
+        appliedProject: "",
+        filterSeq: $.model.filterSeq + 1,
+        pendingFilter: false,
+        state: "all",
+        after: null,
+        history: [],
+        selected: [],
+        pending: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { q: "", project: "", state: "all" },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
+    },
+    ClickedClearSelection: ($) => $.evolve({ selected: [], pending: null }),
     ClickedCapture: ($) => {
       if ($.model.saving || $.model.blocked || $.queries.todos.waiting)
         return $.model
@@ -118,8 +270,19 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
       return $.evolve({ draft: emptyDraft(), pending: null, error: null })
     },
     UpdatedDraft: ($, { draft }) =>
-      $.model.saving || $.model.blocked ? $.model : $.evolve({ draft }),
-    ClosedEditor: ($) => ($.model.saving ? $.model : $.evolve({ draft: null })),
+      $.model.saving || $.model.blocked
+        ? $.model
+        : $.evolve({
+            draft,
+            error: $.model.error === "invalid_input" ? null : $.model.error,
+          }),
+    ClosedEditor: ($) =>
+      $.model.saving
+        ? $.model
+        : $.evolve({
+            draft: null,
+            error: $.model.error === "invalid_input" ? null : $.model.error,
+          }),
     SubmittedDraft: ($) => {
       const draft = $.model.draft
       if (
@@ -130,7 +293,7 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
       )
         return $.model
       if (!AsyncResult.isSuccess($.queries.todos)) return $.model
-      if (draft.title.trim() === "" || draft.id.trim() === "") return $.model
+      if (!isDraftValid(draft)) return $.model
       return $.evolve({
         saving: true,
         pending: null,
@@ -143,7 +306,7 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
         return $.model
       if (!AsyncResult.isSuccess($.queries.todos)) return $.model
       const task = $.queries.todos.value.tasks.find((task) => task.id === id)
-      if (task === undefined) return $.model
+      if (task === undefined || !isActive(task)) return $.model
       return $.evolve({ draft: editDraft(task), pending: null, error: null })
     },
     ToggledTaskSelection: ($, { id }) => {
@@ -230,10 +393,20 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
         !$.model.reconciling ||
         !AsyncResult.isSuccess($.queries.todos) ||
         $.queries.todos.waiting
-      )
-        return $.evolve({
-          retained: retainedResult($.queries.todos, $.model.retained),
-        })
+      ) {
+        const nextRetained = retainedResult($.queries.todos, $.model.retained)
+        if (
+          AsyncResult.isSuccess($.queries.todos) &&
+          !$.queries.todos.waiting
+        ) {
+          const activeIds = new Set(
+            $.queries.todos.value.tasks.filter(isActive).map((task) => task.id),
+          )
+          const selected = $.model.selected.filter((id) => activeIds.has(id))
+          return $.evolve({ retained: nextRetained, selected })
+        }
+        return $.evolve({ retained: nextRetained })
+      }
       return $.evolve({
         retained: $.queries.todos,
         blocked: false,
@@ -250,13 +423,13 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
         draft: null,
         pending: null,
         selected: [],
-        notice: `${count} task record(s) saved. Refreshing the saved page…`,
+        notice: `${count} task record(s) saved. Refreshing…`,
       }),
     FailedMutateTodos: ($, { reason }) =>
       $.evolve({
         saving: false,
         pending: null,
-        blocked: true,
+        blocked: reason !== "invalid_input",
         error: reason,
         notice: "",
       }),

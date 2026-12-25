@@ -12,7 +12,7 @@ export const tools = Toolkit.make(
   }),
   Tool.make("todosList", {
     description:
-      "List todos ordered by ID, including their revisions. Omit status to include closed tasks. Continue with next as after, keeping filters unchanged.",
+      "List todos ordered by ID, including their revisions. Filter with query (matches ID, title, description, project and source excerpts), project, status or state (open, closed, all). Continue with next as after, keeping filters unchanged.",
     parameters: Todos.List,
     success: Todos.Page,
     failure: Todos.TodoError,

@@ -23,50 +23,52 @@ const Identifier = <M>(h: Html.H<M>, value: string | null) =>
 
 export const ActivityTurns = <M>(h: Html.H<M>, page: ActivityPage) =>
   h.div.class("projection-content").children(
-    page.turns.length === 0 &&
-      h.p.class("empty").children("No turns on this page."),
-    h.div.class("record-list").children(
-      page.turns.map((turn, index) =>
-        h.article
-          .key(`${turn.startedAt}:${index}`)
-          .class(`read-card turn outcome-${turn.outcome ?? "unfinished"}`)
-          .children(
-            h.h2.children(
-              turn.outcome === null ? "Unfinished" : outcomeText[turn.outcome],
-            ),
-            h.dl
-              .class("record-fields")
+    page.turns.length === 0
+      ? h.p.class("empty").children("No turns on this page.")
+      : h.div.class("record-list").children(
+          page.turns.map((turn, index) =>
+            h.article
+              .key(`${turn.startedAt}:${index}`)
+              .class(`read-card turn outcome-${turn.outcome ?? "unfinished"}`)
               .children(
-                h.div.children(
-                  h.dt.children("Started at"),
-                  h.dd.children(Timestamp(h, turn.startedAt)),
+                h.h2.children(
+                  turn.outcome === null
+                    ? "Unfinished"
+                    : outcomeText[turn.outcome],
                 ),
-                h.div.children(
-                  h.dt.children("Duration"),
-                  h.dd.children(
-                    turn.endedAt === null
-                      ? "Not recorded"
-                      : duration(turn.endedAt - turn.startedAt),
+                h.dl
+                  .class("record-fields")
+                  .children(
+                    h.div.children(
+                      h.dt.children("Started at"),
+                      h.dd.children(Timestamp(h, turn.startedAt)),
+                    ),
+                    h.div.children(
+                      h.dt.children("Duration"),
+                      h.dd.children(
+                        turn.endedAt === null
+                          ? "Not recorded"
+                          : duration(turn.endedAt - turn.startedAt),
+                      ),
+                    ),
+                    h.div.children(
+                      h.dt.children("Model"),
+                      h.dd.children(turn.model ?? "Not recorded"),
+                    ),
+                    h.div.children(
+                      h.dt.children("Origin"),
+                      h.dd.children(turn.origin ?? "Not recorded"),
+                    ),
+                    h.div.children(
+                      h.dt.children("Session"),
+                      h.dd.children(Identifier(h, turn.sessionId)),
+                    ),
+                    h.div.children(
+                      h.dt.children("Turn"),
+                      h.dd.children(Identifier(h, turn.id)),
+                    ),
                   ),
-                ),
-                h.div.children(
-                  h.dt.children("Model"),
-                  h.dd.children(turn.model ?? "Not recorded"),
-                ),
-                h.div.children(
-                  h.dt.children("Origin"),
-                  h.dd.children(turn.origin ?? "Not recorded"),
-                ),
-                h.div.children(
-                  h.dt.children("Session"),
-                  h.dd.children(Identifier(h, turn.sessionId)),
-                ),
-                h.div.children(
-                  h.dt.children("Turn"),
-                  h.dd.children(Identifier(h, turn.id)),
-                ),
               ),
           ),
-      ),
-    ),
+        ),
   )
