@@ -6,11 +6,12 @@ import {
   type TodoPage,
   type TriageChange,
 } from "#domain/todo"
-import { Option } from "effect"
+import { Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { AppToggleGroup } from "../components/kit.ts"
+import { AppSelect, AppToggleGroup } from "../components/kit.ts"
 import { retainedResult } from "../lifecycle/refresh.ts"
-import { statusLabel } from "./board-model.ts"
+import { TaskPriorityFilter, TaskSort } from "../routes.ts"
+import { priorityLabel, statusLabel } from "./board-model.ts"
 import { TaskBoard } from "./board.ts"
 import { TaskEditor } from "./editor.ts"
 import {
@@ -29,6 +30,26 @@ const stateOptions: ReadonlyArray<{
   { value: "all", label: "All" },
   { value: "open", label: "Open" },
   { value: "closed", label: "Closed" },
+]
+
+const priorityFilterItems: ReadonlyArray<{
+  readonly value: TaskPriorityFilter
+  readonly label: string
+}> = [
+  { value: "all", label: "All priorities" },
+  { value: "3", label: "P3 · High" },
+  { value: "2", label: "P2 · Medium" },
+  { value: "1", label: "P1 · Low" },
+  { value: "0", label: "No priority" },
+]
+
+const sortItems: ReadonlyArray<{
+  readonly value: TaskSort
+  readonly label: string
+}> = [
+  { value: "priority", label: "Sort: Priority" },
+  { value: "updated", label: "Sort: Recently updated" },
+  { value: "oldest", label: "Sort: Oldest updated" },
 ]
 
 const taskLabel = (tasks: ReadonlyArray<Todo>, id: string) => {
@@ -66,12 +87,13 @@ const describeChange = (change: TriageChange, tasks: ReadonlyArray<Todo>) => {
 }
 
 const summaryText = (
+  count: number,
   page: TodoPage,
   pageNumber: number,
   hasFilters: boolean,
 ) => {
-  const count = `${page.tasks.length} ${page.tasks.length === 1 ? "task" : "tasks"}`
-  const parts = [hasFilters ? `${count} matched` : count]
+  const label = `${count} ${count === 1 ? "task" : "tasks"}`
+  const parts = [hasFilters ? `${label} matched` : label]
   if (pageNumber > 1) parts.push(`page ${pageNumber}`)
   if (page.next !== null) parts.push("more available")
   return parts.join(" · ")
@@ -80,10 +102,15 @@ const summaryText = (
 const PageBody = TasksPanelDef.fragment(
   (h, page: TodoPage, stale: boolean, model: typeof TasksPanelModel.Type) => {
     const view = taskAppliedFilters(h.props, model)
+    const filteredTasks =
+      view.priority === "all"
+        ? page.tasks
+        : page.tasks.filter((task) => String(task.priority) === view.priority)
     const hasFilters =
       view.search.trim() !== "" ||
       view.project.trim() !== "" ||
-      view.state !== "all"
+      view.state !== "all" ||
+      view.priority !== "all"
     const disabled =
       stale || h.queries.todos.waiting || model.saving || model.blocked
     const showPagination = model.history.length > 0 || page.next !== null
@@ -129,13 +156,21 @@ const PageBody = TasksPanelDef.fragment(
           ),
       TaskBoard(h, {
         props: {
-          tasks: page.tasks,
+          tasks: filteredTasks,
           hasFilters,
           state: view.state,
           layout: view.layout,
+          sort: view.sort,
+          activeProject: view.project.trim(),
+          activePriority: view.priority,
           selected: model.selected,
           disabled,
-          summaryText: summaryText(page, model.history.length + 1, hasFilters),
+          summaryText: summaryText(
+            filteredTasks.length,
+            page,
+            model.history.length + 1,
+            hasFilters,
+          ),
         },
         onEmit: {
           ToggledSelection: ({ id }) => Message.ToggledTaskSelection({ id }),
@@ -144,6 +179,10 @@ const PageBody = TasksPanelDef.fragment(
           RequestedCancel: ({ id }) => Message.RequestedTaskCancel({ id }),
           RequestedStatus: ({ id, status }) =>
             Message.RequestedTaskStatus({ id, status }),
+          ClickedProject: ({ project }) =>
+            Message.ClickedProjectPill({ project }),
+          ClickedPriority: ({ priority }) =>
+            Message.ClickedPriorityPill({ priority }),
         },
       }),
       showPagination &&
@@ -166,10 +205,12 @@ const PageBody = TasksPanelDef.fragment(
 export const TasksPanelView = TasksPanelDef.view((h, model) => {
   const view = taskInputState(h.props, model)
   const validProject = projectFilterValid(view.project)
+  const trimmedProject = view.project.trim()
   const hasFilters =
     view.search.trim() !== "" ||
-    view.project.trim() !== "" ||
-    view.state !== "all"
+    trimmedProject !== "" ||
+    view.state !== "all" ||
+    view.priority !== "all"
   const ready =
     AsyncResult.isSuccess(h.queries.todos) && !h.queries.todos.waiting
   const disabled = model.saving || model.blocked || !ready
@@ -178,6 +219,19 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
   const loadedTasks = AsyncResult.isSuccess(currentResult)
     ? currentResult.value.tasks
     : []
+  const projectSet = new Set(model.knownProjects)
+  for (const task of loadedTasks) {
+    if (task.project !== null && task.project !== "") {
+      projectSet.add(task.project)
+    }
+  }
+  if (trimmedProject !== "") projectSet.add(trimmedProject)
+  const projectItems = [
+    { value: "", label: "All projects" },
+    ...[...projectSet]
+      .sort((a, b) => a.localeCompare(b))
+      .map((project) => ({ value: project, label: project })),
+  ]
   return h.section
     .class("tasks-panel")
     .attr("aria-label", "Saved tasks")
@@ -199,18 +253,52 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
                   Message.UpdatedSearch({ search: value }),
                 ),
             ),
-            h.label.class("project-filter").children(
-              h.input
-                .attr("type", "search")
-                .attr("aria-label", "Filter tasks by project")
-                .attr("placeholder", "Project")
-                .attr("maxlength", "128")
-                .attr("aria-invalid", String(!validProject))
-                .value(view.project)
-                .on("input", ({ value }) =>
-                  Message.UpdatedProject({ project: value }),
-                ),
-            ),
+            AppSelect(h, {
+              key: "task-project-filter",
+              props: {
+                value: trimmedProject,
+                items: projectItems,
+                ariaLabel: "Filter tasks by project",
+              },
+              onEmit: {
+                Picked: ({ value }) =>
+                  Message.PickedProject({ project: value }),
+              },
+            }),
+            AppSelect(h, {
+              key: "task-priority-filter",
+              props: {
+                value: view.priority,
+                items: priorityFilterItems,
+                ariaLabel: "Filter tasks by priority",
+              },
+              onEmit: {
+                Picked: ({ value }) =>
+                  Message.PickedPriority({
+                    priority: Option.getOrElse(
+                      Schema.decodeUnknownOption(TaskPriorityFilter)(value),
+                      () => "all",
+                    ),
+                  }),
+              },
+            }),
+            AppSelect(h, {
+              key: "task-sort",
+              props: {
+                value: view.sort,
+                items: sortItems,
+                ariaLabel: "Sort tasks",
+              },
+              onEmit: {
+                Picked: ({ value }) =>
+                  Message.PickedSort({
+                    sort: Option.getOrElse(
+                      Schema.decodeUnknownOption(TaskSort)(value),
+                      () => "priority",
+                    ),
+                  }),
+              },
+            }),
             AppToggleGroup(h, {
               key: "task-scope",
               value: view.state,
@@ -218,12 +306,6 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
               items: stateOptions,
               onChange: (state) => Message.ClickedState({ state }),
             }),
-            hasFilters &&
-              h.button
-                .attr("type", "button")
-                .class("clear-filters")
-                .on("click", Message.ClickedClearFilters())
-                .children("Clear"),
           ),
         h.div.class("actions").children(
           AppToggleGroup(h, {
@@ -251,6 +333,49 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
             ),
         ),
       ),
+      hasFilters &&
+        h.div
+          .class("active-filters")
+          .attr("aria-label", "Active task filters")
+          .children(
+            trimmedProject !== "" &&
+              h.button
+                .attr("type", "button")
+                .class("filter-chip")
+                .on("click", Message.PickedProject({ project: "" }))
+                .children(`Project: ${trimmedProject}`, h.span.children("×")),
+            view.priority !== "all" &&
+              h.button
+                .attr("type", "button")
+                .class("filter-chip")
+                .on("click", Message.PickedPriority({ priority: "all" }))
+                .children(
+                  view.priority === "0"
+                    ? "Priority: None"
+                    : `Priority: P${view.priority} · ${priorityLabel[Number(view.priority) as 1 | 2 | 3]}`,
+                  h.span.children("×"),
+                ),
+            view.state !== "all" &&
+              h.button
+                .attr("type", "button")
+                .class("filter-chip")
+                .on("click", Message.ClickedState({ state: "all" }))
+                .children(`Scope: ${view.state}`, h.span.children("×")),
+            view.search.trim() !== "" &&
+              h.button
+                .attr("type", "button")
+                .class("filter-chip")
+                .on("click", Message.UpdatedSearch({ search: "" }))
+                .children(
+                  `Search: ${view.search.trim()}`,
+                  h.span.children("×"),
+                ),
+            h.button
+              .attr("type", "button")
+              .class("clear-filters")
+              .on("click", Message.ClickedClearFilters())
+              .children("Clear"),
+          ),
       !validProject &&
         h.p
           .class("field-hint is-error")

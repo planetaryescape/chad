@@ -52,6 +52,8 @@ export const TaskCard = <M>(
     readonly task: Todo
     readonly selected: boolean
     readonly disabled: boolean
+    readonly activeProject: string
+    readonly activePriority: string
     readonly onSelection: (id: string) => M
     readonly onEdit: (id: string) => M
     readonly onComplete: (id: string) => M
@@ -60,6 +62,8 @@ export const TaskCard = <M>(
       id: string,
       status: "todo" | "in_progress" | "waiting",
     ) => M
+    readonly onProjectClick: (project: string) => M
+    readonly onPriorityClick: (priority: "3" | "2" | "1" | "0") => M
   },
 ) => {
   const { task, disabled } = options
@@ -85,26 +89,59 @@ export const TaskCard = <M>(
       ),
       h.h3.children(task.title),
       summary !== "" && h.p.class("task-excerpt").children(summary),
-      h.div
-        .class("task-meta")
-        .children(
-          h.span
-            .class(task.project === null ? "project none" : "project")
-            .children(task.project ?? "No project"),
-          task.priority > 0 &&
-            h.span
-              .class(`priority p${task.priority}`)
+      h.div.class("task-meta").children(
+        task.project !== null
+          ? h.button
+              .attr("type", "button")
+              .class(
+                options.activeProject === task.project
+                  ? "project is-clickable is-active"
+                  : "project is-clickable",
+              )
+              .attr(
+                "aria-pressed",
+                String(options.activeProject === task.project),
+              )
               .attr(
                 "title",
-                `Priority ${task.priority} (${priorityLabel[task.priority]})`,
+                options.activeProject === task.project
+                  ? `Clear project filter (${task.project})`
+                  : `Filter by project ${task.project}`,
               )
-              .children(`P${task.priority} · ${priorityLabel[task.priority]}`),
-          h.span.class("task-updated").children(Timestamp(h, task.updatedAt)),
-          h.span
-            .class("revision")
-            .attr("title", `Revision ${task.revision}`)
-            .children(`r${task.revision}`),
-        ),
+              .on("click", options.onProjectClick(task.project))
+              .children(task.project)
+          : h.span.class("project none").children("No project"),
+        task.priority > 0 &&
+          h.button
+            .attr("type", "button")
+            .class(
+              options.activePriority === String(task.priority)
+                ? `priority p${task.priority} is-clickable is-active`
+                : `priority p${task.priority} is-clickable`,
+            )
+            .attr(
+              "aria-pressed",
+              String(options.activePriority === String(task.priority)),
+            )
+            .attr(
+              "title",
+              options.activePriority === String(task.priority)
+                ? `Clear priority filter (P${task.priority})`
+                : `Filter by P${task.priority} · ${priorityLabel[task.priority]}`,
+            )
+            .on(
+              "click",
+              options.onPriorityClick(
+                String(task.priority) as "3" | "2" | "1" | "0",
+              ),
+            )
+            .children(`P${task.priority} · ${priorityLabel[task.priority]}`),
+        h.span.class("task-updated").children(Timestamp(h, task.updatedAt)),
+        h.span
+          .class("revision")
+          .attr("title", `Revision ${task.revision}`)
+          .children(`r${task.revision}`),
+      ),
       expandable && TaskSources(h, task),
       active &&
         h.div.class("actions card-actions").children(

@@ -11,6 +11,7 @@ import { Draft, isValidIdentifier } from "./draft.ts"
 export const Message = UiSchema.TaggedEnum({
   UpdatedSearch: { search: Schema.String },
   UpdatedProject: { project: Schema.String },
+  ClickedProjectPill: { project: Schema.String },
   UpdatedState: { state: FilterState },
   AppliedFilters: { seq: Schema.Natural },
   SubmittedFilters: {},

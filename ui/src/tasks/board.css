@@ -368,6 +368,24 @@
   padding: 1px 6px;
   border-radius: 4px;
 }
+.task-meta .project.is-clickable,
+.task-meta .priority.is-clickable {
+  min-height: 0;
+  border: 1px solid transparent;
+  box-shadow: none;
+  font-size: 11px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.task-meta .project.is-clickable:hover {
+  background: #dbeafe;
+  border-color: var(--accent-border);
+}
+.task-meta .project.is-clickable.is-active {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
 .task-meta .project.none {
   font-weight: 400;
   background: transparent;
@@ -391,6 +409,44 @@
 .priority.p3 {
   background: var(--seal-wash);
   color: var(--seal);
+}
+.priority.is-clickable:hover {
+  filter: brightness(0.96);
+  border-color: currentColor;
+}
+.priority.is-clickable.is-active {
+  border-color: currentColor;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-wash);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 550;
+  box-shadow: none;
+}
+.filter-chip:hover:not(:disabled) {
+  background: #dbeafe;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.filter-chip span {
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.75;
 }
 .task-updated {
   font-size: 11px;

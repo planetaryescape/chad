@@ -17,6 +17,10 @@ export const PullRequestRows = <M>(
   h: Html.H<M>,
   page: PullRequestPage,
   open: (request: PullRequest) => M,
+  options?: {
+    readonly activeRepository?: string
+    readonly onRepositoryClick?: (repository: string) => M
+  },
 ) => {
   const groups = new Map<string, Array<PullRequest>>()
   for (const request of page.requests) {
@@ -54,7 +58,23 @@ export const PullRequestRows = <M>(
         .attr("aria-label", repository)
         .children(
           h.h2.children(
-            repository,
+            options?.onRepositoryClick !== undefined
+              ? h.button
+                  .attr("type", "button")
+                  .class(
+                    options.activeRepository === repository
+                      ? "pull-repo-button is-active"
+                      : "pull-repo-button",
+                  )
+                  .attr(
+                    "title",
+                    options.activeRepository === repository
+                      ? `Clear repository filter (${repository})`
+                      : `Filter by ${repository}`,
+                  )
+                  .on("click", options.onRepositoryClick(repository))
+                  .children(repository)
+              : repository,
             h.span.class("pull-count").children(String(requests.length)),
           ),
           h.ul.class("pull-rows").children(

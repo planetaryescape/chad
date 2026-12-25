@@ -17,6 +17,7 @@ import { NoteReader } from "./reader.ts"
 
 const PageBody = Def.fragment(
   (h, page: Page, stale: boolean, model: typeof Model.Type) => {
+    const activeProject = noteInputState(h.props, model).project.trim()
     const disabled =
       stale ||
       model.saving ||
@@ -43,17 +44,32 @@ const PageBody = Def.fragment(
           )
           .children(
             h.h3.children(note.title),
-            h.p
-              .class("muted note-summary-meta")
-              .children(
-                h.span
-                  .class(note.project === null ? "project none" : "project")
-                  .children(note.project ?? "No project"),
-                " · ",
-                note.state,
-                " · ",
-                Timestamp(h, note.updatedAt),
-              ),
+            h.p.class("muted note-summary-meta").children(
+              note.project !== null
+                ? h.button
+                    .attr("type", "button")
+                    .class(
+                      activeProject === note.project
+                        ? "project is-clickable is-active"
+                        : "project is-clickable",
+                    )
+                    .attr(
+                      "title",
+                      activeProject === note.project
+                        ? `Clear project filter (${note.project})`
+                        : `Filter notes by ${note.project}`,
+                    )
+                    .on(
+                      "click",
+                      Message.ClickedProjectPill({ project: note.project }),
+                    )
+                    .children(note.project)
+                : h.span.class("project none").children("No project"),
+              " · ",
+              note.state,
+              " · ",
+              Timestamp(h, note.updatedAt),
+            ),
             summary !== "" && h.p.class("note-excerpt").children(summary),
             h.button
               .attr("type", "button")

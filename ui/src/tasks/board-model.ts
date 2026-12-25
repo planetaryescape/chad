@@ -33,9 +33,18 @@ export const isActive = (task: Todo) =>
 export const sortColumnTasks = (
   tasks: ReadonlyArray<Todo>,
   status: Status,
+  sort: "priority" | "updated" | "oldest" = "priority",
 ): ReadonlyArray<Todo> => {
   const closed = status === "done" || status === "cancelled"
   return [...tasks].sort((a, b) => {
+    if (sort === "oldest") {
+      if (a.updatedAt !== b.updatedAt) return a.updatedAt - b.updatedAt
+      return a.id < b.id ? -1 : Number(a.id > b.id)
+    }
+    if (sort === "updated") {
+      if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
+      return a.id < b.id ? -1 : Number(a.id > b.id)
+    }
     if (!closed && a.priority !== b.priority) return b.priority - a.priority
     if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
     return a.id < b.id ? -1 : Number(a.id > b.id)

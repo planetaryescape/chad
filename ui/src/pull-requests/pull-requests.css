@@ -78,6 +78,28 @@
   font-weight: 600;
   color: var(--ink);
 }
+.pull-repo-button {
+  min-height: 0;
+  padding: 1px 6px;
+  margin-left: -6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.pull-repo-button:hover:not(:disabled) {
+  background: var(--accent-wash);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.pull-repo-button.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
 .pull-count {
   font-size: 11.5px;
   font-weight: 600;

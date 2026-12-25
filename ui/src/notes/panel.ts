@@ -116,6 +116,33 @@ export const NotesPanelNoDeps = Def.make({
         error: null,
       }).run(DebounceNoteFilters.make({ seq }))
     },
+    ClickedProjectPill: ($, { project }) => {
+      if (unavailable($.model)) return $.model
+      const input = noteInputState($.props, $.model)
+      const nextProject = input.project.trim() === project ? "" : project
+      const search = input.search.trim()
+      const step = $.evolve({
+        search,
+        project: nextProject,
+        appliedSearch: search,
+        appliedProject: nextProject,
+        filterSeq: $.model.filterSeq + 1,
+        pendingFilter: false,
+        after: null,
+        history: [],
+        error: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { q: search, project: nextProject, state: input.state },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
+    },
     AppliedFilters: ($, { seq }) => {
       if (seq !== $.model.filterSeq || !$.model.pendingFilter) return $.model
       const search = $.model.search.trim()

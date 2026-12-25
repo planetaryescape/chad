@@ -11,7 +11,7 @@ import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { RefreshProps } from "../lifecycle/refresh.ts"
-import { TasksRoute } from "../routes.ts"
+import { TaskPriorityFilter, TaskSort, TasksRoute } from "../routes.ts"
 import { Draft, isValidIdentifier } from "./draft.ts"
 
 export const BatchAction = Schema.Literals([
@@ -26,6 +26,11 @@ export type BatchAction = typeof BatchAction.Type
 export const TasksPanelMessage = UiSchema.TaggedEnum({
   UpdatedSearch: { search: Schema.String },
   UpdatedProject: { project: Schema.String },
+  PickedProject: { project: Schema.String },
+  PickedPriority: { priority: TaskPriorityFilter },
+  PickedSort: { sort: TaskSort },
+  ClickedProjectPill: { project: Schema.String },
+  ClickedPriorityPill: { priority: TaskPriorityFilter },
   AppliedFilters: { seq: Schema.Natural },
   SubmittedFilters: {},
   ClickedState: { state: TaskListState },
@@ -72,7 +77,10 @@ export const TasksPanelModel = Schema.Struct({
   filterSeq: Schema.Natural,
   pendingFilter: Schema.Boolean,
   state: TaskListState,
+  priority: TaskPriorityFilter,
+  sort: TaskSort,
   layout: TaskLayout,
+  knownProjects: Schema.Array(Schema.String),
   selected: Schema.Array(Schema.String),
   draft: Schema.NullOr(Draft),
   pending: Schema.NullOr(Operation),
@@ -92,12 +100,16 @@ export const taskAppliedFilters = (
         search: props.route.search.q,
         project: props.route.search.project,
         state: props.route.search.state,
+        priority: props.route.search.priority,
+        sort: props.route.search.sort,
         layout: props.route.search.layout,
       }
     : {
         search: model.appliedSearch,
         project: model.appliedProject,
         state: model.state,
+        priority: model.priority,
+        sort: model.sort,
         layout: model.layout,
       }
 

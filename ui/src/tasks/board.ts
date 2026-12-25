@@ -2,6 +2,7 @@ import { TaskLayout, TaskListState, Todo } from "#domain/todo"
 import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
+import { TaskPriorityFilter, TaskSort } from "../routes.ts"
 import { columns, sortColumnTasks } from "./board-model.ts"
 import { TaskCard } from "./card.ts"
 
@@ -14,6 +15,8 @@ const eventFields = {
     id: Schema.String,
     status: Schema.Literals(["todo", "in_progress", "waiting"]),
   },
+  ClickedProject: { project: Schema.String },
+  ClickedPriority: { priority: TaskPriorityFilter },
 }
 
 export const TaskBoardEvents = UiSchema.TaggedEnum(eventFields)
@@ -47,6 +50,9 @@ export const TaskBoard = Html.component({
     hasFilters: Schema.Boolean,
     state: TaskListState,
     layout: TaskLayout,
+    sort: TaskSort,
+    activeProject: Schema.String,
+    activePriority: TaskPriorityFilter,
     summaryText: Schema.String,
   }),
   model: Schema.Struct({ hidden: Schema.Array(Todo.fields.status) }),
@@ -133,6 +139,7 @@ export const TaskBoard = Html.component({
                 const cards = sortColumnTasks(
                   tasks.filter((task) => task.status === column.status),
                   column.status,
+                  h.props.sort,
                 )
                 return h.section
                   .key(column.status)
@@ -150,6 +157,8 @@ export const TaskBoard = Html.component({
                         task,
                         selected: h.props.selected.includes(task.id),
                         disabled: h.props.disabled,
+                        activeProject: h.props.activeProject,
+                        activePriority: h.props.activePriority,
                         onSelection: (id) =>
                           TaskBoardEvents.ToggledSelection({ id }),
                         onEdit: (id) => TaskBoardEvents.RequestedEdit({ id }),
@@ -159,6 +168,10 @@ export const TaskBoard = Html.component({
                           TaskBoardEvents.RequestedCancel({ id }),
                         onStatus: (id, status) =>
                           TaskBoardEvents.RequestedStatus({ id, status }),
+                        onProjectClick: (project) =>
+                          TaskBoardEvents.ClickedProject({ project }),
+                        onPriorityClick: (priority) =>
+                          TaskBoardEvents.ClickedPriority({ priority }),
                       }),
                     ),
                     cards.length === 0 &&

@@ -164,6 +164,20 @@ it.effect(
           .expect(HtmlLocator.role("heading", { name: "Later saved task" }))
           .toExist()
 
+        yield* play.click(
+          Locator.inside(
+            HtmlLocator.role("region", { name: "Waiting tasks" }),
+            HtmlLocator.role("button", { name: "chad" }),
+          ),
+        )
+        expect(
+          new URL(router.location().url, "http://127.0.0.1").searchParams.get(
+            "project",
+          ),
+        ).toBe("chad")
+        yield* play.click(HtmlLocator.role("button", { name: "Clear" }))
+        expect(router.location().url).toBe("/")
+
         yield* navigate("Host")
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Mounted host metrics" }))

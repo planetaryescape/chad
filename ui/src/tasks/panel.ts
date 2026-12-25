@@ -116,7 +116,10 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
       filterSeq: 0,
       pendingFilter: false,
       state: $.props.route?.search.state ?? "all",
+      priority: $.props.route?.search.priority ?? "all",
+      sort: $.props.route?.search.sort ?? "priority",
       layout: $.props.route?.search.layout ?? "board",
+      knownProjects: project !== "" ? [project] : [],
       selected: [],
       draft: null,
       pending: null,
@@ -237,15 +240,17 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
             ).pipe(Command.asNoop),
           )
     },
-    ClickedClearFilters: ($) => {
+    PickedProject: ($, { project }) => {
+      const input = taskInputState($.props, $.model)
+      const search = input.search.trim()
+      const clean = project.trim()
       const step = $.evolve({
-        search: "",
-        project: "",
-        appliedSearch: "",
-        appliedProject: "",
+        search,
+        project: clean,
+        appliedSearch: search,
+        appliedProject: clean,
         filterSeq: $.model.filterSeq + 1,
         pendingFilter: false,
-        state: "all",
         after: null,
         history: [],
         selected: [],
@@ -257,7 +262,105 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
             Router.patchSearch(
               AppRoute,
               $.props.route,
-              { q: "", project: "", state: "all" },
+              { q: search, project: clean },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
+    },
+    ClickedProjectPill: ($, { project }) => {
+      const input = taskInputState($.props, $.model)
+      const nextProject = input.project.trim() === project ? "" : project
+      const search = input.search.trim()
+      const step = $.evolve({
+        search,
+        project: nextProject,
+        appliedSearch: search,
+        appliedProject: nextProject,
+        filterSeq: $.model.filterSeq + 1,
+        pendingFilter: false,
+        after: null,
+        history: [],
+        selected: [],
+        pending: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { q: search, project: nextProject },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
+    },
+    PickedPriority: ($, { priority }) => {
+      const step = $.evolve({ priority, selected: [], pending: null })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { priority },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
+    },
+    ClickedPriorityPill: ($, { priority }) => {
+      const current = $.props.route?.search.priority ?? $.model.priority
+      const nextPriority = current === priority ? "all" : priority
+      const step = $.evolve({
+        priority: nextPriority,
+        selected: [],
+        pending: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { priority: nextPriority },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
+    },
+    PickedSort: ($, { sort }) => {
+      const step = $.evolve({ sort })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { sort },
+              { history: "push" },
+            ).pipe(Command.asNoop),
+          )
+    },
+    ClickedClearFilters: ($) => {
+      const step = $.evolve({
+        search: "",
+        project: "",
+        appliedSearch: "",
+        appliedProject: "",
+        filterSeq: $.model.filterSeq + 1,
+        pendingFilter: false,
+        state: "all",
+        priority: "all",
+        after: null,
+        history: [],
+        selected: [],
+        pending: null,
+      })
+      return $.props.route === undefined
+        ? step
+        : step.run(
+            Router.patchSearch(
+              AppRoute,
+              $.props.route,
+              { q: "", project: "", state: "all", priority: "all" },
               { history: "push" },
             ).pipe(Command.asNoop),
           )
@@ -403,7 +506,17 @@ export const TasksPanelNoDeps = TasksPanelDef.make({
             $.queries.todos.value.tasks.filter(isActive).map((task) => task.id),
           )
           const selected = $.model.selected.filter((id) => activeIds.has(id))
-          return $.evolve({ retained: nextRetained, selected })
+          const projects = new Set($.model.knownProjects)
+          for (const task of $.queries.todos.value.tasks) {
+            if (task.project !== null && task.project !== "") {
+              projects.add(task.project)
+            }
+          }
+          return $.evolve({
+            retained: nextRetained,
+            selected,
+            knownProjects: [...projects].sort((a, b) => a.localeCompare(b)),
+          })
         }
         return $.evolve({ retained: nextRetained })
       }

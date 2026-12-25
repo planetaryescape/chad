@@ -13,11 +13,23 @@ const page = (maximum: number) =>
   Schema.Int.check(Schema.isBetween({ minimum: 1, maximum })).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(1)),
   )
+export const TaskPriorityFilter = Schema.Literals(["all", "3", "2", "1", "0"])
+export type TaskPriorityFilter = typeof TaskPriorityFilter.Type
+
+export const TaskSort = Schema.Literals(["priority", "updated", "oldest"])
+export type TaskSort = typeof TaskSort.Type
+
 const tasksSearch = {
   q: text(200),
   project: text(128),
   state: TaskListState.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed<TaskListState>("all")),
+  ),
+  priority: TaskPriorityFilter.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed<TaskPriorityFilter>("all")),
+  ),
+  sort: TaskSort.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed<TaskSort>("priority")),
   ),
   layout: TaskLayout.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed<TaskLayout>("board")),

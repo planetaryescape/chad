@@ -308,16 +308,40 @@ export const PullRequestsPanelNoDeps = Html.component({
                   Option.match(previousSuccess, {
                     onNone: () => null,
                     onSome: ({ value }) =>
-                      PullRequestRows(h, value, (request) =>
-                        PullRequestsPanelMessage.ClickedPullRequest({
-                          request,
-                        }),
+                      PullRequestRows(
+                        h,
+                        value,
+                        (request) =>
+                          PullRequestsPanelMessage.ClickedPullRequest({
+                            request,
+                          }),
+                        {
+                          activeRepository: state.repository,
+                          onRepositoryClick: (repository) =>
+                            PullRequestsPanelMessage.UpdatedRepository({
+                              value:
+                                state.repository === repository
+                                  ? ""
+                                  : repository,
+                            }),
+                        },
                       ),
                   }),
                 ),
               onSuccess: ({ value }) =>
-                PullRequestRows(h, value, (request) =>
-                  PullRequestsPanelMessage.ClickedPullRequest({ request }),
+                PullRequestRows(
+                  h,
+                  value,
+                  (request) =>
+                    PullRequestsPanelMessage.ClickedPullRequest({ request }),
+                  {
+                    activeRepository: state.repository,
+                    onRepositoryClick: (repository) =>
+                      PullRequestsPanelMessage.UpdatedRepository({
+                        value:
+                          state.repository === repository ? "" : repository,
+                      }),
+                  },
                 ),
             }),
         h.div.class("pagination").children(
