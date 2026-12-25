@@ -42,6 +42,30 @@ const read = Effect.fn("PullRequests.read")(function* <
   )
 })
 
+export const readPullRequestPage = (
+  client: HttpClient.HttpClient,
+  input: {
+    readonly scope: typeof PullRequestScope.Type
+    readonly search: string
+    readonly repository: string | null
+    readonly after: string | null
+    readonly refresh?: boolean
+  },
+) => {
+  const query = new URLSearchParams({
+    scope: input.scope,
+    search: input.search,
+  })
+  if (input.repository !== null) query.set("repository", input.repository)
+  if (input.after !== null) query.set("after", input.after)
+  return read(
+    client,
+    `/api/pull-requests?${query}`,
+    PullRequestPage,
+    input.refresh ?? false,
+  )
+}
+
 export class PullRequestRefresh extends Context.Service<
   PullRequestRefresh,
   Ref.Ref<boolean>
@@ -73,16 +97,14 @@ export class ListPullRequests extends Query.Service<ListPullRequests>()(
         repository,
         after,
       }) {
-        const query = new URLSearchParams({ scope, search })
-        if (repository !== null) query.set("repository", repository)
-        if (after !== null) query.set("after", after)
         const bypass = yield* Ref.getAndSet(refresh, false)
-        return yield* read(
-          client,
-          `/api/pull-requests?${query}`,
-          PullRequestPage,
-          bypass,
-        )
+        return yield* readPullRequestPage(client, {
+          scope,
+          search,
+          repository,
+          after,
+          refresh: bypass,
+        })
       })
     }),
   )

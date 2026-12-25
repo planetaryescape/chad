@@ -166,12 +166,22 @@ it.effect(
         yield* play
           .expect(HtmlLocator.role("button", { name: "Update dependencies" }))
           .toExist()
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Load more pull requests" }),
+        )
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Update dependencies" }))
+          .toExist()
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "A second change" }))
+          .toExist()
         expect(reads).toEqual([
           { scope: "all", after: null, refresh: false },
           { scope: "all", after: null, refresh: true },
           { scope: "all", after: "next-page", refresh: false },
           { scope: "all", after: "next-page", refresh: true },
           { scope: "owned", after: null, refresh: false },
+          { scope: "owned", after: "next-page", refresh: false },
         ])
       }).pipe(
         Effect.provide(

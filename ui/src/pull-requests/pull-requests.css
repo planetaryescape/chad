@@ -52,12 +52,100 @@
 .pull-groups {
   display: grid;
   gap: 16px;
+  transition: opacity 150ms var(--ease);
+}
+.pull-groups.is-updating {
+  opacity: 0.58;
+}
+.pull-coverage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .pull-coverage {
   color: var(--muted);
   margin: 0;
   max-width: 75ch;
   font-size: 12.5px;
+}
+.pull-updating-badge {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--accent);
+  background: var(--accent-wash);
+  border: 1px solid var(--accent-border);
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+}
+.pull-progress {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+  overflow: hidden;
+}
+.pull-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 36%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  animation: pull-indeterminate 1.1s var(--ease) infinite;
+}
+@keyframes pull-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+.pull-skeleton-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--line);
+}
+.pull-skeleton-stack {
+  display: grid;
+  gap: 8px;
+}
+.pull-skeleton .skeleton-line.is-repo {
+  width: 180px;
+  height: 14px;
+}
+.pull-skeleton .skeleton-pill.is-count {
+  width: 28px;
+  height: 18px;
+}
+.pull-skeleton .skeleton-line.is-title {
+  width: min(72%, 420px);
+  height: 14px;
+}
+.pull-skeleton .skeleton-line.is-meta {
+  width: min(46%, 240px);
+  height: 11px;
+}
+.pull-skeleton .skeleton-pill.is-badge {
+  width: 104px;
+  height: 20px;
+}
+.pull-skeleton .skeleton-line.is-stat {
+  width: 48px;
+  height: 11px;
+}
+.pull-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0;
+}
+.pull-streaming-more {
+  margin-top: -4px;
 }
 .pull-repository {
   background: var(--slip);
