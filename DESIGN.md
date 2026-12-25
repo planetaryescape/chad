@@ -1,42 +1,41 @@
 # Design
 
-World: **Engraved Note**. The private dashboard is an intaglio note issued to its one owner: security paper, one ink, serials on every record, and a single ornament, the guilloche rosette, drawn live from host data. Mode: Operate. Standard web controls throughout; the world supplies only type, palette, density and the rosette.
+The private dashboard is a calm, high-clarity personal workspace for chad's solo owner: warm neutral surfaces, clean white cards, crisp sans-serif typography, semantic status pills, and compact responsive ergonomics on both desktop and mobile.
 
 ## Tokens
 
-Defined in `ui/src/styles/shell.css` on `:root`. Older token names (`--canvas`, `--raised`, `--attention`) alias the new ones so other panels inherit the world.
+Defined in `ui/src/styles/shell.css` on `:root`.
 
-| Token       | Value     | Job                                                                       |
-| ----------- | --------- | ------------------------------------------------------------------------- |
-| `--paper`   | `#e3e8e0` | page ground (cool green-grey security paper, faint 4px line texture)      |
-| `--slip`    | `#f2f5ef` | cards, sheets, inputs                                                     |
-| `--ink`     | `#15201b` | text, primary buttons, pressed toggles                                    |
-| `--rail`    | `#16221d` | navigation rail (inverted plate)                                          |
-| `--line`    | `#a9b5ad` | hairlines between records                                                 |
-| `--rule`    | `#2c3b34` | 3px double rules under headers                                            |
-| `--muted`   | `#4a5952` | secondary text (6:1 on paper)                                             |
-| `--accent`  | `#1b5560` | plate teal: links, project names, selection, focus                        |
-| `--seal`    | `#a3311a` | vermilion: only what needs the owner (waiting, failures, pressure, stale) |
-| `--settled` | `#2c6342` | done, answered, success notices                                           |
+| Token              | Value     | Job                                                              |
+| ------------------ | --------- | ---------------------------------------------------------------- |
+| `--paper`          | `#f7f7f5` | warm alabaster page ground                                       |
+| `--slip`           | `#ffffff` | elevated cards, sheets, inputs, active navigation pills          |
+| `--surface-subtle` | `#f1f1ee` | sidebar rail, column tracks, segmented control wells, code panes |
+| `--ink`            | `#18181b` | primary text and primary actions                                 |
+| `--muted`          | `#6b6b73` | secondary text and metadata                                      |
+| `--line`           | `#e4e4e7` | 1px hairlines and card borders                                   |
+| `--rule`           | `#d4d4d8` | stronger control borders                                         |
+| `--accent`         | `#2563eb` | links, project chips, active selections, focus rings             |
+| `--amber`          | `#b45309` | waiting tasks, pending alerts, medium priority                   |
+| `--seal`           | `#dc2626` | failures, changes requested, high priority, stale/pressure       |
+| `--settled`        | `#15803d` | done, approved, checks passing, success notices                  |
 
 ## Type
 
-- Display: Bodoni Moda (self-hosted variable woff2, `ui/src/fonts`). Uppercase tracked page titles, column counts, serials, metric values.
-- Body: Public Sans. 14px base, tabular numerals everywhere.
-- Small labels: 11 to 11.5px, 0.08 to 0.14em tracking, uppercase.
+- UI & prose: Public Sans (self-hosted variable woff2, `ui/src/fonts`), 13.5px base (`14px` in rendered Notes prose), tabular numerals everywhere.
+- Identifiers & code: system monospace (`12px`–`12.5px`).
+- Headings use tight sentence case (`-0.02em` tracking), never oversized all-caps display serif.
 
 ## Components
 
-- Page actions: search, New, Refresh and layout stay visible in each panel's toolbar, top right; the command bar mirrors them rather than replacing them.
-- Buttons: 2px radius, 1px ink border, transparent fill; primary and pressed are solid ink. Disabled is dotted. Card actions are borderless until hover.
-- Records are separated by hairlines and double rules, never shadows; task slips carry the only shadow (offset, soft).
-- State is line form as well as hue: in progress gets an ink border, waiting a dashed vermilion border, done a green title, cancelled a struck title and no excerpt.
-- Sheets (note reader, editors, host certificate) use a rule border plus an inset hairline outline, like a printed frame.
-- Notes open as a sticky right-hand sheet at 1280px and above.
-- Host rosette (`ui/src/host/rosette.ts`): one guilloche ring per dimension, inner to outer memory, CPU, swap, I/O, data volume. Amplitude follows the reading, colour follows the server phase (teal/ink clear, vermilion pressure, grey unknown), unavailable is a dashed flat circle. Rendered as an SVG data URI because the typed `h` builder has no SVG tags; drawn in once with a stroke animation that respects reduced motion.
-- Pull requests: repository-labelled rows, pressed scope filters, title/repository search and explicit pagination. Unknown reviews and checks remain unknown, never green success. PR details use a Pierre file tree beside a split/unified diff, stacked below 760px. Both panels inherit the existing paper, ink, rules and focus treatment. Viewer code loads only when a PR opens.
+- Navigation: compact light-stone left rail on desktop; sticky compact top header with horizontal pill navigation on `<= 860px`.
+- Controls: `6px` radius, `32px` desktop height (`42px`–`44px` on coarse pointers), `16px` input font-size on mobile/touch to prevent iOS zoom-on-focus.
+- Tasks: rounded column wells on desktop, single-column stacked sections with scrollable column-toggle pills on mobile. Active cards use a 3px left accent (`--accent` for in progress, `--amber` for waiting); done/cancelled omit edit actions.
+- Notes: split list + rendered Markdown sheet on wide screens with safe typed VDOM rendering (no HTML interpretation), `Preview | Source` toggle, copy action, and close button.
+- Pull requests: grouped white repository cards with compact rounded status pills; unknown reviews/checks stay neutral, never green.
+- Host rosette (`ui/src/host/rosette.ts`): five concentric rings (memory, CPU, swap, I/O, data volume) colored by server phase (`--accent`/`--ink` clear, `--seal` pressure, `--muted` unknown/unavailable), respecting reduced motion.
 
 ## Constraints
 
 - The dashboard CSP allows `font-src 'self'` and `img-src 'self' data:`; the server serves `/assets/*.{js,css,woff2}` only.
-- Accessible names and tested copy are part of the contract; restyle around them.
+- Accessible names and tested copy remain stable contracts.

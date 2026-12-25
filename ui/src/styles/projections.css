@@ -2,8 +2,8 @@
   grid-template-columns: minmax(0, 1fr);
   display: grid;
   align-content: start;
-  gap: 16px;
-  padding: 16px 32px 36px;
+  gap: 14px;
+  padding: 16px 24px 32px;
   min-width: 0;
 }
 
@@ -24,48 +24,51 @@
 }
 .read-failure {
   gap: 10px;
+  padding: 18px 20px;
+  background: var(--slip);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
 }
 .read-failure h2 {
-  font-family: var(--display);
-  font-size: 20px;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
+  font-size: 15px;
+  font-weight: 600;
 }
 .record-list {
   display: grid;
   min-width: 0;
-  border-top: 3px double var(--rule);
+  background: var(--slip);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
 }
 
 .metrics-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   align-items: stretch;
-  border-top: 3px double var(--rule);
-  border-left: 1px solid var(--line);
+  gap: 12px;
 }
 
 .read-card {
   display: grid;
   gap: 10px;
   min-width: 0;
-  padding: 16px 18px;
-  background: transparent;
+  padding: 14px 16px;
+  background: var(--slip);
 }
 .metrics-grid .read-card {
   align-content: start;
-  padding: 16px 18px 18px;
-  border-right: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
 }
 .metrics-grid .read-card h2 {
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-.metrics-grid .read-card > p {
   font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
 }
 
 .read-card dl {
@@ -80,17 +83,16 @@
 }
 .read-card dd,
 .host-times dd {
-  margin: 1px 0 0;
+  margin: 2px 0 0;
   overflow-wrap: anywhere;
 }
 .metrics-grid dd {
-  font-family: var(--display);
-  font-size: 19px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
   line-height: 1.2;
 }
 .metrics-grid .metric.is-unavailable dd {
-  font-family: var(--body);
   font-size: 12.5px;
   font-weight: 400;
   font-style: italic;
@@ -99,13 +101,14 @@
 
 .record-fields,
 .dimension-states {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
 }
 
 .read-card summary {
   width: fit-content;
   cursor: pointer;
   font-size: 12px;
+  font-weight: 500;
   color: var(--accent);
 }
 .read-card details[open] summary {
@@ -128,23 +131,25 @@
 .record-list .read-card {
   grid-template-columns: 150px minmax(0, 1fr);
   align-items: start;
-  column-gap: 20px;
+  column-gap: 18px;
   row-gap: 8px;
-  padding: 14px 4px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--line);
+  transition: background-color 120ms var(--ease);
+}
+.record-list .read-card:last-child {
+  border-bottom: 0;
 }
 .record-list .read-card:hover {
-  background: var(--slip);
+  background: var(--paper);
 }
 .record-list .read-card > :not(h2) {
   grid-column: 2;
 }
 .record-list .read-card > h2 {
   grid-row: 1 / span 3;
-  font-family: var(--display);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: 0.02em;
   overflow-wrap: anywhere;
 }
 .turn.outcome-answered > h2 {
@@ -156,11 +161,10 @@
 .turn.outcome-stopped > h2,
 .turn.outcome-unfinished > h2 {
   color: var(--muted);
-  font-style: italic;
 }
 .record-list .record-fields {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 176px), 1fr));
-  gap: 8px 18px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 168px), 1fr));
+  gap: 8px 16px;
 }
 .record-list .record-fields dd {
   font-size: 12.5px;
@@ -170,17 +174,27 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--muted);
 }
 .record-list .turn {
-  grid-template-columns: 104px minmax(0, 1fr);
-  padding-block: 10px;
+  grid-template-columns: 100px minmax(0, 1fr);
+  padding-block: 11px;
 }
 .record-list .turn > h2 {
   grid-row: auto;
-  font-size: 15px;
-  line-height: 1.6;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  width: fit-content;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+}
+.turn.outcome-answered > h2 {
+  background: var(--settled-wash);
+}
+.turn.outcome-failed > h2 {
+  background: var(--seal-wash);
 }
 .record-list .turn .record-fields {
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -188,7 +202,7 @@
 @media (min-width: 1180px) {
   .record-list .turn .record-fields {
     grid-template-columns:
-      minmax(176px, 1.1fr) minmax(96px, 0.6fr) minmax(140px, 1fr)
+      minmax(168px, 1.1fr) minmax(90px, 0.6fr) minmax(140px, 1fr)
       minmax(72px, 0.5fr) minmax(0, 1fr) minmax(0, 1fr);
   }
 }
@@ -197,31 +211,33 @@
 }
 .alert > [role="status"] {
   width: fit-content;
-  padding: 1px 8px;
-  border: 1px solid currentColor;
+  padding: 2px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
   font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 .alert.dispatch-pending > [role="status"] {
-  color: var(--seal);
-  border-style: dashed;
+  color: var(--amber);
+  background: var(--amber-wash);
+  border-color: var(--amber-border);
 }
 .alert.dispatch-scheduled > [role="status"] {
   color: var(--accent);
+  background: var(--accent-wash);
+  border-color: var(--accent-border);
 }
 
 .host-certificate {
   display: grid;
-  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
-  gap: 32px;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  gap: 28px;
   align-items: center;
-  padding: 24px 28px;
-  border: 1px solid var(--rule);
-  outline: 1px solid var(--line);
-  outline-offset: -7px;
+  padding: 22px 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
   background: var(--slip);
+  box-shadow: var(--shadow-xs);
 }
 .host-certificate:not(:has(.rosette)) {
   grid-template-columns: minmax(0, 1fr);
@@ -232,14 +248,12 @@
   min-width: 0;
 }
 .host-facts h2 {
-  font-family: var(--display);
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
 }
 .freshness {
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 600;
 }
 .freshness-stale,
@@ -248,6 +262,7 @@
 }
 .overall {
   color: var(--muted);
+  font-size: 13px;
 }
 .overall-pressure .overall {
   color: var(--seal);
@@ -255,27 +270,27 @@
 }
 .dimension-states {
   display: grid;
-  gap: 0;
-  margin: 4px 0 0;
-  border-top: 1px solid var(--line);
-  border-left: 1px solid var(--line);
+  gap: 8px;
+  margin: 2px 0 0;
 }
 .dimension-states .metric {
   padding: 8px 10px;
-  border-right: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper);
 }
 .dimension-states dt {
   font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-weight: 550;
   color: var(--muted);
 }
 .dimension-states dd {
-  margin: 0;
-  font-family: var(--display);
-  font-size: 16px;
+  margin: 2px 0 0;
+  font-size: 14px;
   font-weight: 600;
+}
+.dimension-states .phase-clear dd {
+  color: var(--settled);
 }
 .dimension-states .phase-pressure dd {
   color: var(--seal);
@@ -286,15 +301,15 @@
 }
 .host-times {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
-  gap: 10px 20px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 10px 18px;
   margin: 0;
   font-size: 12.5px;
 }
 
 .rosette {
   display: grid;
-  gap: 14px;
+  gap: 12px;
   margin: 0;
   justify-items: center;
 }
@@ -303,7 +318,7 @@
   display: grid;
   place-items: center;
   width: 100%;
-  max-width: 280px;
+  max-width: 240px;
 }
 .rosette-plate img {
   display: block;
@@ -312,12 +327,12 @@
 }
 .rosette-state {
   position: absolute;
-  padding: 2px 8px;
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
   background: var(--slip);
-  font-family: var(--display);
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--ink);
 }
@@ -337,16 +352,18 @@
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  padding: 3px 0;
-  border-bottom: 1px dotted var(--line);
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
   counter-increment: ring;
+}
+.rosette-key li:last-child {
+  border-bottom: 0;
 }
 .rosette-key .rosette-label::before {
   content: counter(ring);
   display: inline-block;
   width: 1.4em;
-  font-family: var(--display);
-  font-weight: 700;
+  font-weight: 600;
   color: var(--muted);
 }
 .rosette-value {
@@ -369,15 +386,15 @@
   .host-certificate {
     grid-template-columns: minmax(0, 1fr);
     gap: 18px;
-    padding: 18px 16px;
-    outline-offset: -5px;
+    padding: 16px;
   }
   .rosette-plate {
-    max-width: 220px;
+    max-width: 200px;
   }
   .record-list .read-card,
   .record-list .turn {
     grid-template-columns: minmax(0, 1fr);
+    padding: 12px 14px;
   }
   .record-list .read-card > :not(h2) {
     grid-column: 1;

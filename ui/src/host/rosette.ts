@@ -93,10 +93,10 @@ const strand = (
 const phaseOf = (status: HostStatus, id: Dimension): Phase =>
   status.dimensions.find((dimension) => dimension.id === id)?.phase ?? "unknown"
 
-const INK = "#15201b"
-const PLATE = "#1b5560"
-const SEAL = "#a3311a"
-const MUTED = "#4a5952"
+const INK = "#18181b"
+const PLATE = "#2563eb"
+const SEAL = "#dc2626"
+const MUTED = "#71717a"
 
 const circle = (radius: number, attrs: string) =>
   `<circle cx="${CENTER}" cy="${CENTER}" r="${radius}" fill="none" ${attrs}/>`
