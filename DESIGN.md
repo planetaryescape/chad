@@ -30,7 +30,7 @@ Defined in `ui/src/styles/shell.css` on `:root`.
 
 - Navigation: compact light-stone left rail on desktop; sticky compact top header with horizontal pill navigation on `<= 860px`.
 - Controls: `6px` radius, `32px` desktop height (`42px`–`44px` on coarse pointers), `16px` input font-size on mobile/touch to prevent iOS zoom-on-focus.
-- Tasks: rounded column wells on desktop, single-column stacked sections with scrollable column-toggle pills on mobile. Active cards use a 3px left accent (`--accent` for in progress, `--amber` for waiting); done/cancelled omit edit actions.
+- Tasks: rounded column wells on desktop, single-column stacked sections with scrollable column-toggle pills on mobile. Active cards use uniform 1px borders (`--accent-border` for in progress, `--amber-border` + soft tint for waiting — never asymmetric single-side accent borders); done/cancelled omit edit actions.
 - Notes: split list + rendered Markdown sheet on wide screens with safe typed VDOM rendering (no HTML interpretation), `Preview | Source` toggle, copy action, and close button.
 - Pull requests: grouped white repository cards with compact rounded status pills; unknown reviews/checks stay neutral, never green.
 - Host rosette (`ui/src/host/rosette.ts`): five concentric rings (memory, CPU, swap, I/O, data volume) colored by server phase (`--accent`/`--ink` clear, `--seal` pressure, `--muted` unknown/unavailable), respecting reduced motion.

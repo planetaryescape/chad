@@ -295,10 +295,11 @@
   box-shadow: var(--shadow-sm);
 }
 .task-card.status-in_progress {
-  border-left: 3px solid var(--accent);
+  border-color: var(--accent-border);
 }
 .task-card.status-waiting {
-  border-left: 3px solid var(--amber);
+  border-color: var(--amber-border);
+  background: #fffdf7;
 }
 .task-card.status-done,
 .task-card.status-cancelled {
@@ -493,10 +494,10 @@
   border-bottom: 0;
 }
 .task-board.list .task-card.status-in_progress {
-  border-left: 3px solid var(--accent);
+  background: #fafcff;
 }
 .task-board.list .task-card.status-waiting {
-  border-left: 3px solid var(--amber);
+  background: #fffdf7;
 }
 .task-board.list .task-card:hover {
   background: var(--paper);

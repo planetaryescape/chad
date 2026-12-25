@@ -119,7 +119,6 @@
 }
 .note-summary.is-open {
   background: var(--accent-wash);
-  box-shadow: inset 3px 0 0 var(--accent);
 }
 .note-summary.is-open h3 {
   color: var(--accent);
@@ -314,10 +313,10 @@
 }
 .note-rendered .md-quote {
   margin: 0;
-  padding: 4px 14px;
-  border-left: 3px solid var(--accent);
+  padding: 10px 14px;
+  border: 1px solid var(--line);
   background: var(--surface-subtle);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  border-radius: var(--radius-md);
   color: var(--ink-soft);
   display: grid;
   gap: 6px;
