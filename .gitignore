@@ -2,3 +2,5 @@ node_modules
 dist
 /plugins
 .direnv/
+.agents/traits/traits.sqlite*
+.impeccable/

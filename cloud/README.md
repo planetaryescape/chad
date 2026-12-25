@@ -129,11 +129,9 @@ engines under the existing CSP, without enabling WASM or external scripts.
 Binary or omitted patches are not fabricated. Comparison revisions are checked
 before and after file reads; changes require a refreshed overview.
 
-### Local-only projections
+### Executor-backed projections
 
-The cloud API has no Host observations or Sentry alert-history projection.
-Authenticated reads of `/api/host` and `/api/sentry` return `not_configured`,
-not a transient transport failure. The local-daemon features remain intact.
+The cloud API projects Sentry alerts (`GET /api/sentry`) and Host status (`GET /api/host`) from executor-persisted `PluginStore` records (`sentry-alerts` `sentry/alerts/v2` and `host-status` `host-status/latest/v1`), re-evaluating host freshness against the current server clock. Authenticated reads return `503 not_configured` until an executor has published those records. The local-daemon features remain intact.
 
 ### Live changes
 
