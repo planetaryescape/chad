@@ -8,6 +8,7 @@ import "../src/styles/shell.css"
 import "../src/styles/projections.css"
 import "../src/tasks/board.css"
 import "../src/notes/notes.css"
+import "../src/memory/memory.css"
 
 const assert = (condition: boolean, message: string) => {
   if (!condition) throw new Error(message)
@@ -132,7 +133,7 @@ export const verifyPaletteSafety = () => {
   ].map((element) => element.textContent ?? "")
   assert(
     labels.every((label) =>
-      /^(Go to |Search |New task$|New note$|Board$|List$|Refresh (tasks|notes|activity|host|Sentry|pull requests)$)/.test(
+      /^(Go to |Search |New task$|New note$|Add memory$|Board$|List$|Refresh (tasks|notes|memory|activity|host|Sentry|pull requests)$)/.test(
         label,
       ),
     ),

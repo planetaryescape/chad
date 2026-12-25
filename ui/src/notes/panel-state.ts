@@ -1,5 +1,12 @@
+import {
+  MemoryCommandAck,
+  MemoryNotePending,
+  MemorySnapshot,
+} from "#domain/memory"
 import { FailureReason, FilterState, Note, Page } from "#domain/note"
+import { ReadFailure } from "#domain/projection"
 import { ListNotes } from "#queries/list-notes"
+import { GetMemory } from "#queries/memory"
 import { UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
@@ -38,6 +45,13 @@ export const Message = UiSchema.TaggedEnum({
   ClickedRestore: {},
   SavedNote: { note: Note },
   FailedSave: { reason: FailureReason },
+  ChangedMemory: {},
+  ClickedSyncMemory: {},
+  ClickedUnsyncMemory: {},
+  SyncedNoteToMemory: { noteId: Schema.String, ack: MemoryCommandAck },
+  UnsyncedNoteFromMemory: { noteId: Schema.String, ack: MemoryCommandAck },
+  FailedMemorySync: { message: Schema.String },
+  PolledMemorySync: { seq: Schema.Natural },
 })
 
 export const NotesPanelProps = Schema.Struct({
@@ -48,6 +62,10 @@ export type NotesPanelProps = typeof NotesPanelProps.Type
 
 export const Model = Schema.Struct({
   retained: AsyncResult.Schema({ success: Page, error: FailureReason }),
+  memoryRetained: AsyncResult.Schema({
+    success: MemorySnapshot,
+    error: ReadFailure,
+  }),
   search: Schema.String,
   project: Schema.String,
   appliedSearch: Schema.String,
@@ -69,6 +87,11 @@ export const Model = Schema.Struct({
   reconciling: Schema.Boolean,
   error: Schema.NullOr(FailureReason),
   notice: Schema.String,
+  memorySyncingId: Schema.NullOr(Schema.String),
+  memoryPendingKind: Schema.NullOr(MemoryNotePending),
+  memoryNotice: Schema.String,
+  memoryError: Schema.NullOr(Schema.String),
+  memoryPollSeq: Schema.Natural,
 })
 
 export const noteAppliedFilters = (
@@ -125,6 +148,11 @@ export const Def = Html.component({
           : undefined
       },
       onChange: () => Message.ChangedNotes(),
+    },
+    memory: {
+      query: GetMemory,
+      args: ({ props }) => (props.active !== false ? {} : undefined),
+      onChange: () => Message.ChangedMemory(),
     },
   },
 })

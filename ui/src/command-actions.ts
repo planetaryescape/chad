@@ -24,10 +24,12 @@ const currentSection = (document: Document) =>
 const safeActions = new Set([
   "New task",
   "New note",
+  "Add memory",
   "Board",
   "List",
   "Refresh tasks",
   "Refresh notes",
+  "Refresh memory",
   "Refresh activity",
   "Refresh host",
   "Refresh Sentry",

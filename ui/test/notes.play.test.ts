@@ -265,6 +265,11 @@ it.effect(
         expect(request.method).toBe("GET")
         if (url.pathname === "/api/todos")
           return Response.json({ tasks: [], next: null })
+        if (url.pathname === "/api/memory")
+          return Response.json(
+            { error: { reason: "not_configured" } },
+            { status: 503 },
+          )
         expect(url.pathname).toBe("/api/notes")
         reads.push(url.search)
         if (url.searchParams.get("after") !== null) {

@@ -1,11 +1,20 @@
 import { Operation } from "#domain/note"
 import { ListNotes } from "#queries/list-notes"
+import { GetMemory } from "#queries/memory"
 import { Command, Component, Router } from "@effect/ui"
 import { Effect, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { retainedResult } from "../lifecycle/refresh.ts"
 import { AppRoute } from "../routes.ts"
-import { LoadNote, MutateNotes, RefreshNotes } from "./commands.ts"
+import {
+  LoadNote,
+  MutateNotes,
+  RefreshNotes,
+  RefreshNotesMemory,
+  ScheduleNotesMemoryPoll,
+  SyncNoteToMemory,
+  UnsyncNoteFromMemory,
+} from "./commands.ts"
 import {
   editDraft,
   emptyDraft,
@@ -67,6 +76,7 @@ export const NotesPanelNoDeps = Def.make({
     const loadInitial = initialNoteId !== "" && isValidIdentifier(initialNoteId)
     const model: typeof Model.Type = {
       retained: AsyncResult.initial(),
+      memoryRetained: AsyncResult.initial(),
       search,
       project,
       appliedSearch: search,
@@ -88,6 +98,11 @@ export const NotesPanelNoDeps = Def.make({
       reconciling: false,
       error: null,
       notice: "",
+      memorySyncingId: null,
+      memoryPendingKind: null,
+      memoryNotice: "",
+      memoryError: null,
+      memoryPollSeq: 0,
     }
     return loadInitial
       ? $.set(model).run(LoadNote.make({ id: initialNoteId }))
@@ -339,6 +354,8 @@ export const NotesPanelNoDeps = Def.make({
         draft: null,
         error: null,
         notice: "",
+        memoryNotice: "",
+        memoryError: null,
       }).run(LoadNote.make({ id }))
       return $.props.route === undefined
         ? step
@@ -353,7 +370,13 @@ export const NotesPanelNoDeps = Def.make({
     },
     ClosedReader: ($) => {
       if ($.model.saving) return $.model
-      const step = $.evolve({ note: null, draft: null, copied: false })
+      const step = $.evolve({
+        note: null,
+        draft: null,
+        copied: false,
+        memoryNotice: "",
+        memoryError: null,
+      })
       return $.props.route === undefined
         ? step
         : step.run(
@@ -493,9 +516,122 @@ export const NotesPanelNoDeps = Def.make({
           "Summaries refreshed and old draft discarded. No request was retried. Open the saved note to inspect its full content.",
       })
     },
+    ChangedMemory: ($) => {
+      const nextRetained = retainedResult(
+        $.queries.memory,
+        $.model.memoryRetained,
+      )
+      const hasPendingSync =
+        !$.queries.memory.waiting &&
+        AsyncResult.isSuccess($.queries.memory) &&
+        $.props.active !== false &&
+        ($.queries.memory.value.syncedNotes.some(
+          (entry) => entry.pending !== null,
+        ) ||
+          $.queries.memory.value.pendingCommands.length > 0)
+      if (!hasPendingSync) {
+        return $.evolve({ memoryRetained: nextRetained })
+      }
+      const seq = $.model.memoryPollSeq + 1
+      return $.evolve({
+        memoryRetained: nextRetained,
+        memoryPollSeq: seq,
+      }).run(ScheduleNotesMemoryPoll.make({ seq }))
+    },
+    ClickedSyncMemory: ($) => {
+      const note = $.model.note
+      if (
+        unavailable($.model) ||
+        note === null ||
+        note.state !== "active" ||
+        $.model.memorySyncingId !== null
+      ) {
+        return $.model
+      }
+      return $.evolve({
+        memorySyncingId: note.id,
+        memoryPendingKind: "sync",
+        memoryNotice: "",
+        memoryError: null,
+      }).run(SyncNoteToMemory.make({ noteId: note.id }))
+    },
+    ClickedUnsyncMemory: ($) => {
+      const note = $.model.note
+      if (
+        unavailable($.model) ||
+        note === null ||
+        $.model.memorySyncingId !== null
+      ) {
+        return $.model
+      }
+      return $.evolve({
+        memorySyncingId: note.id,
+        memoryPendingKind: "unsync",
+        memoryNotice: "",
+        memoryError: null,
+      }).run(UnsyncNoteFromMemory.make({ noteId: note.id }))
+    },
+    SyncedNoteToMemory: ($, { ack }) => {
+      const seq = $.model.memoryPollSeq + 1
+      const notice =
+        ack.status === "queued"
+          ? "Note queued to sync with memory."
+          : "Note synced to memory."
+      const base = $.evolve({
+        memorySyncingId: null,
+        memoryPendingKind: null,
+        memoryNotice: notice,
+        memoryError: null,
+        memoryPollSeq: ack.status === "queued" ? seq : $.model.memoryPollSeq,
+      }).run(RefreshNotesMemory.make({}))
+      return ack.status === "queued"
+        ? base.run(ScheduleNotesMemoryPoll.make({ seq }))
+        : base
+    },
+    UnsyncedNoteFromMemory: ($, { ack }) => {
+      const seq = $.model.memoryPollSeq + 1
+      const notice =
+        ack.status === "queued"
+          ? "Note queued to be removed from memory."
+          : "Note removed from memory."
+      const base = $.evolve({
+        memorySyncingId: null,
+        memoryPendingKind: null,
+        memoryNotice: notice,
+        memoryError: null,
+        memoryPollSeq: ack.status === "queued" ? seq : $.model.memoryPollSeq,
+      }).run(RefreshNotesMemory.make({}))
+      return ack.status === "queued"
+        ? base.run(ScheduleNotesMemoryPoll.make({ seq }))
+        : base
+    },
+    FailedMemorySync: ($, { message }) =>
+      $.evolve({
+        memorySyncingId: null,
+        memoryPendingKind: null,
+        memoryNotice: "",
+        memoryError: message,
+      }),
+    PolledMemorySync: ($, { seq }) => {
+      if (
+        seq !== $.model.memoryPollSeq ||
+        $.props.active === false ||
+        $.queries.memory.waiting
+      ) {
+        return $.model
+      }
+      return $.run(RefreshNotesMemory.make({}))
+    },
   },
   view: View,
 })
 export const NotesPanel = NotesPanelNoDeps.pipe(
-  Component.provide([ListNotes.layer, LoadNote.layer, MutateNotes.layer]),
+  Component.provide([
+    ListNotes.layer,
+    LoadNote.layer,
+    MutateNotes.layer,
+    GetMemory.layer,
+    SyncNoteToMemory.layer,
+    UnsyncNoteFromMemory.layer,
+  ]),
 )

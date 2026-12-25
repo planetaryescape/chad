@@ -223,6 +223,12 @@ it.effect(
             opened++
             return Response.json(note)
           }
+          if (url.pathname === "/api/memory") {
+            return Response.json(
+              { error: { reason: "not_configured" } },
+              { status: 503 },
+            )
+          }
           expect(url.pathname).toBe("/api/notes")
           const after = url.searchParams.get("after")
           cursors.push(after)

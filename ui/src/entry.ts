@@ -8,6 +8,7 @@ import "./styles/shell.css"
 import "./styles/projections.css"
 import "./tasks/board.css"
 import "./notes/notes.css"
+import "./memory/memory.css"
 
 const root = document.getElementById("root")
 

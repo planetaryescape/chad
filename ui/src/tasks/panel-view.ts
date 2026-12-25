@@ -11,7 +11,7 @@ import { Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { AppCheckbox, AppSelect, AppToggleGroup } from "../components/kit.ts"
 import { retainedResult } from "../lifecycle/refresh.ts"
-import { TaskPriorityFilter, TaskSort } from "../routes.ts"
+import { AppRoute, TaskPriorityFilter, TaskSort } from "../routes.ts"
 import { columns, priorityLabel, statusLabel } from "./board-model.ts"
 import { TaskBoard } from "./board.ts"
 import { TaskEditor } from "./editor.ts"
@@ -559,11 +559,37 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
           .attr("aria-label", "Active task filters")
           .children(
             trimmedProject !== "" &&
-              h.button
-                .attr("type", "button")
-                .class("filter-chip")
-                .on("click", Message.PickedProject({ project: "" }))
-                .children(`Project: ${trimmedProject}`, h.span.children("×")),
+              h.span.class("memory-active-project-group").children(
+                h.button
+                  .attr("type", "button")
+                  .class("filter-chip")
+                  .on("click", Message.PickedProject({ project: "" }))
+                  .children(`Project: ${trimmedProject}`, h.span.children("×")),
+                h.span.class("project-cross-links").children(
+                  h.a
+                    .class("project-cross-link")
+                    .attr(
+                      "href",
+                      AppRoute.print(
+                        AppRoute.Notes({ search: { project: trimmedProject } }),
+                      ),
+                    )
+                    .attr("aria-label", `Notes for ${trimmedProject}`)
+                    .children("Notes"),
+                  h.a
+                    .class("project-cross-link")
+                    .attr(
+                      "href",
+                      AppRoute.print(
+                        AppRoute.Memory({
+                          search: { project: trimmedProject },
+                        }),
+                      ),
+                    )
+                    .attr("aria-label", `Memory for ${trimmedProject}`)
+                    .children("Memory"),
+                ),
+              ),
             view.priority !== "all" &&
               h.button
                 .attr("type", "button")

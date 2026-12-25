@@ -5,6 +5,7 @@ import { browserVisibility } from "./lifecycle/browser-activity.ts"
 import { ActivityPanel } from "./activity/panel.ts"
 import { Sidebar } from "./components/sidebar.ts"
 import { HostPanel } from "./host/panel.ts"
+import { MemoryPanel } from "./memory/panel.ts"
 import { Section } from "./navigation.ts"
 import { SentryPanel } from "./sentry/panel.ts"
 import { TasksPanel } from "./tasks/panel.ts"
@@ -121,6 +122,16 @@ export const App = Html.component({
                         lastRoute._tag === "Notes"
                           ? lastRoute
                           : AppRoute.Notes(),
+                    },
+                  })
+                case "Memory":
+                  return MemoryPanel(h, {
+                    props: {
+                      ...props,
+                      route:
+                        lastRoute._tag === "Memory"
+                          ? lastRoute
+                          : AppRoute.Memory(),
                     },
                   })
                 case "Activity":

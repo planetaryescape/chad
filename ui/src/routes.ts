@@ -1,3 +1,4 @@
+import { MemoryKindFilter, MemoryStatusFilter } from "#domain/memory"
 import { FilterState as NoteFilterState } from "#domain/note"
 import { PullRequestScope } from "#domain/pull-requests"
 import { TaskLayout, TaskListState } from "#domain/todo"
@@ -45,6 +46,17 @@ const notesSearch = {
   ),
   note: text(128),
 }
+const memorySearch = {
+  q: text(200),
+  kind: MemoryKindFilter.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed<MemoryKindFilter>("all")),
+  ),
+  project: text(128),
+  status: MemoryStatusFilter.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed<MemoryStatusFilter>("live")),
+  ),
+  entity: text(128),
+}
 const search = {
   scope: PullRequestScope.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed<PullRequestScope>("all")),
@@ -65,6 +77,7 @@ export const AppRoute = Route.union(
   {
     Tasks: Route.make("/", { search: tasksSearch }),
     Notes: Route.make("/notes", { search: notesSearch }),
+    Memory: Route.make("/memory", { search: memorySearch }),
     Activity: Route.make("/activity"),
     Host: Route.make("/host"),
     Sentry: Route.make("/sentry"),
@@ -94,6 +107,8 @@ export const TasksRoute = AppRoute.subset(["Tasks"])
 export type TasksRoute = typeof TasksRoute.Type
 export const NotesRoute = AppRoute.subset(["Notes"])
 export type NotesRoute = typeof NotesRoute.Type
+export const MemoryRoute = AppRoute.subset(["Memory"])
+export type MemoryRoute = typeof MemoryRoute.Type
 export const PullRequestsRoute = AppRoute.subset([
   "PullRequests",
   "PullRequest",
@@ -106,6 +121,7 @@ export const sectionRoute = (section: Section) =>
   Match.value(section).pipe(
     Match.when("Tasks", () => AppRoute.Tasks()),
     Match.when("Notes", () => AppRoute.Notes()),
+    Match.when("Memory", () => AppRoute.Memory()),
     Match.when("Activity", () => AppRoute.Activity()),
     Match.when("Host", () => AppRoute.Host()),
     Match.when("Sentry", () => AppRoute.Sentry()),
@@ -116,6 +132,7 @@ export const routeSection = (route: AppRoute): Section =>
   AppRoute.match(route, {
     Tasks: (): Section => "Tasks",
     Notes: (): Section => "Notes",
+    Memory: (): Section => "Memory",
     Activity: (): Section => "Activity",
     Host: (): Section => "Host",
     Sentry: (): Section => "Sentry",

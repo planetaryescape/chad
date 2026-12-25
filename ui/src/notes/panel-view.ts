@@ -1,3 +1,4 @@
+import type { MemorySnapshot, SyncedNote } from "#domain/memory"
 import { failureText, type FilterState, type Page } from "#domain/note"
 import { Option } from "effect"
 import { AsyncResult } from "effect/reactivity"
@@ -5,6 +6,7 @@ import { AppAutocomplete, AppToggleGroup } from "../components/kit.ts"
 import { plainExcerpt } from "../components/plain-excerpt.ts"
 import { CompactDate } from "../components/timestamp.ts"
 import { retainedResult } from "../lifecycle/refresh.ts"
+import { AppRoute } from "../routes.ts"
 import { NoteEditor } from "./editor.ts"
 import {
   Def,
@@ -16,7 +18,13 @@ import {
 import { NoteReader } from "./reader.ts"
 
 const PageBody = Def.fragment(
-  (h, page: Page, stale: boolean, model: typeof Model.Type) => {
+  (
+    h,
+    page: Page,
+    stale: boolean,
+    model: typeof Model.Type,
+    syncedNotesById: ReadonlyMap<string, SyncedNote>,
+  ) => {
     const activeProject = noteInputState(h.props, model).project.trim()
     const disabled =
       stale ||
@@ -73,6 +81,8 @@ const PageBody = Def.fragment(
                   .children(note.project),
               note.state === "archived" &&
                 h.span.class("note-state-badge").children("Archived"),
+              syncedNotesById.has(note.id) &&
+                h.span.class("note-memory-badge").children("In memory"),
               h.span
                 .class("note-updated")
                 .children(CompactDate(h, note.updatedAt)),
@@ -116,6 +126,22 @@ export const View = Def.view((h, model) => {
   const disabled =
     !ready || model.saving || model.blocked || model.loadingId !== null
   const currentResult = retainedResult(h.queries.notes, model.retained)
+  const memoryResult = retainedResult(h.queries.memory, model.memoryRetained)
+  const memorySnapshot: MemorySnapshot | null = AsyncResult.match(
+    memoryResult,
+    {
+      onInitial: () => null,
+      onSuccess: ({ value }) => value,
+      onFailure: ({ previousSuccess }) =>
+        Option.match(previousSuccess, {
+          onNone: () => null,
+          onSome: ({ value }) => value,
+        }),
+    },
+  )
+  const syncedNotesById = new Map<string, SyncedNote>(
+    (memorySnapshot?.syncedNotes ?? []).map((entry) => [entry.noteId, entry]),
+  )
   const projectSet = new Set(model.knownProjects)
   if (AsyncResult.isSuccess(currentResult)) {
     for (const note of currentResult.value.notes) {
@@ -264,11 +290,42 @@ export const View = Def.view((h, model) => {
             .attr("aria-label", "Active note filters")
             .children(
               trimmedProject !== "" &&
-                h.button
-                  .attr("type", "button")
-                  .class("filter-chip")
-                  .on("click", Message.PickedProject({ project: "" }))
-                  .children(`Project: ${trimmedProject}`, h.span.children("×")),
+                h.span.class("notes-active-project-group").children(
+                  h.button
+                    .attr("type", "button")
+                    .class("filter-chip")
+                    .on("click", Message.PickedProject({ project: "" }))
+                    .children(
+                      `Project: ${trimmedProject}`,
+                      h.span.children("×"),
+                    ),
+                  h.span.class("project-cross-links").children(
+                    h.a
+                      .class("project-cross-link")
+                      .attr(
+                        "href",
+                        AppRoute.print(
+                          AppRoute.Tasks({
+                            search: { project: trimmedProject },
+                          }),
+                        ),
+                      )
+                      .attr("aria-label", `Tasks for ${trimmedProject}`)
+                      .children("Tasks"),
+                    h.a
+                      .class("project-cross-link")
+                      .attr(
+                        "href",
+                        AppRoute.print(
+                          AppRoute.Memory({
+                            search: { project: trimmedProject },
+                          }),
+                        ),
+                      )
+                      .attr("aria-label", `Memory for ${trimmedProject}`)
+                      .children("Memory"),
+                  ),
+                ),
               view.state !== "active" &&
                 h.button
                   .attr("type", "button")
@@ -322,10 +379,12 @@ export const View = Def.view((h, model) => {
                   ),
                 Option.match(previousSuccess, {
                   onNone: () => null,
-                  onSome: ({ value }) => PageBody(h, value, true, model),
+                  onSome: ({ value }) =>
+                    PageBody(h, value, true, model, syncedNotesById),
                 }),
               ),
-            onSuccess: ({ value }) => PageBody(h, value, false, model),
+            onSuccess: ({ value }) =>
+              PageBody(h, value, false, model, syncedNotesById),
           }),
       ),
       (model.draft !== null || model.note !== null) &&
@@ -345,6 +404,19 @@ export const View = Def.view((h, model) => {
               disabled,
               mode: model.readerMode,
               copied: model.copied,
+              memory: {
+                configured: memorySnapshot !== null,
+                synced: syncedNotesById.get(model.note.id) ?? null,
+                pending:
+                  model.memorySyncingId === model.note.id
+                    ? model.memoryPendingKind
+                    : null,
+                busy: model.memorySyncingId !== null,
+                notice: model.memoryNotice,
+                error: model.memoryError,
+                onSync: Message.ClickedSyncMemory(),
+                onUnsync: Message.ClickedUnsyncMemory(),
+              },
               onMode: (mode) => Message.ClickedReaderMode({ mode }),
               onCopy: Message.ClickedCopyNote(),
               onEdit: Message.ClickedEdit(),
