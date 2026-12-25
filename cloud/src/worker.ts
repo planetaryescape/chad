@@ -45,7 +45,9 @@ import { preparedTargets } from "./import/Prepared.ts"
 import { makePreparedImportHandler } from "./import/PreparedHttp.ts"
 import * as Persistence from "./persistence/Live.ts"
 import * as Activity from "./projections/Activity.ts"
+import { HostProjection } from "./projections/Host.ts"
 import { makeProjectionHandler } from "./projections/Http.ts"
+import { SentryProjection } from "./projections/Sentry.ts"
 import { D1Binding } from "./storage/D1.ts"
 import * as Workspace from "./workspace/Live.ts"
 import { PullRequests } from "./github/GitHub.ts"
@@ -238,6 +240,12 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
     ),
     timerAuthority,
     Activity.layer.pipe(Layer.provide(database)),
+    SentryProjection.layer.pipe(
+      Layer.provide(Layer.merge(database, persistence)),
+    ),
+    HostProjection.layer.pipe(
+      Layer.provide(Layer.merge(database, persistence)),
+    ),
     Connections.layer.pipe(
       Layer.provide(
         Layer.mergeAll(

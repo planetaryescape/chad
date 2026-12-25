@@ -32,6 +32,8 @@ const handlers = tools.toLayer(
   }),
 )
 
+const statusStoreKey = "host-status/latest/v1"
+
 export default Plugin.make(
   Layer.mergeAll(
     Plugin.toolkit(tools).pipe(Layer.provide(handlers)),
@@ -39,10 +41,15 @@ export default Plugin.make(
     Plugin.background(
       Effect.gen(function* () {
         const resources = yield* HostResources
+        const { store } = yield* Plugin.PluginContext
         if (!resources.sampling) return
-        yield* resources.sample.pipe(
-          Effect.repeat(Schedule.spaced(sampleIntervalMs)),
-        )
+        yield* Effect.gen(function* () {
+          yield* resources.sample
+          const status = yield* resources.status
+          yield* store
+            .set(statusStoreKey, JSON.stringify(status))
+            .pipe(Effect.ignore)
+        }).pipe(Effect.repeat(Schedule.spaced(sampleIntervalMs)))
       }),
     ),
   ).pipe(Layer.provide(HostResources.layer), Layer.provide(HostReader.layer)),

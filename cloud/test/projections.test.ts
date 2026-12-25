@@ -22,7 +22,14 @@ import {
 import { attempts, requests } from "../src/execution/schema.ts"
 import { layer as activity } from "../src/projections/Activity.ts"
 import * as M from "../src/projections/ActivityModel.ts"
+import { HostProjection, HostStatus } from "../src/projections/Host.ts"
 import { makeProjectionHandler } from "../src/projections/Http.ts"
+import {
+  Page as SentryPage,
+  SentryProjection,
+} from "../src/projections/Sentry.ts"
+import * as Persistence from "../src/persistence/Live.ts"
+import { PluginStore } from "../src/persistence/PluginStore.ts"
 import { D1Binding } from "../src/storage/D1.ts"
 import { sourceReceipts, turnDetails } from "../src/import/execution-schema.ts"
 import * as Source from "../src/import/Source.ts"
@@ -44,13 +51,17 @@ const run = <A, E>(
     | Authentication
     | CredentialCrypto
     | D1Binding
+    | PluginStore
     | import("../src/projections/Activity.ts").Activity
+    | SentryProjection
+    | HostProjection
   >,
 ) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const sequence = yield* Ref.make(0)
       const database = Layer.succeed(D1Binding, env.DB)
+      const persistence = Persistence.layer.pipe(Layer.provide(database))
       const execution = layerD1.pipe(
         Layer.provide(
           Layer.merge(
@@ -90,7 +101,14 @@ const run = <A, E>(
             execution,
             auth,
             CredentialCryptoLive,
+            persistence,
             activity.pipe(Layer.provide(database)),
+            SentryProjection.layer.pipe(
+              Layer.provide(Layer.merge(database, persistence)),
+            ),
+            HostProjection.layer.pipe(
+              Layer.provide(Layer.merge(database, persistence)),
+            ),
           ),
         ),
       )
@@ -397,7 +415,11 @@ it("authenticates dashboard and owner reads and rejects malformed or unbounded q
         ))?.status,
       ).toBe(405)
       expect(
-        yield* f.handler(new Request("https://chad.example/api/host")),
+        (yield* f.handler(new Request("https://chad.example/api/host")))
+          ?.status,
+      ).toBe(401)
+      expect(
+        yield* f.handler(new Request("https://chad.example/api/todos")),
       ).toBeUndefined()
       const response = yield* f.get()
       expect(response?.headers.get("cache-control")).toBe("private, no-store")
@@ -791,5 +813,170 @@ it("uses one bounded D1 statement per API page and indexed logical-turn lookups"
           row.detail.includes("execution_attempt_request"),
         ),
       ).toBe(true)
+    }),
+  ))
+
+it("projects Sentry alerts and host status snapshots persisted by executor plugins", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* PluginStore
+      const handler = yield* makeProjectionHandler
+      const authHeader = { authorization: `Bearer ${ownerToken}` }
+      const absentSentry = yield* handler(
+        new Request("https://chad.example/api/sentry", { headers: authHeader }),
+      )
+      expect(absentSentry?.status).toBe(503)
+      const absentHost = yield* handler(
+        new Request("https://chad.example/api/host", { headers: authHeader }),
+      )
+      expect(absentHost?.status).toBe(503)
+
+      const scope = {
+        _tag: "Machine" as const,
+        workspaceId: "default",
+        machineId,
+      }
+      const provenance = {
+        sourceStore: "machine-plugin",
+        sourceKey: "fixture",
+        sourceVersion: "1",
+        importId: null,
+      }
+      const olderId = `sentry-v1-${"a".repeat(64)}`
+      const newerId = `sentry-v1-${"b".repeat(64)}`
+      yield* store.compareAndSet({
+        scope,
+        plugin: "sentry-alerts",
+        key: "sentry/alerts/v2",
+        expectedRevision: 0,
+        provenance,
+        value: {
+          _tag: "Json",
+          content: JSON.stringify({
+            version: 2,
+            receipts: [
+              {
+                dispatch: "pending",
+                alert: {
+                  source: "sentry",
+                  state: "firing",
+                  deliveryId: olderId,
+                  fingerprint: "org:1:10",
+                  organization: "org",
+                  projectId: "1",
+                  project: "app",
+                  issueId: "10",
+                  eventId: "1".repeat(32),
+                  observedAt: 1000,
+                  level: "error",
+                  environment: "prod",
+                },
+              },
+              {
+                dispatch: "scheduled",
+                alert: {
+                  source: "sentry",
+                  state: "firing",
+                  deliveryId: newerId,
+                  fingerprint: "org:1:11",
+                  organization: "org",
+                  projectId: "1",
+                  project: "app",
+                  issueId: "11",
+                  eventId: "2".repeat(32),
+                  observedAt: 2000,
+                  level: "fatal",
+                  environment: "prod",
+                },
+              },
+            ],
+          }),
+        },
+      })
+      const firstSentry = yield* handler(
+        new Request("https://chad.example/api/sentry?limit=1", {
+          headers: authHeader,
+        }),
+      )
+      expect(firstSentry?.status).toBe(200)
+      const page1 = yield* Schema.decodeUnknownEffect(SentryPage)(
+        yield* Effect.promise(() => firstSentry!.json()),
+      )
+      expect(page1.alerts.map((alert) => alert.deliveryId)).toEqual([newerId])
+      expect(page1.next).toBe(newerId)
+      const secondSentry = yield* handler(
+        new Request(
+          `https://chad.example/api/sentry?limit=1&after=${newerId}`,
+          { headers: authHeader },
+        ),
+      )
+      expect(secondSentry?.status).toBe(200)
+      const page2 = yield* Schema.decodeUnknownEffect(SentryPage)(
+        yield* Effect.promise(() => secondSentry!.json()),
+      )
+      expect(page2.alerts.map((alert) => alert.deliveryId)).toEqual([olderId])
+      expect(page2.next).toBeNull()
+
+      const signal = { _tag: "Available", value: 1 } as const
+      yield* store.compareAndSet({
+        scope,
+        plugin: "host-status",
+        key: "host-status/latest/v1",
+        expectedRevision: 0,
+        provenance,
+        value: {
+          _tag: "Json",
+          content: JSON.stringify({
+            scope: "mounted_host_metrics_and_data_volume",
+            now: 1000,
+            freshness: "fresh",
+            overall: "clear",
+            latest: {
+              at: 1000,
+              memory: {
+                totalBytes: signal,
+                availableBytes: signal,
+                availableRatio: signal,
+              },
+              swap: {
+                totalBytes: signal,
+                usedRatio: signal,
+                inPagesPerSecond: signal,
+                outPagesPerSecond: signal,
+              },
+              cpu: {
+                usageRatio: signal,
+                onlineCpus: signal,
+                normalizedLoad: signal,
+              },
+              pressure: {
+                cpuSome: signal,
+                memorySome: signal,
+                memoryFull: signal,
+                ioSome: signal,
+                ioFull: signal,
+              },
+              dataVolume: {
+                totalBytes: signal,
+                availableBytes: signal,
+                usedRatio: signal,
+              },
+            },
+            dimensions: [{ id: "cpu", phase: "clear" }],
+            historySamples: 5,
+            historySpanMs: 60000,
+          }),
+        },
+      })
+      const hostResponse = yield* handler(
+        new Request("https://chad.example/api/host", { headers: authHeader }),
+      )
+      expect(hostResponse?.status).toBe(200)
+      const status = yield* Schema.decodeUnknownEffect(HostStatus)(
+        yield* Effect.promise(() => hostResponse!.json()),
+      )
+      expect(status.freshness).toBe("stale")
+      expect(status.overall).toBe("stale")
+      expect(status.dimensions).toEqual([{ id: "cpu", phase: "unknown" }])
     }),
   ))
