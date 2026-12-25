@@ -280,7 +280,12 @@ it.effect(
           .toExist()
         yield* play.type(HtmlLocator.label("Search notes"), "Durable")
         yield* play.type(HtmlLocator.label("Filter by project"), "chad")
-        yield* play.change(HtmlLocator.label("Note state"), "all")
+        yield* play.click(
+          Locator.inside(
+            HtmlLocator.role("group", { name: "Note state" }),
+            HtmlLocator.role("button", { name: "All" }),
+          ),
+        )
         yield* play.click(
           HtmlLocator.role("button", { name: "Apply note filters" }),
         )

@@ -1,6 +1,7 @@
 import { Priority } from "#domain/todo"
 import type { Html } from "@effect/ui/html"
 import { Option, Schema } from "effect"
+import { AppSelect } from "../components/kit.ts"
 import { priorityLabel } from "./board-model.ts"
 import {
   isDraftValid,
@@ -8,6 +9,11 @@ import {
   slugifyId,
   type Draft,
 } from "./draft.ts"
+
+const priorityItems = ([0, 1, 2, 3] as const).map((priority) => ({
+  value: String(priority),
+  label: `${priority} — ${priorityLabel[priority]}`,
+}))
 
 export const TaskEditor = <M>(
   h: Html.H<M>,
@@ -103,14 +109,18 @@ export const TaskEditor = <M>(
               options.onDraft({ ...draft, project: value }),
             ),
         ),
-        h.label.children(
-          h.span.children("Priority"),
-          h.select
-            .attr("name", "priority")
-            .attr("aria-label", "Priority")
-            .value(String(draft.priority))
-            .disabled(disabled)
-            .on("change", ({ value }) =>
+        AppSelect(h, {
+          key: "task-editor-priority",
+          props: {
+            label: "Priority",
+            ariaLabel: "Priority",
+            name: "priority",
+            value: String(draft.priority),
+            items: priorityItems,
+            disabled,
+          },
+          onEmit: {
+            Picked: ({ value }) =>
               options.onDraft({
                 ...draft,
                 priority: Option.getOrElse(
@@ -118,16 +128,8 @@ export const TaskEditor = <M>(
                   () => draft.priority,
                 ),
               }),
-            )
-            .children(
-              ([0, 1, 2, 3] as const).map((priority) =>
-                h.option
-                  .key(String(priority))
-                  .attr("value", String(priority))
-                  .children(`${priority} — ${priorityLabel[priority]}`),
-              ),
-            ),
-        ),
+          },
+        }),
       ),
       projectInvalid &&
         h.p

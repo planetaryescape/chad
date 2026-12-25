@@ -186,7 +186,7 @@ textarea:focus,
 select:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgb(37 99 235 / 0.14);
+  box-shadow: 0 0 0 2px rgb(37 99 235 / 0.12);
 }
 input[aria-invalid="true"],
 textarea[aria-invalid="true"],
@@ -252,8 +252,15 @@ label > span:first-child {
   color: var(--muted);
 }
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+.sidebar nav a:focus:not(:focus-visible) {
+  outline: none;
+}
+.sidebar nav a:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -1px;
 }
 .muted,
 .empty {

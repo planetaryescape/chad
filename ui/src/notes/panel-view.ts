@@ -1,6 +1,7 @@
-import { failureText, FilterState, type Page } from "#domain/note"
-import { Option, Schema } from "effect"
+import { failureText, type FilterState, type Page } from "#domain/note"
+import { Option } from "effect"
 import { AsyncResult } from "effect/reactivity"
+import { AppToggleGroup } from "../components/kit.ts"
 import { plainExcerpt } from "../components/plain-excerpt.ts"
 import { Timestamp } from "../components/timestamp.ts"
 import { retainedResult } from "../lifecycle/refresh.ts"
@@ -126,25 +127,20 @@ export const View = Def.view((h, model) => {
                   Message.UpdatedProject({ project: value }),
                 ),
             ),
-            h.label.children(
-              h.span.children("Note state"),
-              h.select
-                .attr("aria-label", "Note state")
-                .value(view.state)
-                .disabled(model.saving || model.blocked)
-                .on("change", ({ value }) =>
-                  Message.UpdatedState({
-                    state: Option.getOrElse(
-                      Schema.decodeUnknownOption(FilterState)(value),
-                      () => view.state,
-                    ),
-                  }),
-                )
-                .children(
-                  ["active", "archived", "all"].map((state) =>
-                    h.option.key(state).attr("value", state).children(state),
-                  ),
-                ),
+            h.div.class("note-state-filter").children(
+              h.span.class("filter-label").children("Note state"),
+              AppToggleGroup<typeof Message.Type, typeof FilterState.Type>(h, {
+                key: "note-state",
+                value: view.state,
+                ariaLabel: "Note state",
+                disabled: model.saving || model.blocked,
+                items: [
+                  { value: "active", label: "Active" },
+                  { value: "archived", label: "Archived" },
+                  { value: "all", label: "All" },
+                ],
+                onChange: (state) => Message.UpdatedState({ state }),
+              }),
             ),
             h.button
               .attr("type", "submit")

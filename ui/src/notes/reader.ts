@@ -1,5 +1,6 @@
 import type { Note } from "#domain/note"
 import type { Html } from "@effect/ui/html"
+import { AppToggleGroup } from "../components/kit.ts"
 import { Timestamp } from "../components/timestamp.ts"
 import { MarkdownBody } from "./markdown.ts"
 
@@ -53,22 +54,16 @@ export const NoteReader = <M>(
           Timestamp(h, note.updatedAt),
         ),
       h.div.class("note-reader-bar").children(
-        h.div
-          .class("segmented")
-          .attr("role", "group")
-          .attr("aria-label", "Note view mode")
-          .children(
-            h.button
-              .attr("type", "button")
-              .attr("aria-pressed", String(options.mode === "rendered"))
-              .on("click", options.onMode("rendered"))
-              .children("Preview"),
-            h.button
-              .attr("type", "button")
-              .attr("aria-pressed", String(options.mode === "source"))
-              .on("click", options.onMode("source"))
-              .children("Source"),
-          ),
+        AppToggleGroup(h, {
+          key: "note-view-mode",
+          value: options.mode,
+          ariaLabel: "Note view mode",
+          items: [
+            { value: "rendered", label: "Preview" },
+            { value: "source", label: "Source" },
+          ],
+          onChange: (mode) => options.onMode(mode),
+        }),
         h.div.class("actions").children(
           h.button
             .attr("type", "button")

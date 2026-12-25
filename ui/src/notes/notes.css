@@ -29,11 +29,18 @@
 }
 .notes-filters {
   display: grid;
-  grid-template-columns:
-    minmax(180px, 2fr) minmax(120px, 1fr) minmax(100px, auto)
-    auto auto;
+  grid-template-columns: minmax(180px, 2fr) minmax(120px, 1fr) auto auto auto;
   gap: 8px;
   align-items: end;
+}
+.note-state-filter {
+  display: grid;
+  gap: 5px;
+}
+.note-state-filter .filter-label {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--muted);
 }
 .notes-list {
   gap: 0;

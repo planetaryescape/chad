@@ -8,6 +8,7 @@ import {
 } from "#domain/todo"
 import { Option } from "effect"
 import { AsyncResult } from "effect/reactivity"
+import { AppToggleGroup } from "../components/kit.ts"
 import { retainedResult } from "../lifecycle/refresh.ts"
 import { statusLabel } from "./board-model.ts"
 import { TaskBoard } from "./board.ts"
@@ -210,20 +211,13 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
                   Message.UpdatedProject({ project: value }),
                 ),
             ),
-            h.div
-              .class("segmented")
-              .attr("role", "group")
-              .attr("aria-label", "Task scope")
-              .children(
-                stateOptions.map((option) =>
-                  h.button
-                    .key(option.value)
-                    .attr("type", "button")
-                    .attr("aria-pressed", String(view.state === option.value))
-                    .on("click", Message.ClickedState({ state: option.value }))
-                    .children(option.label),
-                ),
-              ),
+            AppToggleGroup(h, {
+              key: "task-scope",
+              value: view.state,
+              ariaLabel: "Task scope",
+              items: stateOptions,
+              onChange: (state) => Message.ClickedState({ state }),
+            }),
             hasFilters &&
               h.button
                 .attr("type", "button")
@@ -232,22 +226,16 @@ export const TasksPanelView = TasksPanelDef.view((h, model) => {
                 .children("Clear"),
           ),
         h.div.class("actions").children(
-          h.div
-            .class("segmented")
-            .attr("role", "group")
-            .attr("aria-label", "Layout")
-            .children(
-              h.button
-                .attr("type", "button")
-                .attr("aria-pressed", String(view.layout === "board"))
-                .on("click", Message.ClickedLayout({ layout: "board" }))
-                .children("Board"),
-              h.button
-                .attr("type", "button")
-                .attr("aria-pressed", String(view.layout === "list"))
-                .on("click", Message.ClickedLayout({ layout: "list" }))
-                .children("List"),
-            ),
+          AppToggleGroup(h, {
+            key: "task-layout",
+            value: view.layout,
+            ariaLabel: "Layout",
+            items: [
+              { value: "board", label: "Board" },
+              { value: "list", label: "List" },
+            ],
+            onChange: (layout) => Message.ClickedLayout({ layout }),
+          }),
           h.button
             .attr("type", "button")
             .class("primary")

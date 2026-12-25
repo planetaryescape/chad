@@ -432,19 +432,16 @@
   border-top: 1px solid var(--line);
   gap: 4px;
 }
-.card-actions button,
-.card-actions select {
+.card-actions > button {
   min-height: 26px;
   padding: 2px 8px;
   font-size: 12px;
   box-shadow: none;
-}
-.card-actions button {
   background: transparent;
   border-color: transparent;
   color: var(--ink-soft);
 }
-.card-actions button:hover:not(:disabled) {
+.card-actions > button:hover:not(:disabled) {
   background: var(--surface-subtle);
   border-color: var(--line);
   color: var(--ink);
@@ -455,11 +452,8 @@
 .card-actions .cancel {
   color: var(--muted);
 }
-.card-actions select {
+.card-actions .kit-select {
   margin-left: auto;
-  background: var(--surface-subtle);
-  border-color: var(--line);
-  color: var(--ink-soft);
 }
 
 .task-board.list .task-column {

@@ -1,5 +1,6 @@
 import type { Todo } from "#domain/todo"
 import type { Html } from "@effect/ui/html"
+import { AppCheckbox, AppSelect } from "../components/kit.ts"
 import { Timestamp } from "../components/timestamp.ts"
 import {
   excerpt,
@@ -7,6 +8,12 @@ import {
   isActive,
   priorityLabel,
 } from "./board-model.ts"
+
+const activeStatusItems = [
+  { value: "todo", label: "Backlog" },
+  { value: "in_progress", label: "In progress" },
+  { value: "waiting", label: "Waiting" },
+]
 
 const TaskSources = <M>(h: Html.H<M>, task: Todo) =>
   h.details.class("task-details").children(
@@ -65,18 +72,17 @@ export const TaskCard = <M>(
       `task-card status-${task.status}${options.selected ? " is-selected" : ""}`,
     )
     .children(
-      h.div
-        .class("card-heading")
-        .children(
-          h.code.class("serial").attr("title", task.id).children(task.id),
-          active &&
-            h.input
-              .attr("type", "checkbox")
-              .attr("aria-label", `Select ${task.title}`)
-              .checked(options.selected)
-              .disabled(disabled)
-              .on("change", options.onSelection(task.id)),
-        ),
+      h.div.class("card-heading").children(
+        h.code.class("serial").attr("title", task.id).children(task.id),
+        active &&
+          AppCheckbox(h, {
+            key: `select-${task.id}`,
+            checked: options.selected,
+            disabled,
+            ariaLabel: `Select ${task.title}`,
+            onToggle: () => options.onSelection(task.id),
+          }),
+      ),
       h.h3.children(task.title),
       summary !== "" && h.p.class("task-excerpt").children(summary),
       h.div
@@ -122,21 +128,24 @@ export const TaskCard = <M>(
             .disabled(disabled)
             .on("click", options.onCancel(task.id))
             .children("Cancel"),
-          h.select
-            .attr("aria-label", `Status for ${task.title}`)
-            .value(task.status)
-            .disabled(disabled)
-            .on("change", ({ value }) => {
-              if (value === "in_progress" || value === "waiting") {
-                return options.onStatus(task.id, value)
-              }
-              return options.onStatus(task.id, "todo")
-            })
-            .children(
-              h.option.attr("value", "todo").children("Backlog"),
-              h.option.attr("value", "in_progress").children("In progress"),
-              h.option.attr("value", "waiting").children("Waiting"),
-            ),
+          AppSelect(h, {
+            key: `status-${task.id}`,
+            props: {
+              value: task.status,
+              items: activeStatusItems,
+              ariaLabel: `Status for ${task.title}`,
+              disabled,
+              compact: true,
+            },
+            onEmit: {
+              Picked: ({ value }) => {
+                if (value === "in_progress" || value === "waiting") {
+                  return options.onStatus(task.id, value)
+                }
+                return options.onStatus(task.id, "todo")
+              },
+            },
+          }),
         ),
     )
 }

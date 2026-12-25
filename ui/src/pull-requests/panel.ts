@@ -4,6 +4,7 @@ import { Command, Component, Router, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Effect, Layer, Option, Ref, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
+import { AppToggleGroup } from "../components/kit.ts"
 import { AppRoute, PullRequestsRoute } from "../routes.ts"
 import { PullRequestFailure } from "./failure.ts"
 import { PullRequestRows } from "./list.ts"
@@ -247,25 +248,15 @@ export const PullRequestsPanelNoDeps = Html.component({
       .attr("aria-label", "Open pull requests")
       .children(
         h.div.class("pull-filters").children(
-          h.div
-            .class("pull-scopes")
-            .attr("role", "group")
-            .attr("aria-label", "Pull request scope")
-            .children(
-              scopes.map((scope) =>
-                h.button
-                  .key(scope.value)
-                  .attr("type", "button")
-                  .attr("aria-pressed", String(state.scope === scope.value))
-                  .on(
-                    "click",
-                    PullRequestsPanelMessage.ClickedScope({
-                      scope: scope.value,
-                    }),
-                  )
-                  .children(scope.label),
-              ),
-            ),
+          AppToggleGroup(h, {
+            key: "pull-scopes",
+            value: state.scope,
+            ariaLabel: "Pull request scope",
+            className: "pull-scopes",
+            items: scopes,
+            onChange: (scope) =>
+              PullRequestsPanelMessage.ClickedScope({ scope }),
+          }),
           h.div.class("read-toolbar pull-search").children(
             h.label.children(
               h.span.children("Title"),
