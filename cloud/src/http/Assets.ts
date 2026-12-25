@@ -15,7 +15,7 @@ const AssetPath = Schema.String.check(
 )
 const PagePath = Schema.String.check(
   Schema.isPattern(
-    /^\/(?:notes|catalog|activity|host|sentry|pull-requests(?:\/[a-zA-Z0-9_-]+\/(?!\.{1,2}\/)[a-zA-Z0-9_.-]+\/[1-9][0-9]{0,9})?)$/,
+    /^\/(?:notes|catalog|activity|host|sentry|memory|pull-requests(?:\/[a-zA-Z0-9_-]+\/(?!\.{1,2}\/)[a-zA-Z0-9_.-]+\/[1-9][0-9]{0,9})?)$/,
   ),
 )
 

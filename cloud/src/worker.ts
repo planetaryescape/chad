@@ -47,6 +47,8 @@ import * as Persistence from "./persistence/Live.ts"
 import * as Activity from "./projections/Activity.ts"
 import { HostProjection } from "./projections/Host.ts"
 import { makeProjectionHandler } from "./projections/Http.ts"
+import { MemoryProjection } from "./projections/Memory.ts"
+import { makeMemoryHandler } from "./projections/MemoryHttp.ts"
 import { SentryProjection } from "./projections/Sentry.ts"
 import { D1Binding } from "./storage/D1.ts"
 import * as Workspace from "./workspace/Live.ts"
@@ -246,6 +248,9 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
     HostProjection.layer.pipe(
       Layer.provide(Layer.merge(database, persistence)),
     ),
+    MemoryProjection.layer.pipe(
+      Layer.provide(Layer.mergeAll(database, persistence, workspace)),
+    ),
     Connections.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -321,6 +326,11 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
         const projections = yield* makeProjectionHandler
         const projection = yield* projections(request)
         if (projection !== undefined) return projection
+        const memoryHandler = yield* makeMemoryHandler({
+          allowedOrigins: configuration.allowedOrigins,
+        })
+        const memory = yield* memoryHandler(request)
+        if (memory !== undefined) return memory
         const timers = yield* makeTimerHandler((incoming) =>
           authorizeWorkspace(incoming, options),
         )

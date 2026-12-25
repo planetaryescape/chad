@@ -352,10 +352,22 @@ const make = Effect.fnUntraced(function* (options: Options) {
     if (
       path === "/api/host" ||
       path === "/api/activity" ||
-      path === "/api/sentry"
+      path === "/api/sentry" ||
+      path === "/api/memory"
     ) {
       yield* authorizeWorkspace(request, options)
       if (request.method !== "GET")
+        return failureResponse("method_not_allowed", 405)
+      return failureResponse("not_configured", 503)
+    }
+    if (
+      path === "/api/memory/add" ||
+      path === "/api/memory/action" ||
+      path === "/api/memory/notes/sync" ||
+      path === "/api/memory/notes/unsync"
+    ) {
+      yield* authorizeWorkspace(request, options)
+      if (request.method !== "POST")
         return failureResponse("method_not_allowed", 405)
       return failureResponse("not_configured", 503)
     }
