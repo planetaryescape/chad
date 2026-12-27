@@ -45,6 +45,30 @@ the visible runtime before treating this CLI timeout as a stopped executor.
 See the handover evidence and remaining acceptance boundaries in
 [implementation status](./cloud-backend-progress.md).
 
+### Metadata release, 27 December 2026
+
+The owner-approved release applied migration `0008_yummy_silver_centurion` and
+updated the existing public API in place. No resources were replaced or deleted,
+and no native responder was restarted. Authenticated before-and-after task,
+complete-note and Catalog snapshots matched exactly.
+
+Cloud HTTP and MCP expose metadata reads, filtering and record-revision-guarded
+handoff changes. Live MCP discovery advertised 33 tools, including
+`metadata_get`, `metadata_list` and `metadata_set_handoff`; a metadata tool call
+succeeded. Capture accepts authorship and handoff while retaining the existing
+Todo and Note response shapes. Historical records default to `unknown`/`none`.
+MCP capture defaults unspecified authorship to `agent`; legacy HTTP capture
+defaults to `unknown`. Handoff never grants execution authority.
+
+The direct Worker hostname is protected by Cloudflare Access. Release checks
+used the existing authenticated `https://chad.local.pxp.sh` gateway without
+changing Access policy, the owner credential or OAuth grants. Unauthenticated
+metadata access was denied. The GitHub PR view remains `not_configured` because
+the deployment configuration supplies no GitHub PR credential.
+
+This release does not connect the iPhone to cloud storage or activate its local
+journal. Phone installation and data preservation checks remain separate.
+
 ## Discord turn feedback
 
 Ordinary cloud-backed Discord messages first show a best-effort receipt in parallel with
