@@ -611,6 +611,33 @@ export const layer = (
             }
           }
         }
+        if (
+          snapshot.history.length === 0 &&
+          !snapshot.promptHeld &&
+          Option.isSome(sourceOption) &&
+          Option.isSome(chats)
+        ) {
+          const source = sourceOption.value
+          const chat = yield* chats.value.get(source.connection)
+          yield* authority.beforeAction
+          const opener = yield* chat
+            .opener(ChatThread.make(source.platform, source.threadId))
+            .pipe(Effect.orElseSucceed(() => Option.none()))
+          if (
+            Option.isSome(opener) &&
+            opener.value.id !== source.messageId &&
+            opener.value.text !== ""
+          )
+            prefix.push(
+              Prompt.userMessage({
+                content: [
+                  Prompt.textPart({
+                    text: scrub(Messages.threadOpener(opener.value.text)),
+                  }),
+                ],
+              }),
+            )
+        }
         let frozen = snapshot.system ?? undefined
         let fingerprint = imported?.fingerprint ?? null
         let lastMessage =

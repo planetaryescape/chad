@@ -30,6 +30,7 @@ import * as Activity from "../../src/Activity.ts"
 import * as Plugin from "../../src/Plugin.ts"
 import type * as PublicSession from "../../src/Session.ts"
 import type { Chats } from "../../src/daemon/Chats.ts"
+import { Chats as ChatsService } from "../../src/daemon/Chats.ts"
 import type { Connection } from "../../src/Connections.ts"
 import * as Format from "../../src/daemon/Format.ts"
 import * as Connector from "../../src/cloud-connectors/Client.ts"
@@ -352,6 +353,7 @@ const fixture = Effect.fnUntraced(function* (
       Layer.succeed(Plugins.Plugins, host),
       spawner,
       ActiveExecution.layer,
+      Layer.succeed(ChatsService, chats),
     ]),
   )
   const observed = Layer.effect(
@@ -397,6 +399,7 @@ const fixture = Effect.fnUntraced(function* (
   })
   return {
     run,
+    chat,
     opened,
     spawns,
     message: message.message,
@@ -513,6 +516,53 @@ test("cloud turns acknowledge before model work, show redacted progress and remo
             }),
           )
         }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide([NodeServices.layer, FetchHttpClient.layer]),
+      ),
+    )
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test("the first turn of a thread started on a message is told what that message says", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "chad-native-opener-"))
+  try {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const prompts: Array<string> = []
+        const native = yield* fixture(directory, {
+          chunks: () => ({}),
+          persona: () => "",
+          stream: (prompt) => {
+            prompts.push(textOf(prompt))
+            return finished("done")
+          },
+        })
+        const channel = yield* native.platform.makeThread("channel")
+        const alert = yield* native.chat.post(channel, {
+          markdown: "spotify.albums failed at grant",
+        })
+        const thread = yield* native.chat.startThread(channel, alert.id)
+        const question = yield* native.platform.userPosts(thread, {
+          text: "summary?",
+          authorId: "owner",
+        })
+        if (question._tag !== "MessageCreated")
+          return yield* Effect.die("fixture question was not created")
+        yield* native.run(
+          "opener",
+          snapshot({
+            prompt: "summary?",
+            metadata: {
+              ...native.source,
+              threadId: thread.id,
+              messageId: question.message.id,
+            },
+          }),
+        )
+        expect(prompts[0]).toContain("spotify.albums failed at grant")
       }).pipe(
         Effect.scoped,
         Effect.provide([NodeServices.layer, FetchHttpClient.layer]),
