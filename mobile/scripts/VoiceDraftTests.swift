@@ -45,8 +45,102 @@ struct VoiceDraftTests {
         let audio = root.appendingPathComponent("audio")
         let inboxURL = root.appendingPathComponent("captures.json")
         let store = VoiceDraftStore(url: url, directory: audio)
+        let quickInbox = CaptureStore(url: inboxURL)
+        var quick = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .reminder, automatic: true)
+        quick.phase = .recording
+        try store.create(quick)
+        try check(quick.isEmptyAutomaticHold && store.audioIsAbsent(quick))
+        try quickInbox.addVoiceDiscardReceipt(quick.id)
+        try store.clearAfterReceipt(quick.id)
+        try quickInbox.consumeVoiceReceipt(quick.id)
+        try check(try store.read() == nil)
+        try check(try quickInbox.pending().isEmpty)
+        let legacy = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .note)
+        try store.create(legacy)
+        try check(legacy.isEmptyLegacySetup && store.audioIsAbsent(legacy))
+        let legacyAudio = try store.audioURL(legacy)
+        try Data("kept audio".utf8).write(to: legacyAudio)
+        try check(!(try store.audioIsAbsent(legacy)))
+        try FileManager.default.removeItem(at: legacyAudio)
+        try quickInbox.addVoiceDiscardReceipt(legacy.id)
+        try store.clearAfterReceipt(legacy.id)
+        try quickInbox.consumeVoiceReceipt(legacy.id)
+        try check(try store.read() == nil)
+        var legacyWithText = legacy
+        legacyWithText.transcript = "Keep"
+        try check(!legacyWithText.isEmptyLegacySetup)
         let draft = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .note)
+        var automatic = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .reminder, automatic: true)
+        try check(!automatic.shouldResumeAutomatically)
+        try check(!automatic.releaseHold())
+        automatic.phase = .recording
+        try check(automatic.isEmptyAutomaticHold)
+        try check(try store.audioIsAbsent(automatic))
+        let earlyAudio = try store.audioURL(automatic)
+        try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
+        try Data("recording".utf8).write(to: earlyAudio)
+        try check(!(try store.audioIsAbsent(automatic)))
+        try FileManager.default.removeItem(at: earlyAudio)
+        var capturedText = automatic
+        capturedText.transcript = "Kept"
+        try check(!capturedText.isEmptyAutomaticHold)
+        var appendDraft = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .appendToNote, target: VoiceNoteTarget(id: "note", title: "Title", body: "Body"), automatic: true)
+        appendDraft.phase = .recording
+        try check(appendDraft.isEmptyAutomaticHold)
+        try store.create(appendDraft)
+        let appendAudio = try store.audioURL(appendDraft)
+        try Data("kept audio".utf8).write(to: appendAudio)
+        try check(!(try store.audioIsAbsent(appendDraft)))
+        try check(try store.read() == appendDraft)
+        try FileManager.default.removeItem(at: appendAudio)
+        try check(try store.audioIsAbsent(appendDraft))
+        try quickInbox.addVoiceDiscardReceipt(appendDraft.id)
+        try store.clearAfterReceipt(appendDraft.id)
+        try quickInbox.consumeVoiceReceipt(appendDraft.id)
+        try check(try store.read() == nil)
+        try check(!appendDraft.recoverStoppedRecording(hasError: false, busy: false, isRecording: false))
+        try check(!appendDraft.recoverStoppedRecording(hasError: true, busy: true, isRecording: false))
+        try check(!appendDraft.recoverStoppedRecording(hasError: true, busy: false, isRecording: true))
+        try store.create(appendDraft)
+        try Data("kept audio".utf8).write(to: appendAudio)
+        try check(appendDraft.recoverStoppedRecording(hasError: true, busy: false, isRecording: false))
+        try check(appendDraft.phase == .failed && appendDraft.submission == nil)
+        try store.update(appendDraft)
+        try check(try store.read() == appendDraft)
+        try check(FileManager.default.fileExists(atPath: appendAudio.path))
+        try quickInbox.addVoiceDiscardReceipt(appendDraft.id)
+        try store.clearAfterReceipt(appendDraft.id)
+        try store.removeAudio(appendDraft.id)
+        try quickInbox.consumeVoiceReceipt(appendDraft.id)
+        appendDraft.phase = .ready
+        try check(!appendDraft.isEmptyLegacySetup)
+        try check(automatic.releaseHold())
+        try check(!automatic.isEmptyAutomaticHold)
+        try check(automatic.shouldResumeAutomatically)
+        try store.create(automatic)
+        let restartedAutomatic = try VoiceDraftStore(url: url, directory: audio).read()
+        try check(restartedAutomatic == automatic)
+        try check(restartedAutomatic?.shouldResumeAutomatically == true)
+        automatic.phase = .review
+        automatic.transcript = "Call tomorrow"
+        try store.update(automatic)
+        try check(try VoiceDraftStore(url: url, directory: audio).read()?.shouldResumeAutomatically == true)
+        automatic.phase = .queued
+        try check(!automatic.shouldResumeAutomatically)
+        automatic.phase = .review
+        automatic.interruptHold()
+        try store.update(automatic)
+        try check(try VoiceDraftStore(url: url, directory: audio).read()?.shouldResumeAutomatically == false)
+        try store.clearAfterReceipt(automatic.id)
         try store.create(draft)
+        try check(!draft.isEmptyAutomaticHold)
+        let originalDraft = try Data(contentsOf: url)
+        let malformedSubmission = String(String(decoding: originalDraft, as: UTF8.self).dropLast()) + #","submission":null}"#
+        try Data(malformedSubmission.utf8).write(to: url, options: .atomic)
+        try fails { _ = try store.read() }
+        try fails { try store.create(draft) }
+        try check(try Data(contentsOf: url) == Data(malformedSubmission.utf8))
+        try originalDraft.write(to: url, options: .atomic)
         let recording = try store.audioURL(draft)
         try Data("recording".utf8).write(to: recording)
         var review = draft
@@ -54,6 +148,10 @@ struct VoiceDraftTests {
         review.transcript = "Private words"
         try store.update(review)
         try check(try VoiceDraftStore(url: url, directory: audio).read() == review)
+        try check(!review.shouldResumeAutomatically)
+        var interruptedLegacy = review
+        interruptedLegacy.phase = .failed
+        try check(!interruptedLegacy.shouldResumeAutomatically)
 
         let stale = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .reminder)
         try fails { try store.update(stale) }

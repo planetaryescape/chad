@@ -25,6 +25,10 @@ enum VoicePhase: String, Codable {
     case ready, recording, review, queued, conflict, failed
 }
 
+enum VoiceSubmission: String, Codable {
+    case holding, released
+}
+
 struct VoiceDraft: Codable, Equatable {
     let version: Int
     let id: String
@@ -33,9 +37,39 @@ struct VoiceDraft: Codable, Equatable {
     let target: VoiceNoteTarget?
     var phase: VoicePhase
     var transcript: String
+    var submission: VoiceSubmission?
 
-    static func make(id: String, destination: VoiceDestination, target: VoiceNoteTarget? = nil) -> VoiceDraft {
-        VoiceDraft(version: 1, id: id, destination: destination, audioFilename: "voice-\(id).wav", target: target, phase: .ready, transcript: "")
+    static func make(id: String, destination: VoiceDestination, target: VoiceNoteTarget? = nil, automatic: Bool = false) -> VoiceDraft {
+        VoiceDraft(version: 1, id: id, destination: destination, audioFilename: "voice-\(id).wav", target: target, phase: .ready, transcript: "", submission: automatic ? .holding : nil)
+    }
+
+    var shouldResumeAutomatically: Bool {
+        submission == .released && (phase == .recording || phase == .failed || phase == .review)
+    }
+
+    var isEmptyAutomaticHold: Bool {
+        submission == .holding && phase == .recording && transcript.isEmpty
+    }
+
+    var isEmptyLegacySetup: Bool {
+        submission == nil && phase == .ready && target == nil && transcript.isEmpty
+    }
+
+    mutating func releaseHold() -> Bool {
+        guard submission == .holding, phase == .recording else { return false }
+        submission = .released
+        return true
+    }
+
+    mutating func interruptHold() {
+        submission = nil
+        phase = .failed
+    }
+
+    mutating func recoverStoppedRecording(hasError: Bool, busy: Bool, isRecording: Bool) -> Bool {
+        guard phase == .recording, hasError, !busy, !isRecording else { return false }
+        interruptHold()
+        return true
     }
 }
 
@@ -79,6 +113,22 @@ final class VoiceDraftStore {
     func audioURL(_ draft: VoiceDraft) throws -> URL {
         try validate(draft)
         return directory.appendingPathComponent(draft.audioFilename)
+    }
+
+    func audioIsAbsent(_ draft: VoiceDraft) throws -> Bool {
+        let audio = try audioURL(draft)
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: audio.path)
+            return false
+        } catch {
+            let failure = error as NSError
+            if (failure.domain == NSCocoaErrorDomain &&
+                (failure.code == NSFileReadNoSuchFileError || failure.code == NSFileNoSuchFileError)) ||
+                (failure.domain == NSPOSIXErrorDomain && failure.code == 2) {
+                return true
+            }
+            throw error
+        }
     }
 
     func clearAfterReceipt(_ id: String) throws {
@@ -126,12 +176,15 @@ final class VoiceDraftStore {
             let data = try Data(contentsOf: url)
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   Set(object.keys).isSuperset(of: Set(["version", "id", "destination", "audioFilename", "phase", "transcript"])),
-                  Set(object.keys).isSubset(of: Set(["version", "id", "destination", "audioFilename", "target", "phase", "transcript"]))
+                  Set(object.keys).isSubset(of: Set(["version", "id", "destination", "audioFilename", "target", "phase", "transcript", "submission"]))
             else { throw VoiceDraftError.corrupt }
             if let rawTarget = object["target"] {
                 guard let target = rawTarget as? [String: Any],
                       Set(target.keys) == Set(["id", "title", "body"])
                 else { throw VoiceDraftError.corrupt }
+            }
+            if let submission = object["submission"] {
+                guard let value = submission as? String, VoiceSubmission(rawValue: value) != nil else { throw VoiceDraftError.corrupt }
             }
             let draft = try JSONDecoder().decode(VoiceDraft.self, from: data)
             try validate(draft)

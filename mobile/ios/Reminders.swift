@@ -49,7 +49,9 @@ struct RemindersHome: View {
     let send: Send
     let openNote: @MainActor (String) -> Void
     @Binding var compose: Bool
-    let voice: @MainActor () -> Void
+    @ObservedObject var voice: VoiceCapture
+    let voiceActions: VoiceActions
+    let voiceHoldOwner: UUID?
     @State private var path: [SmartList] = [.today]
     @State private var query = ""
     @State private var startAdding = false
@@ -66,11 +68,14 @@ struct RemindersHome: View {
                     }
                     .background(Color(.systemGroupedBackground))
                     .safeAreaInset(edge: .bottom, alignment: .trailing) {
-                        HStack {
-                            VoiceButton(action: voice)
-                            NewReminderButton {
-                                startAdding = true
-                                path = [.today]
+                        VStack(alignment: .trailing, spacing: 8) {
+                            VoiceInlineFeedback(voice: voice)
+                            HStack {
+                                ReminderVoiceHold(voice: voice, actions: voiceActions, activeOwner: voiceHoldOwner)
+                                NewReminderButton {
+                                    startAdding = true
+                                    path = [.today]
+                                }
                             }
                         }
                     }
@@ -80,7 +85,8 @@ struct RemindersHome: View {
                         groups: sections((data.reminders + data.completed).filter {
                             $0.title.localizedCaseInsensitiveContains(query)
                         }) { $0.done ? "Completed" : "Open" },
-                        data: data, send: send, openNote: openNote, canAdd: false, startAdding: .constant(false), voice: voice
+                        data: data, send: send, openNote: openNote, canAdd: false, startAdding: .constant(false),
+                        voice: voice, voiceActions: voiceActions, voiceHoldOwner: voiceHoldOwner
                     )
                 }
             }
@@ -93,11 +99,17 @@ struct RemindersHome: View {
                 path = [.today]
             }
             .navigationTitle("Reminders")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    VoiceSettingsButton(action: voiceActions.openSettings)
+                }
+            }
             .navigationDestination(for: SmartList.self) { list in
                 ReminderListView(
                     title: (list.title, list.color),
                     groups: list.rows(data),
-                    data: data, send: send, openNote: openNote, canAdd: list != .completed, startAdding: $startAdding, voice: voice
+                    data: data, send: send, openNote: openNote, canAdd: list != .completed, startAdding: $startAdding,
+                    voice: voice, voiceActions: voiceActions, voiceHoldOwner: voiceHoldOwner
                 )
             }
         }
@@ -158,7 +170,9 @@ private struct ReminderListView: View {
     let openNote: @MainActor (String) -> Void
     let canAdd: Bool
     @Binding var startAdding: Bool
-    let voice: @MainActor () -> Void
+    @ObservedObject var voice: VoiceCapture
+    let voiceActions: VoiceActions
+    let voiceHoldOwner: UUID?
 
     @FocusState private var focus: Focus?
     @State private var adding = false
@@ -206,6 +220,9 @@ private struct ReminderListView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                VoiceSettingsButton(action: voiceActions.openSettings)
+            }
             if focus != nil {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { focus = nil }
@@ -214,15 +231,18 @@ private struct ReminderListView: View {
             }
         }
         .safeAreaInset(edge: .bottom, alignment: .trailing) {
-            if adding {
-                composer
-            } else if canAdd && focus == nil {
-                HStack {
-                    VoiceButton(action: voice)
-                    NewReminderButton { adding = true }
+            VStack(alignment: .trailing, spacing: 8) {
+                VoiceInlineFeedback(voice: voice)
+                if adding {
+                    composer
+                } else if canAdd && focus == nil {
+                    HStack {
+                        ReminderVoiceHold(voice: voice, actions: voiceActions, activeOwner: voiceHoldOwner)
+                        NewReminderButton { adding = true }
+                    }
+                } else if focus == nil {
+                    ReminderVoiceHold(voice: voice, actions: voiceActions, activeOwner: voiceHoldOwner)
                 }
-            } else if focus == nil {
-                VoiceButton(action: voice)
             }
         }
         .sheet(item: $details) { reminder in
@@ -492,5 +512,33 @@ private struct ReminderDetails: View {
             due: scheduled ? (date.timeIntervalSince1970 * 1000).rounded() : nil,
             repeat: scheduled && !repeats.isEmpty ? repeats : nil
         ))
+    }
+}
+
+
+private struct ReminderVoiceHold: View {
+    @ObservedObject var voice: VoiceCapture
+    let actions: VoiceActions
+    let activeOwner: UUID?
+    @State private var owner = UUID()
+
+    private var isHolding: Bool { activeOwner == owner }
+
+    var body: some View {
+        VoiceHoldButton(
+            accessibilityLabel: "Hold to record a reminder",
+            canStart: voice.draft == nil && !voice.busy && !isHolding,
+            isActive: isHolding,
+            begin: { actions.begin(owner, .reminder, nil) },
+            end: { actions.end(owner) },
+            cancel: { actions.cancel(owner) },
+            accessibleToggle: {
+                if isHolding {
+                    actions.end(owner)
+                } else {
+                    _ = actions.begin(owner, .reminder, nil)
+                }
+            }
+        )
     }
 }

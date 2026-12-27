@@ -1,4 +1,5 @@
 import Combine
+import AVFAudio
 import Foundation
 
 @MainActor
@@ -25,12 +26,14 @@ final class VoiceCapture: ObservableObject {
     private var releaseTask: Task<Void, Never>?
     private var generation = VoiceGeneration()
     private var work: (token: Int, kind: Work, started: ContinuousClock.Instant)?
+    private var interruptedToken: Int?
 
     private init() {
         do {
             draft = try store.read()
-            if var recovered = draft, recovered.phase == .recording {
-                recovered.phase = .failed
+            if var recovered = draft,
+               recovered.submission == .holding || (recovered.phase == .recording && recovered.submission != .released) {
+                recovered.interruptHold()
                 try store.update(recovered)
                 draft = recovered
                 status = "Recording was interrupted. Retry transcription or discard the draft."
@@ -47,8 +50,14 @@ final class VoiceCapture: ObservableObject {
 
     var isRecording: Bool { recorder.isRecording }
     var modelCached: Bool { HexVoiceTranscriber.modelIsCached }
+    var needsSetup: Bool { !modelCached || !microphoneReady }
+    var microphoneReady: Bool { AVAudioApplication.shared.recordPermission == .granted }
 
     func open(_ destination: VoiceDestination, target: VoiceNoteTarget? = nil) {
+        open(destination, target: target, automatic: false)
+    }
+
+    private func open(_ destination: VoiceDestination, target: VoiceNoteTarget?, automatic: Bool) {
         reconcile()
         guard error.isEmpty, draft == nil else { return }
         do {
@@ -62,7 +71,7 @@ final class VoiceCapture: ObservableObject {
                 error = "A previous voice capture needs recovery before starting another."
                 return
             }
-            let value = VoiceDraft.make(id: newID(), destination: destination, target: target)
+            let value = VoiceDraft.make(id: newID(), destination: destination, target: target, automatic: automatic)
             try store.create(value)
             draft = value
             status = ""
@@ -72,13 +81,16 @@ final class VoiceCapture: ObservableObject {
     }
 
     func prepare() {
-        guard draft != nil, !busy else { return }
+        prepare(allowDownload: !modelCached, resumeCapture: false)
+    }
+
+    private func prepare(allowDownload: Bool, resumeCapture: Bool, retryDraftID: String? = nil) {
+        guard !busy, !isRecording else { return }
         let token = generation.advance()
         busy = true
         error = ""
         beginWork(.setup, token: token)
         downloading = false
-        let allowDownload = !modelCached
         status = allowDownload ? "Downloading the on-device English model. This can take time and storage." : "Preparing the on-device model."
         let cleanup = releaseTask
         job = Task { [self] in
@@ -104,19 +116,125 @@ final class VoiceCapture: ObservableObject {
                 downloading = false
                 prepared = true
                 busy = false
-                status = "Model ready. Tap Record when you are ready."
+                status = "Model ready."
+                if let retryDraftID {
+                    if draft?.id == retryDraftID { transcribe() }
+                } else if resumeCapture || draft?.shouldResumeAutomatically == true {
+                    resumeReleased()
+                }
             } catch {
                 guard generation.accepts(token) else { return }
                 finishWork(token: token, outcome: Task.isCancelled || (error as? HexVoiceError) == .cancelled ? .cancelled : .failed)
                 downloading = false
                 busy = false
+                if draft?.submission == .released {
+                    fail("The recording is kept for recovery.", preventAutomaticRetry: true)
+                }
                 self.error = (error as? HexVoiceError)?.errorDescription ?? "The voice model could not be prepared. Try again."
             }
         }
     }
 
+    func requestMicrophoneAccess() {
+        guard !busy, !isRecording else { return }
+        let token = generation.advance()
+        busy = true
+        error = ""
+        job = Task {
+            guard generation.accepts(token), !Task.isCancelled else { return }
+            let granted = await withCheckedContinuation { continuation in
+                AVAudioApplication.requestRecordPermission { continuation.resume(returning: $0) }
+            }
+            guard generation.accepts(token) else { return }
+            busy = false
+            objectWillChange.send()
+            if !granted { error = HexVoiceError.microphonePermissionDenied.errorDescription ?? "Microphone access is off." }
+        }
+    }
+
+    func beginHold(_ destination: VoiceDestination, target: VoiceNoteTarget? = nil) {
+        guard !busy, !isRecording else { return }
+        reconcile()
+        guard !busy, draft == nil else { return }
+        guard modelCached else {
+            error = "Set up the English voice model in Voice Settings first."
+            return
+        }
+        guard microphoneReady else {
+            error = "Enable microphone access in Voice Settings first."
+            return
+        }
+        error = ""
+        open(destination, target: target, automatic: true)
+        guard draft?.submission == .holding else { return }
+        record()
+    }
+
+    func endHold() {
+        guard var value = draft, value.submission == .holding, value.phase == .recording else { return }
+        guard recorder.isRecording else {
+            cancelHold()
+            return
+        }
+        do {
+            guard value.releaseHold() else { return }
+            try store.update(value)
+            draft = value
+            busy = true
+            status = "Finishing recording."
+            recorder.stop()
+        } catch {
+            recorder.cancel()
+            busy = false
+            fail("The recording is kept for recovery.")
+            self.error = "The release could not be saved. The recording was not submitted."
+        }
+    }
+
+    func cancelHold() {
+        guard draft?.submission == .holding else { return }
+        _ = generation.advance()
+        job?.cancel()
+        recorder.cancel()
+        busy = false
+        if var value = draft {
+            if value.isEmptyAutomaticHold {
+                do {
+                    if try discardEmptyDraft(value) { return }
+                } catch {
+                    self.error = "The voice draft needs recovery. Existing data has been kept."
+                    return
+                }
+            }
+            value.interruptHold()
+            do {
+                try store.update(value)
+                draft = value
+                status = "Recording stopped. The draft is kept."
+            } catch {
+                self.error = "The draft could not be updated. It has been kept."
+            }
+        }
+    }
+
+    private func discardEmptyDraft(_ value: VoiceDraft) throws -> Bool {
+        guard value.isEmptyAutomaticHold || value.isEmptyLegacySetup else { return false }
+        guard try store.read() == value else { throw VoiceDraftError.mismatch }
+        guard !(try CaptureInbox.pending()).contains(where: { $0.id == value.id }) else {
+            throw VoiceDraftError.mismatch
+        }
+        guard try store.audioIsAbsent(value) else { return false }
+        try CaptureInbox.addVoiceDiscardReceipt(value.id)
+        try store.clearAfterReceipt(value.id)
+        draft = nil
+        try CaptureInbox.consumeVoiceReceipt(value.id)
+        status = ""
+        error = ""
+        return true
+    }
+
     func record() {
-        guard prepared, !busy, var value = draft, !hasAudio,
+        guard (prepared || draft?.submission == .holding), !busy, var value = draft, !hasAudio,
               value.phase == .ready || value.phase == .failed else { return }
         let token = generation.advance()
         do {
@@ -124,21 +242,22 @@ final class VoiceCapture: ObservableObject {
             try store.update(value)
             draft = value
             let url = try store.audioURL(value)
-            recorder.onFinished = { [weak self] finished, _ in
-                Task { @MainActor in self?.finishedRecording(finished, token: token) }
+            interruptedToken = nil
+            recorder.onFinished = { [weak self] finished, success in
+                Task { @MainActor in self?.finishedRecording(finished, success: success, token: token) }
             }
             recorder.onInterruption = { [weak self] in
-                Task { @MainActor in
-                    guard let self, self.generation.accepts(token) else { return }
-                    self.status = "Recording interrupted."
-                    self.recorder.stop()
-                }
+                self?.interruptedToken = token
             }
             busy = true
             error = ""
             status = "Starting microphone."
             job = Task {
                 do {
+                    guard generation.accepts(token), !Task.isCancelled else { return }
+                    if value.submission == .holding, !microphoneReady {
+                        throw HexVoiceError.microphonePermissionDenied
+                    }
                     try await recorder.start(at: url, maxDuration: 60)
                     guard generation.accepts(token), !Task.isCancelled else {
                         return
@@ -166,17 +285,72 @@ final class VoiceCapture: ObservableObject {
         recorder.stop()
     }
 
-    private func finishedRecording(_ url: URL, token: Int) {
-        guard generation.accepts(token), let value = draft, value.phase == .recording,
+    private func finishedRecording(_ url: URL, success: Bool, token: Int) {
+        guard generation.accepts(token), var value = draft, value.phase == .recording,
               let expected = try? store.audioURL(value), expected == url else { return }
         busy = false
+        if interruptedToken == token || !success {
+            value.interruptHold()
+            do {
+                try store.update(value)
+                draft = value
+                status = "Recording interrupted. The draft is kept."
+            } catch {
+                self.error = "The voice draft could not be updated. It has been kept."
+            }
+            return
+        }
+        if value.submission != nil {
+            do {
+                if value.submission == .holding {
+                    guard value.releaseHold() else { return }
+                    try store.update(value)
+                    draft = value
+                }
+                resumeReleased()
+            } catch {
+                self.error = "The recording is kept, but release could not be saved."
+            }
+            return
+        }
         fail("Recording is saved. Retry transcription if needed.")
         transcribe()
     }
 
+    private func resumeReleased() {
+        guard !busy, let value = draft, value.shouldResumeAutomatically else { return }
+        if value.phase == .review {
+            error = ""
+            save()
+            return
+        }
+        guard value.phase == .recording || value.phase == .failed else { return }
+        guard hasAudio else {
+            error = "The released recording could not be found. The draft is kept."
+            return
+        }
+        if !prepared {
+            guard modelCached else {
+                error = "Set up the English voice model in Voice Settings to recover this recording."
+                return
+            }
+            prepare(allowDownload: false, resumeCapture: true)
+            return
+        }
+        transcribe()
+    }
+
     func transcribe() {
-        guard prepared, !busy, let value = draft, hasAudio,
+        guard !busy, let value = draft, hasAudio,
               value.phase == .failed || value.phase == .recording else { return }
+        guard prepared else {
+            guard modelCached else {
+                error = "Set up the English voice model in Voice Settings to recover this recording."
+                return
+            }
+            prepare(allowDownload: false, resumeCapture: false, retryDraftID: value.id)
+            return
+        }
         let token = generation.advance()
         guard let url = try? store.audioURL(value) else {
             error = "The recording could not be found."
@@ -197,13 +371,18 @@ final class VoiceCapture: ObservableObject {
                 draft = current
                 finishWork(token: token, outcome: .succeeded)
                 busy = false
-                status = "Review the transcript before saving."
+                if current.submission == .released {
+                    status = "Saving."
+                    save()
+                } else {
+                    status = "Review the transcript before saving."
+                }
             } catch {
                 guard generation.accepts(token) else { return }
                 finishWork(token: token, outcome: Task.isCancelled || (error as? HexVoiceError) == .cancelled ? .cancelled : .failed)
                 busy = false
                 let detail = (error as? HexVoiceError)?.errorDescription ?? "Transcription failed."
-                fail("\(detail) The recording is kept for retry.")
+                fail("\(detail) The recording is kept for retry.", preventAutomaticRetry: true)
             }
         }
     }
@@ -295,6 +474,18 @@ final class VoiceCapture: ObservableObject {
                         draft = queued
                         if value.phase != .queued { try store.update(queued) }
                         status = "Saving. The draft stays here until the save is verified."
+                    } else {
+                        var recovered = value
+                        if recovered.recoverStoppedRecording(hasError: !error.isEmpty, busy: busy, isRecording: isRecording) {
+                            try store.update(recovered)
+                            draft = recovered
+                            status = "Recording stopped. The draft is kept for recovery."
+                            error = ""
+                        } else if value.isEmptyLegacySetup, try discardEmptyDraft(value) {
+                            return
+                        } else if value.submission == .released {
+                            resumeReleased()
+                        }
                     }
                     return
                 }
@@ -315,6 +506,7 @@ final class VoiceCapture: ObservableObject {
     }
 
     func suspend() {
+        if draft?.submission == .holding { cancelHold() }
         if let work { finishWork(token: work.token, outcome: .cancelled) }
         _ = generation.advance()
         job?.cancel()
@@ -350,8 +542,9 @@ final class VoiceCapture: ObservableObject {
         }
     }
 
-    private func fail(_ message: String) {
+    private func fail(_ message: String, preventAutomaticRetry: Bool = false) {
         guard var value = draft else { return }
+        if value.submission == .holding || preventAutomaticRetry { value.submission = nil }
         value.phase = .failed
         do {
             try store.update(value)

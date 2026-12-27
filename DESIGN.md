@@ -45,10 +45,13 @@ Defined in `ui/src/styles/shell.css` on `:root`.
 `mobile/ios/` uses SwiftUI, not the dashboard's CSS tokens. Preserve system text,
 SF Symbols, semantic surfaces, blue reminder controls and yellow note controls.
 
-Voice capture lives in a native sheet beside the existing capture actions.
-Show one next step: download the English model, record, review the transcript,
-then save. Recording does not start during setup. Stop and Save are separate.
+Voice capture is a direct hold gesture beside the existing capture actions.
+Hold to record; release to transcribe and create in the current screen's context.
+Do not put transcript review, destination selection or Save in the normal path.
+Model download, microphone permission and notices belong on Voice Settings,
+separate from capture.
 
-Keep pending saves, verified saves and conflicts distinct. A conflict keeps the
-transcript selectable; discarding a draft requires confirmation. Use system
+Keep pending saves, verified saves and conflicts distinct. Use a recovery sheet
+only for retained input that needs attention. A conflict keeps the transcript
+selectable; discarding a draft requires confirmation. Use system
 scrolling and Dynamic Type rather than shrinking text to fit.

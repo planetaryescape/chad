@@ -2,20 +2,27 @@
 
 A single-user reminders and notes app. Data stays on the phone; it does not sync with chad yet.
 
+Cloudflare stores the shared Chad workspace, but phone-to-cloud sync is not wired
+up. It is not yet a backup of this phone's reminders and notes.
+
 - `src/` is state, rules and what each screen shows, in TypeScript with Effect SwiftUI.
 - `ios/` is what only Swift can do: the screens (modelled on Reminders and Notes), the storage file and the nagging notifications.
 
-Voice capture is an explicit, on-device English workflow using Hex and Parakeet.
-The first setup downloads a large model only after the owner chooses Download
-Model. Recording starts only after tapping Record, stops after at most 60 seconds,
-and produces a final transcript for editing before saving as a reminder or a new
-note. There is no live transcript, Apple Speech fallback or cloud transcription.
-The About Voice sheet contains the bundled notices.
+Voice capture uses on-device English transcription through Hex and Parakeet.
+After one-time setup, hold the microphone to speak and release to create a
+reminder on Reminders screens or a note on Notes screens. Normal capture has no
+transcript review or Save step. Recording stops after at most 60 seconds.
+
+Voice Settings owns model download, microphone permission and bundled notices.
+The model downloads only after an explicit setup action. Capture never downloads
+a model or silently switches to Apple Speech or cloud transcription.
 
 One pending voice draft and its recording survive interruption or restart.
 Recordings are excluded from system backup and kept until the canonical save and
 capture receipt are verified, or the owner explicitly discards the draft.
 If cleanup fails after a save, the durable receipt permits cleanup to be retried.
+Interrupted or failed input remains recoverable; older manual-review drafts do
+not become automatic submissions after an update.
 Pending captures replay by stable ID without overwriting an existing reminder or
 note. Dictation from a note editor appends only if the note still matches the
 captured text; a changed or deleted note keeps a read-only transcript that can be

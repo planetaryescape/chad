@@ -1,5 +1,6 @@
 import EffectSwiftUI
 import SwiftUI
+import UIKit
 
 struct Reminder: Decodable, Identifiable, Equatable {
     let id: String
@@ -51,6 +52,7 @@ struct AppEvent: Encodable {
     var until: String?
     var due: Double?
     var `repeat`: String?
+    var onlyIfEmpty: Bool?
 }
 
 typealias Send = @MainActor (AppEvent) -> Void
@@ -84,6 +86,17 @@ func sections(_ reminders: [Reminder], by key: (Reminder) -> String) -> [(name: 
 
 private enum Tab: Hashable { case reminders, notes }
 
+private enum VoiceSheet: String, Identifiable, Equatable {
+    case settings, recovery
+    var id: String { rawValue }
+}
+
+private struct VoiceHoldSession: Equatable {
+    let owner: UUID
+    let draftID: String
+    let context: VoiceHoldContext
+}
+
 private struct RootView: View {
     let data: AppData
     let send: Send
@@ -91,30 +104,56 @@ private struct RootView: View {
     @State private var notesPath: [String] = []
     @State private var compose = false
     @StateObject private var voice = VoiceCapture.shared
-    @State private var showingVoice = false
+    @State private var activeSheet: VoiceSheet?
+    @State private var voiceHold: VoiceHoldSession?
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView(selection: $tab) {
             SwiftUI.Tab("Reminders", systemImage: "list.bullet", value: Tab.reminders) {
-                RemindersHome(data: data, send: send, openNote: openNote, compose: $compose, voice: { openVoice(.reminder) })
+                RemindersHome(
+                    data: data,
+                    send: send,
+                    openNote: openNote,
+                    compose: $compose,
+                    voice: voice,
+                    voiceActions: voiceActions,
+                    voiceHoldOwner: voiceHold?.owner
+                )
                     .tint(.blue)
             }
             SwiftUI.Tab("Notes", systemImage: "note.text", value: Tab.notes) {
-                NotesHome(data: data, send: send, path: $notesPath, voice: { openVoice(.note) }, appendVoice: { target in
-                    voice.open(.appendToNote, target: target)
-                    showingVoice = true
-                })
+                NotesHome(
+                    data: data,
+                    send: send,
+                    path: $notesPath,
+                    voice: voice,
+                    voiceActions: voiceActions,
+                    voiceHoldOwner: voiceHold?.owner
+                )
                     .tint(.notesYellow)
             }
         }
-        .sheet(isPresented: $showingVoice) {
-            VoiceComposer(voice: voice, storeError: data.error, canReload: data.canReloadVoice) {
-                send(AppEvent(_tag: "ReloadVoice"))
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .settings:
+                VoiceSettings(voice: voice)
+            case .recovery:
+                VoiceComposer(
+                    voice: voice,
+                    storeError: data.error,
+                    canReload: data.canReloadVoice,
+                    reload: { send(AppEvent(_tag: "ReloadVoice")) },
+                    openSettings: { activeSheet = .settings }
+                )
             }
         }
         .onChange(of: data.loaded, initial: true) { capture() }
         .onChange(of: data.captureRetry) { capture() }
         .onReceive(NotificationCenter.default.publisher(for: CaptureInbox.changed)) { _ in capture() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            cancelActiveVoice()
+        }
         .onChange(of: data.error, initial: true) { _, error in
             if !error.isEmpty {
                 let save = error.hasPrefix("Not saved") || error.hasPrefix("Saved, but")
@@ -125,9 +164,47 @@ private struct RootView: View {
             Telemetry.gauge("reminders.open", data.reminders.count)
             Telemetry.gauge("reminders.overdue", data.reminders.filter(\.late).count)
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background {
+                cancelActiveVoice()
+                voice.suspend()
+            } else if phase == .active {
+                capture()
+            }
+        }
+        .onChange(of: tab) { _, _ in cancelActiveVoice() }
+        .onChange(of: activeSheet) { _, sheet in
+            if sheet != nil { cancelActiveVoice() }
+        }
+        .onChange(of: voice.isRecording) { _, recording in
+            if recording {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            }
+        }
+        .onChange(of: voice.draft) { _, _ in
+            clearFinishedHold()
+        }
+        .onChange(of: voice.error) { _, _ in clearFinishedHold() }
+        .onChange(of: voice.status) { _, status in
+            if status.hasPrefix("Saved") {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+        }
         .overlay(alignment: .top) {
-            if !data.error.isEmpty {
-                Text(data.error).font(.footnote).padding(8).background(.red.opacity(0.9), in: .capsule)
+            VStack(spacing: 6) {
+                if !data.error.isEmpty {
+                    Text(data.error).font(.footnote).padding(8).background(.red.opacity(0.9), in: .capsule)
+                }
+                if let recoveryLabel {
+                    Button { activeSheet = .recovery } label: {
+                        Label(recoveryLabel, systemImage: "exclamationmark.circle.fill")
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(.thinMaterial, in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
@@ -164,9 +241,104 @@ private struct RootView: View {
         }
     }
 
-    private func openVoice(_ destination: VoiceDestination) {
-        voice.open(destination)
-        showingVoice = true
+    private var voiceActions: VoiceActions {
+        VoiceActions(
+            begin: { owner, destination, target in beginVoice(owner, destination, target: target) },
+            end: { owner in endVoice(owner) },
+            cancel: { owner in cancelVoice(owner) },
+            openSettings: { activeSheet = .settings }
+        )
+    }
+
+    private var recoveryLabel: String? {
+        guard voiceHold == nil, !voice.isRecording else { return nil }
+        guard let draft = voice.draft else {
+            if noDraftNeedsSettings || noDraftSetupMessage { return nil }
+            return voice.error.isEmpty ? nil : "Voice needs recovery"
+        }
+        switch draft.phase {
+        case .conflict:
+            return "Voice draft could not be saved"
+        case .review:
+            return "Legacy voice draft needs attention"
+        case .failed:
+            return "Voice recording needs recovery"
+        case .ready:
+            return "Voice draft needs recovery"
+        case .queued:
+            return voice.error.isEmpty && data.error.isEmpty ? nil : "Voice save needs attention"
+        case .recording:
+            return voice.error.isEmpty ? nil : "Voice recording needs recovery"
+        }
+    }
+
+    private var noDraftNeedsSettings: Bool {
+        voice.needsSetup || voice.busy || !voice.microphoneReady
+    }
+
+    private var noDraftSetupMessage: Bool {
+        let message = voice.error.lowercased()
+        return message.contains("speech model")
+            || message.contains("voice model")
+            || message.contains("microphone")
+            || message.contains("voice settings")
+    }
+
+    @MainActor private func beginVoice(_ owner: UUID, _ destination: VoiceDestination, target: VoiceNoteTarget?) -> Bool {
+        guard voiceHold == nil else { return false }
+        guard voice.draft == nil else {
+            activeSheet = .recovery
+            return false
+        }
+        if noDraftNeedsSettings {
+            activeSheet = .settings
+            return false
+        }
+        voice.beginHold(destination, target: target)
+        guard let draft = voice.draft, draft.submission == .holding, draft.phase == .recording,
+              voice.busy || voice.isRecording else {
+            return false
+        }
+        voiceHold = VoiceHoldSession(
+            owner: owner,
+            draftID: draft.id,
+            context: holdContext(destination, target: target)
+        )
+        return true
+    }
+
+    @MainActor private func endVoice(_ owner: UUID) {
+        guard let hold = voiceHold, hold.owner == owner else { return }
+        voiceHold = nil
+        voice.endHold()
+    }
+
+    @MainActor private func clearFinishedHold() {
+        guard let hold = voiceHold else { return }
+        if voice.draft?.id != hold.draftID || voice.draft?.submission != .holding ||
+            (!voice.error.isEmpty && !voice.busy && !voice.isRecording) {
+            voiceHold = nil
+        }
+    }
+
+    @MainActor private func cancelVoice(_ owner: UUID) {
+        guard let hold = voiceHold, hold.owner == owner else { return }
+        voiceHold = nil
+        voice.cancelHold()
+    }
+
+    @MainActor private func cancelActiveVoice() {
+        guard voiceHold != nil else { return }
+        voiceHold = nil
+        voice.cancelHold()
+    }
+
+    private func holdContext(_ destination: VoiceDestination, target: VoiceNoteTarget?) -> VoiceHoldContext {
+        switch destination {
+        case .reminder: .reminder
+        case .note: .note
+        case .appendToNote: .append(noteID: target?.id ?? "")
+        }
     }
 
     private func openNote(_ id: String) {

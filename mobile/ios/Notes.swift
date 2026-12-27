@@ -12,8 +12,9 @@ struct NotesHome: View {
     let data: AppData
     let send: Send
     @Binding var path: [String]
-    let voice: @MainActor () -> Void
-    let appendVoice: @MainActor (VoiceNoteTarget) -> Void
+    @ObservedObject var voice: VoiceCapture
+    let voiceActions: VoiceActions
+    let voiceHoldOwner: UUID?
     @State private var query = ""
 
     private var matches: [Note] {
@@ -52,24 +53,39 @@ struct NotesHome: View {
             .navigationTitle("Notes")
             .navigationSubtitle("\(data.notes.count) Notes")
             .safeAreaInset(edge: .bottom) { bottomBar }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    VoiceSettingsButton(action: voiceActions.openSettings)
+                }
+            }
             .navigationDestination(for: String.self) { id in
-                NoteEditor(id: id, data: data, send: send, appendVoice: appendVoice)
+                NoteEditor(
+                    id: id,
+                    data: data,
+                    send: send,
+                    voice: voice,
+                    voiceActions: voiceActions,
+                    voiceHoldOwner: voiceHoldOwner
+                )
             }
         }
     }
 
     private var bottomBar: some View {
-        HStack {
-            Spacer()
-            VoiceButton(action: voice)
-            Button("New Note", systemImage: "square.and.pencil") {
-                let id = newID()
-                send(AppEvent(_tag: "AddNote", id: id))
-                path = [id]
+        VStack(alignment: .trailing, spacing: 8) {
+            VoiceInlineFeedback(voice: voice)
+            HStack {
+                Spacer()
+                NoteVoiceHold(voice: voice, actions: voiceActions, activeOwner: voiceHoldOwner)
+                Button("New Note", systemImage: "square.and.pencil") {
+                    let id = newID()
+                    send(AppEvent(_tag: "AddNote", id: id))
+                    path = [id]
+                }
+                .labelStyle(.iconOnly)
+                .font(.title2)
+                .buttonStyle(.glass)
             }
-            .labelStyle(.iconOnly)
-            .font(.title2)
-            .buttonStyle(.glass)
         }
         .padding(.horizontal)
         .padding(.bottom, 8)
@@ -102,16 +118,32 @@ private struct NoteEditor: View {
     let id: String
     let data: AppData
     let send: Send
-    let appendVoice: @MainActor (VoiceNoteTarget) -> Void
+    @ObservedObject var voice: VoiceCapture
+    let voiceActions: VoiceActions
+    let voiceHoldOwner: UUID?
     @State private var title = ""
     @State private var text = ""
     @State private var loaded = false
     @State private var saved = ["", ""]
-    @State private var movingToVoice = false
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
 
     private var note: Note? { data.notes.first { $0.id == id } }
+    private var appendInProgress: Bool {
+        guard let draft = voice.draft,
+              draft.destination == .appendToNote,
+              draft.target?.id == id,
+              draft.phase != .conflict
+        else { return false }
+        switch draft.phase {
+        case .recording, .queued:
+            return true
+        case .ready, .review:
+            return draft.submission != nil
+        case .conflict, .failed:
+            return false
+        }
+    }
     private var linked: [Reminder] { data.reminders.filter { $0.noteId == id } }
     private var linkable: [Reminder] { Array(data.reminders.filter { $0.noteId == nil }.prefix(15)) }
 
@@ -120,23 +152,32 @@ private struct NoteEditor: View {
             TextField("Title", text: $title, axis: .vertical)
                 .font(.title.bold())
                 .focused($focus, equals: .title)
+                .disabled(appendInProgress)
                 .padding(.horizontal)
             ForEach(linked) { reminder in chip(reminder) }
             TextEditor(text: $text)
                 .focused($focus, equals: .body)
+                .disabled(appendInProgress)
                 .padding(.horizontal, 11)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .safeAreaInset(edge: .bottom, alignment: .trailing) {
+            VoiceInlineFeedback(voice: voice)
+                .padding(.trailing, 16)
+                .padding(.bottom, 8)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("Dictate into Note", systemImage: "mic") {
-                    flush()
-                    let target = VoiceNoteTarget(id: id, title: title, body: text)
-                    movingToVoice = true
-                    dismiss()
-                    appendVoice(target)
-                }
+                NoteAppendVoiceHold(
+                    voice: voice,
+                    actions: voiceActions,
+                    activeOwner: voiceHoldOwner,
+                    target: {
+                        flush()
+                        return VoiceNoteTarget(id: id, title: title, body: text)
+                    }
+                )
                 Menu("Remind Me", systemImage: "bell") {
                     Section("Remind me about this note") {
                         ForEach(Slot.allCases, id: \.self) { slot in
@@ -166,7 +207,12 @@ private struct NoteEditor: View {
             }
         }
         .onAppear { load() }
-        .onChange(of: note) { load() }
+        .onChange(of: note) { previous, current in
+            refresh(previous: previous, current: current)
+        }
+        .onChange(of: appendInProgress) { _, active in
+            if active { focus = nil }
+        }
         .task(id: [title, text]) {
             try? await Task.sleep(for: .milliseconds(500))
             if !Task.isCancelled { flush() }
@@ -208,23 +254,92 @@ private struct NoteEditor: View {
         }
     }
 
+    private func refresh(previous: Note?, current: Note?) {
+        guard let current else { return }
+        guard loaded else {
+            load()
+            return
+        }
+        let local = [title, text]
+        let canonical = [current.title, current.body]
+        let matchesPrevious = previous.map { local == [$0.title, $0.body] } ?? false
+        guard matchesPrevious || local == canonical else { return }
+        title = current.title
+        text = current.body
+        saved = canonical
+    }
+
     private func flush() {
-        guard loaded, saved != [title, text] else { return }
+        guard !appendInProgress, loaded, saved != [title, text] else { return }
         let previous = saved
         saved = [title, text]
         send(AppEvent(_tag: "EditNote", id: id, title: title, body: text, expectedTitle: previous[0], expectedBody: previous[1]))
     }
 
     private func leave() {
-        guard loaded else { return }
-        if movingToVoice {
-            flush()
-            return
-        }
+        guard loaded, !appendInProgress else { return }
         if title.isEmpty && text.isEmpty {
-            send(AppEvent(_tag: "DeleteNote", id: id))
+            send(AppEvent(_tag: "DeleteNote", id: id, onlyIfEmpty: true))
         } else {
             flush()
         }
+    }
+}
+
+
+private struct NoteVoiceHold: View {
+    @ObservedObject var voice: VoiceCapture
+    let actions: VoiceActions
+    let activeOwner: UUID?
+    @State private var owner = UUID()
+
+    private var isHolding: Bool { activeOwner == owner }
+
+    var body: some View {
+        VoiceHoldButton(
+            accessibilityLabel: "Hold to record a note",
+            canStart: voice.draft == nil && !voice.busy && !isHolding,
+            isActive: isHolding,
+            begin: { actions.begin(owner, .note, nil) },
+            end: { actions.end(owner) },
+            cancel: { actions.cancel(owner) },
+            accessibleToggle: {
+                if isHolding {
+                    actions.end(owner)
+                } else {
+                    _ = actions.begin(owner, .note, nil)
+                }
+            }
+        )
+    }
+}
+
+private struct NoteAppendVoiceHold: View {
+    @ObservedObject var voice: VoiceCapture
+    let actions: VoiceActions
+    let activeOwner: UUID?
+    let target: @MainActor () -> VoiceNoteTarget
+    @State private var owner = UUID()
+
+    private var isHolding: Bool { activeOwner == owner }
+
+    var body: some View {
+        VoiceHoldButton(
+            accessibilityLabel: "Hold to append to this note",
+            canStart: voice.draft == nil && !voice.busy && !isHolding,
+            isActive: isHolding,
+            begin: {
+                actions.begin(owner, .appendToNote, target())
+            },
+            end: { actions.end(owner) },
+            cancel: { actions.cancel(owner) },
+            accessibleToggle: {
+                if isHolding {
+                    actions.end(owner)
+                } else {
+                    _ = actions.begin(owner, .appendToNote, target())
+                }
+            }
+        )
     }
 }
