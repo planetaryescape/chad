@@ -1,0 +1,30 @@
+name: Chad
+options:
+  bundleIdPrefix: dev.planetaryescape
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  EffectSwiftUI:
+    url: https://github.com/tanvesh01/effect-swiftui.git
+    exactVersion: 0.8.5
+targets:
+  Chad:
+    type: application
+    platform: iOS
+    sources:
+      - ios
+      - path: build/app.js
+        buildPhase: resources
+    dependencies:
+      - package: EffectSwiftUI
+        product: EffectSwiftUI
+    info:
+      path: build/Info.plist
+      properties:
+        CFBundleDisplayName: chad
+        UILaunchScreen: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.planetaryescape.chad
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic

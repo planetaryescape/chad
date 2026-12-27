@@ -1,0 +1,104 @@
+import EffectSwiftUI
+import Foundation
+import SwiftUI
+
+enum StoreFile {
+    static let changed = Notification.Name("chad.store.changed")
+    static let empty = #"{"items":[],"notes":[]}"#
+
+    static var url: URL {
+        URL.applicationSupportDirectory.appending(path: "store.json")
+    }
+
+    static func read() -> String {
+        guard FileManager.default.fileExists(atPath: url.path) else { return empty }
+        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    }
+
+    static func write(_ json: String) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(json.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    /// Applies a lock screen action while the Effect runtime may not be running.
+    /// Repeat handling mirrors `toggleDone` in src/domain.ts; change both together.
+    static func apply(_ action: Nags.Action, to id: String, now: Date = .now) {
+        guard var store = try? JSONSerialization.jsonObject(with: Data(read().utf8)) as? [String: Any],
+              var items = store["items"] as? [[String: Any]],
+              let index = items.firstIndex(where: { $0["id"] as? String == id }),
+              items[index]["doneAt"] is NSNull
+        else { return }
+        let millis = (now.timeIntervalSince1970 * 1000).rounded()
+        var item = items[index]
+        switch action {
+        case .done:
+            if let repeats = item["repeat"] as? String, let due = item["due"] as? Double {
+                var copy = item
+                copy["id"] = UUID().uuidString
+                copy["repeat"] = NSNull()
+                copy["doneAt"] = millis
+                items.append(copy)
+                let component: Calendar.Component = repeats == "daily" ? .day : repeats == "weekly" ? .weekOfYear : .month
+                let start = Date(timeIntervalSince1970: due / 1000)
+                var step = 1
+                var next = start
+                while next <= now, let date = Calendar.current.date(byAdding: component, value: step, to: start) {
+                    next = date
+                    step += 1
+                }
+                item["due"] = (next.timeIntervalSince1970 * 1000).rounded()
+            } else {
+                item["doneAt"] = millis
+            }
+        case .tenMinutes:
+            item["due"] = millis + 600_000
+        case .hour:
+            item["due"] = millis + 3_600_000
+        case .tomorrow:
+            let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: now) ?? now
+            let morning = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) ?? tomorrow
+            item["due"] = morning.timeIntervalSince1970 * 1000
+        }
+        items[index] = item
+        store["items"] = items
+        guard let data = try? JSONSerialization.data(withJSONObject: store) else { return }
+        try? write(String(decoding: data, as: UTF8.self))
+    }
+}
+
+enum StoreBridge {
+    private struct Props: Decodable {}
+    private struct Loaded: Encodable { let json: String }
+    private struct SaveInput: Decodable { let json: String }
+    private struct SaveOutput: Encodable { let saved: Bool }
+
+    private struct Bridge: View {
+        let emit: @MainActor (Loaded) -> Void
+        @Environment(\.scenePhase) private var phase
+
+        var body: some View {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .task { load() }
+                .onChange(of: phase) { _, next in
+                    if next == .active { load() }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: StoreFile.changed)) { _ in load() }
+        }
+
+        private func load() {
+            emit(Loaded(json: StoreFile.read()))
+        }
+    }
+
+    @MainActor static let registration = NativeViewRegistration(name: "StoreBridge") {
+        (_: Props, emit: @escaping @MainActor (Loaded) -> Void) in
+        Bridge(emit: emit)
+    }
+
+    @MainActor static let saveService = NativeServiceRegistration(name: "SaveStore") { (input: SaveInput) in
+        try StoreFile.write(input.json)
+        Nags.schedule(input.json)
+        return SaveOutput(saved: true)
+    }
+}

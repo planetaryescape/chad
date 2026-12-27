@@ -7,3 +7,5 @@ ui/node_modules
 ui/dist
 .agents/
 .impeccable/
+mobile/bun.lock
+mobile/build
