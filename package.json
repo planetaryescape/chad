@@ -65,7 +65,8 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json && tsdown && bun scripts/examples.ts",
-    "check": "bun run build && tsc --noEmit && oxlint && prettier --check .",
+    "typecheck": "effect-tsgo tsrs@7.1.0-rc.3 --noEmit",
+    "check": "bun run build && bun run typecheck && oxlint && prettier --check .",
     "test": "node scripts/local.ts",
     "test:image": "node scripts/image.ts",
     "vendor": "bun scripts/vendor.ts",

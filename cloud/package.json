@@ -15,7 +15,8 @@
     "node": "^26.0.0"
   },
   "scripts": {
-    "check": "tsc --noEmit && oxlint src test && prettier --check .",
+    "typecheck": "tsrs --noEmit",
+    "check": "bun run typecheck && oxlint src test && prettier --check .",
     "test": "vitest run",
     "migrations:generate": "drizzle-kit generate",
     "plan": "alchemy plan",
@@ -45,6 +46,7 @@
     "oxlint": "1.93.0",
     "prettier": "3.10.1",
     "rolldown": "1.2.16",
+    "tsrs": "7.1.0-rc.3",
     "tsx": "4.23.16",
     "typescript": "6.0.3",
     "vite": "8.4.4",
