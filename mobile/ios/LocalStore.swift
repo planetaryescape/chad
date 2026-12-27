@@ -76,12 +76,13 @@ final class LocalStore {
         guard !operationId.isEmpty else {
             throw LocalStoreError.invalidMutation("operationId must not be empty")
         }
+        let normalizedChanges = changes.map { $0.normalizedNumbers() }
         let envelope = try loadEnvelope()
         guard storeId == envelope.storeId else {
             throw LocalStoreError.storeMismatch(expected: envelope.storeId, received: storeId)
         }
         if let existing = envelope.operations.first(where: { $0.operationId == operationId }) {
-            guard existing.changes == changes else {
+            guard existing.changes == normalizedChanges else {
                 throw LocalStoreError.operationPayloadMismatch(operationId)
             }
             return .committed(CommitReceipt(
@@ -92,14 +93,14 @@ final class LocalStore {
             ))
         }
         if let existing = envelope.conflicts.first(where: { $0.operationId == operationId }) {
-            guard existing.changes == changes else {
+            guard existing.changes == normalizedChanges else {
                 throw LocalStoreError.operationPayloadMismatch(operationId)
             }
             return .conflict(existing)
         }
-        try LocalEnvelopeCodec.validateChanges(changes)
+        try LocalEnvelopeCodec.validateChanges(normalizedChanges)
 
-        let current = changes.map { change in
+        let current = normalizedChanges.map { change in
             let key = RecordKey(kind: change.kind, id: change.id)
             return ConflictRecord(
                 kind: change.kind,
@@ -108,14 +109,14 @@ final class LocalStore {
                 version: envelope.recordVersions[key] ?? 0
             )
         }
-        let overlaps = zip(changes, current).contains { change, currentRecord in
+        let overlaps = zip(normalizedChanges, current).contains { change, currentRecord in
             change.before != currentRecord.record || change.expectedVersion != currentRecord.version
         }
         if overlaps {
             let conflict = StoredConflict(
                 operationId: operationId,
                 timestamp: timestamp,
-                changes: changes,
+                changes: normalizedChanges,
                 current: current
             )
             var next = envelope
@@ -124,12 +125,12 @@ final class LocalStore {
             return .conflict(conflict)
         }
 
-        let store = try LocalEnvelopeCodec.apply(changes, to: envelope.store)
+        let store = try LocalEnvelopeCodec.apply(normalizedChanges, to: envelope.store)
         guard envelope.revision < Int.max else {
             throw LocalStoreError.revisionOverflow(current: envelope.revision)
         }
         var recordVersions = envelope.recordVersions
-        for (change, currentRecord) in zip(changes, current) {
+        for (change, currentRecord) in zip(normalizedChanges, current) {
             guard currentRecord.version < Int.max else {
                 throw LocalStoreError.recordVersionOverflow(
                     kind: change.kind,
@@ -144,7 +145,7 @@ final class LocalStore {
             operationId: operationId,
             committedRevision: revision,
             timestamp: timestamp,
-            changes: changes,
+            changes: normalizedChanges,
             sync: .pending,
             remoteReceipt: nil,
             acknowledgedAt: nil

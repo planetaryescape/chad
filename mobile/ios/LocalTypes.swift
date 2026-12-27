@@ -29,7 +29,7 @@ enum JSONValue: Equatable, Codable {
             return
         }
         if let value = try? container.decode(Double.self), value.isFinite {
-            self = JSONValue.number(value)
+            self = JSONValue.normalizedNumber(value)
             return
         }
         if let value = try? container.decode(String.self) {
@@ -69,8 +69,8 @@ enum JSONValue: Equatable, Codable {
         }
     }
 
-    private static func number(_ value: Double) -> JSONValue {
-        guard value.rounded() == value else { return .double(value) }
+    static func normalizedNumber(_ value: Double) -> JSONValue {
+        guard value.isFinite, value.rounded() == value else { return .double(value) }
         if value >= -9_223_372_036_854_775_808.0, value < 9_223_372_036_854_775_808.0 {
             return .int(Int64(value))
         }
@@ -106,6 +106,35 @@ extension JSONValue {
         default:
             return nil
         }
+    }
+
+    func normalizedNumbers() -> JSONValue {
+        switch self {
+        case .null, .bool(_), .int(_), .string(_):
+            return self
+        case let .uint(value):
+            if let signed = Int64(exactly: value) { return .int(signed) }
+            return self
+        case let .double(value):
+            return JSONValue.normalizedNumber(value)
+        case let .array(values):
+            return .array(values.map { $0.normalizedNumbers() })
+        case let .object(object):
+            return .object(object.mapValues { $0.normalizedNumbers() })
+        }
+    }
+}
+
+extension RecordChange {
+    func normalizedNumbers() -> RecordChange {
+        RecordChange(
+            kind: kind,
+            id: id,
+            before: before?.normalizedNumbers(),
+            after: after?.normalizedNumbers(),
+            expectedVersion: expectedVersion,
+            placement: placement
+        )
     }
 }
 

@@ -762,24 +762,36 @@ func testReplayAfterRestartAndPayloadMismatch() throws {
             kind: .item,
             id: "apple-item-1",
             before: original,
-            after: changing(original, ["title": .string("Call mom today")])
+            after: changing(original, [
+                "title": .string("Call mom today"),
+                "integralDouble": .double(1000.0),
+                "smallUInt": .uint(1),
+            ])
         )]
         let originalOutcome = try store.commit(storeId: "store-a", operationId: "op-1", timestamp: 100, changes: changes)
         guard case let .committed(originalReceipt) = originalOutcome else {
             throw LocalStoreTestFailure(description: "initial commit should succeed")
         }
+        let stateBeforeRestart = try store.state()
+        let persistedItem = record(stateBeforeRestart.store, id: "apple-item-1")
+        let persistedFields = persistedItem.flatMap(recordFields)
+        try expect(persistedFields?["integralDouble"] == .int(1000), "integral double persists as an integer")
+        try expect(persistedFields?["smallUInt"] == .int(1), "small uint persists as an integer")
+        try expect(stateBeforeRestart.operations.count == 1, "the first commit has one receipt")
 
         let restarted = try LocalStore(
             envelopeURL: envelope,
             legacyStoreURL: legacy,
             newStoreId: "unused"
         )
+        let stateAfterRestart = try restarted.state()
+        try expect(stateAfterRestart == stateBeforeRestart, "state survives restart unchanged after numeric normalization")
         let replay = try restarted.commit(storeId: "store-a", operationId: "op-1", timestamp: 101, changes: changes)
         guard case let .committed(replayedReceipt) = replay else {
             throw LocalStoreTestFailure(description: "replaying a committed operation should return its receipt")
         }
         try expect(replayedReceipt == originalReceipt, "replay returns the original revision and timestamp")
-        try expect(try restarted.state().revision == 1, "replay does not apply the change twice")
+        try expect(try restarted.state() == stateBeforeRestart, "numeric replay does not apply the change twice")
 
         let differentChanges = [RecordChange(
             kind: .item,
