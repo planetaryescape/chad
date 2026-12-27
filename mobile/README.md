@@ -56,7 +56,11 @@ advance their versions and the store revision together. An overlapping change
 writes a durable conflict with the proposal, current records and their versions,
 leaves canonical data unchanged and does not advance revision. Unrelated record
 changes can both commit. Reusing an operation ID with the same changes returns
-the original receipt or conflict; a different payload is rejected.
+the original receipt or conflict; a different payload is rejected. Commit
+normalizes JSON numbers before comparison and persistence so a disk round-trip
+does not change operation identity: integral doubles and integers fitting
+`Int64` become signed integers, while 64-bit integers are never converted through
+`Double`.
 
 `LocalStore.acknowledge(storeId:operationId:remoteReceipt:timestamp:)` updates only
 the named committed operation and only for the matching store ID. The remote
