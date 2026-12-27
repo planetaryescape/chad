@@ -101,7 +101,10 @@ private struct RootView: View {
         .onChange(of: data.loaded, initial: true) { capture() }
         .onReceive(NotificationCenter.default.publisher(for: CaptureInbox.changed)) { _ in capture() }
         .onChange(of: data.error, initial: true) { _, error in
-            if !error.isEmpty { Telemetry.failure(error.hasPrefix("Not saved") ? "app.save" : "app.load") }
+            if !error.isEmpty {
+                let save = error.hasPrefix("Not saved") || error.hasPrefix("Saved, but")
+                Telemetry.failure(save ? "app.save" : "app.load")
+            }
         }
         .onChange(of: data.reminders.count) {
             Telemetry.gauge("reminders.open", data.reminders.count)
@@ -116,13 +119,23 @@ private struct RootView: View {
 
     private func capture() {
         guard data.loaded else { return }
-        for text in CaptureInbox.take() {
-            tab = .reminders
-            if text.isEmpty {
-                compose = true
-            } else {
-                send(AppEvent(_tag: "Add", id: newID(), title: text, slot: Slot.next.rawValue))
+        do {
+            for capture in try CaptureInbox.pending() {
+                tab = .reminders
+                switch capture {
+                case .openComposer:
+                    compose = true
+                    do {
+                        try CaptureInbox.acknowledge(Set([capture.id]))
+                    } catch {
+                        Telemetry.failure("capture.ack", error)
+                    }
+                case let .reminder(id, text):
+                    send(AppEvent(_tag: "Add", id: id, title: text, slot: Slot.next.rawValue))
+                }
             }
+        } catch {
+            Telemetry.failure("capture.read", error)
         }
     }
 

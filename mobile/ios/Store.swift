@@ -3,14 +3,22 @@ import Foundation
 import SwiftUI
 
 enum StoreFile {
+    enum WriteError: Error { case unverified }
     static let changed = Notification.Name("chad.store.changed")
     static let empty = #"{"items":[],"notes":[]}"#
+    private static let lock = NSRecursiveLock()
 
     static var url: URL {
         URL.applicationSupportDirectory.appending(path: "store.json")
     }
 
     static func read() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return readUnlocked()
+    }
+
+    private static func readUnlocked() -> String {
         guard FileManager.default.fileExists(atPath: url.path) else { return empty }
         do {
             return try String(contentsOf: url, encoding: .utf8)
@@ -39,16 +47,35 @@ enum StoreFile {
         }
     }
 
-    static func write(_ json: String) throws {
+    @discardableResult
+    static func write(_ json: String) throws -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return try writeUnlocked(json)
+    }
+
+    private static func writeUnlocked(_ json: String) throws -> String {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         backUp()
         try Data(json.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let persisted = try String(contentsOf: url, encoding: .utf8)
+        guard persisted == json else { throw WriteError.unverified }
+        return persisted
+    }
+
+    static func itemIDs(in json: String) -> Set<String> {
+        guard let store = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let items = store["items"] as? [[String: Any]]
+        else { return [] }
+        return Set(items.compactMap { $0["id"] as? String })
     }
 
     /// Applies a lock screen action while the Effect runtime may not be running.
     /// Repeat handling mirrors `toggleDone` in src/domain.ts; change both together.
     static func apply(_ action: Nags.Action, to id: String, now: Date = .now) {
-        guard var store = try? JSONSerialization.jsonObject(with: Data(read().utf8)) as? [String: Any],
+        lock.lock()
+        defer { lock.unlock() }
+        guard var store = try? JSONSerialization.jsonObject(with: Data(readUnlocked().utf8)) as? [String: Any],
               var items = store["items"] as? [[String: Any]],
               let index = items.firstIndex(where: { $0["id"] as? String == id }),
               items[index]["doneAt"] is NSNull
@@ -91,7 +118,7 @@ enum StoreFile {
         store["items"] = items
         do {
             let data = try JSONSerialization.data(withJSONObject: store)
-            try write(String(decoding: data, as: UTF8.self))
+            _ = try writeUnlocked(String(decoding: data, as: UTF8.self))
         } catch {
             Telemetry.failure("store.apply", error)
         }
@@ -101,8 +128,17 @@ enum StoreFile {
 enum StoreBridge {
     private struct Props: Decodable {}
     private struct Loaded: Encodable { let json: String }
-    private struct SaveInput: Decodable { let json: String }
-    private struct SaveOutput: Encodable { let saved: Bool }
+    private struct SaveInput: Decodable {
+        let json: String
+        let saveId: Int
+    }
+    private struct SaveOutput: Encodable {
+        let saved: Bool
+        let saveId: Int
+        let captureIds: [String]
+    }
+    private struct AckInput: Decodable { let ids: [String] }
+    private struct AckOutput: Encodable { let acknowledged: Bool }
 
     private struct Bridge: View {
         let emit: @MainActor (Loaded) -> Void
@@ -129,9 +165,18 @@ enum StoreBridge {
     }
 
     @MainActor static let saveService = NativeServiceRegistration(name: "SaveStore") { (input: SaveInput) in
-        try Telemetry.traced("store.save") { try StoreFile.write(input.json) }
-        Telemetry.distribution("store.size", Double(input.json.utf8.count), unit: .byte)
-        Nags.schedule(input.json)
-        return SaveOutput(saved: true)
+        let pendingCaptureIds = try CaptureInbox.reminderIDs()
+        let persisted = try Telemetry.traced("store.save") { try StoreFile.write(input.json) }
+        Telemetry.distribution("store.size", Double(persisted.utf8.count), unit: .byte)
+        Nags.schedule(persisted)
+        let captureIds = pendingCaptureIds
+            .intersection(StoreFile.itemIDs(in: persisted))
+            .sorted()
+        return SaveOutput(saved: true, saveId: input.saveId, captureIds: captureIds)
+    }
+
+    @MainActor static let ackService = NativeServiceRegistration(name: "AcknowledgeCaptures") { (input: AckInput) in
+        try CaptureInbox.acknowledge(Set(input.ids))
+        return AckOutput(acknowledged: true)
     }
 }

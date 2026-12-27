@@ -3,10 +3,12 @@ import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import * as Command from "effect/ui/Command"
+import type { Update } from "effect/ui/Component"
 import * as UiSchema from "effect/ui/UiSchema"
 import { component, start } from "effect-swiftui"
 import * as Domain from "./domain"
-import { Root, saveStore, StoreBridge } from "./native"
+import { Root, acknowledgeCaptures, saveStore, StoreBridge } from "./native"
+import type { SaveStoreInput } from "./native"
 import { completedReminders, noteRows, openReminders } from "./view"
 
 const StoreJson = Schema.fromJsonString(Domain.Store)
@@ -15,14 +17,30 @@ const encodeStore = Schema.encodeSync(StoreJson)
 
 const Save = Command.make(
   "Save",
-  { args: { json: Schema.String } },
-  ({ json }) =>
-    saveStore({ json }).pipe(
+  { args: { json: Schema.String, saveId: Schema.Number }, mode: "queue" },
+  Effect.fn("Mobile.save")(({ json, saveId }: SaveStoreInput) =>
+    saveStore({ json, saveId }).pipe(
+      Effect.flatMap((saved) =>
+        saved.captureIds.length === 0
+          ? Effect.succeed(Message.Saved({ saveId: saved.saveId }))
+          : acknowledgeCaptures({ ids: saved.captureIds }).pipe(
+              Effect.match({
+                onFailure: (error) =>
+                  Message.CaptureAckFailed({
+                    saveId: saved.saveId,
+                    reason: error.message,
+                  }),
+                onSuccess: () => Message.Saved({ saveId: saved.saveId }),
+              }),
+            ),
+      ),
       Effect.match({
-        onFailure: (error) => Message.SaveFailed({ reason: error.message }),
-        onSuccess: () => Message.Saved(),
+        onFailure: (error) =>
+          Message.SaveFailed({ saveId, reason: error.message }),
+        onSuccess: (message) => message,
       }),
     ),
+  ),
 )
 
 const Model = Schema.Struct({
@@ -30,15 +48,18 @@ const Model = Schema.Struct({
   loaded: Schema.Boolean,
   now: Schema.Number,
   error: Schema.String,
+  saveSeq: Schema.Number,
+  savedSeq: Schema.Number,
 })
 type Model = typeof Model.Type
 
 const Snooze = Schema.Literals(["hour", "tonight", "tomorrow"])
 
-const Message = UiSchema.TaggedEnum({
+export const Message = UiSchema.TaggedEnum({
   Loaded: { json: Schema.String },
-  Saved: {},
-  SaveFailed: { reason: Schema.String },
+  Saved: { saveId: Schema.Number },
+  SaveFailed: { saveId: Schema.Number, reason: Schema.String },
+  CaptureAckFailed: { saveId: Schema.Number, reason: Schema.String },
   Add: { id: Schema.String, title: Schema.String, slot: Domain.Slot },
   Toggle: { id: Schema.String },
   Delete: { id: Schema.String },
@@ -62,12 +83,23 @@ const Message = UiSchema.TaggedEnum({
   Link: { id: Schema.String, noteId: Schema.optionalKey(Schema.String) },
 })
 
-const changed = (model: Model, store: Domain.Store) => ({
-  next: { ...model, store, now: Date.now(), error: "" },
-  save: Save.make({ json: encodeStore(store) }),
-})
+const changed = (model: Model, store: Domain.Store) => {
+  const saveId = model.saveSeq + 1
+  return {
+    next: { ...model, store, now: Date.now(), error: "", saveSeq: saveId },
+    save: Save.make({ json: encodeStore(store), saveId }),
+  }
+}
 
-const ChadMobile = component({
+type UpdateContext = Update<Model, typeof Message.Type, never, {}>
+
+const commit = ($: UpdateContext, store: Domain.Store) => {
+  if (!$.model.loaded) return $.model
+  const { next, save } = changed($.model, store)
+  return $.evolve(next).run(save)
+}
+
+export const ChadMobile = component({
   name: "ChadMobile",
   model: Model,
   message: Message,
@@ -77,108 +109,73 @@ const ChadMobile = component({
     loaded: false,
     now: Date.now(),
     error: "",
+    saveSeq: 0,
+    savedSeq: 0,
   }),
   update: {
-    Loaded: ($, { json }) =>
-      Option.match(decodeStore(json), {
+    Loaded: ($, { json }) => {
+      if ($.model.savedSeq !== $.model.saveSeq) return $.model
+      return Option.match(decodeStore(json), {
         onNone: () =>
           $.evolve({
+            loaded: false,
             error:
-              "The saved data could not be read. Nothing will be overwritten.",
+              "The saved data could not be read. Changes are blocked. Nothing will be overwritten.",
           }),
         onSome: (store) =>
           $.evolve({ store, loaded: true, now: Date.now(), error: "" }),
+      })
+    },
+    Saved: ($, { saveId }) =>
+      $.evolve({
+        savedSeq: Math.max($.model.savedSeq, saveId),
+        error: saveId === $.model.saveSeq ? "" : $.model.error,
       }),
-    Saved: ($) => $.model,
-    SaveFailed: ($, { reason }) => $.evolve({ error: `Not saved: ${reason}` }),
-    Add: ($, { id, title, slot }) => {
-      if (!$.model.loaded) return $.model
-      const { next, save } = changed(
-        $.model,
-        Domain.add($.model.store, id, title, slot, Date.now()),
-      )
-      return $.evolve(next).run(save)
-    },
-    Toggle: ($, { id }) => {
-      const { next, save } = changed(
-        $.model,
-        Domain.toggleDone($.model.store, id, Date.now()),
-      )
-      return $.evolve(next).run(save)
-    },
-    Delete: ($, { id }) => {
-      const { next, save } = changed($.model, Domain.remove($.model.store, id))
-      return $.evolve(next).run(save)
-    },
+    SaveFailed: ($, { saveId, reason }) =>
+      saveId === $.model.saveSeq
+        ? $.evolve({ error: `Not saved: ${reason}` })
+        : $.model,
+    CaptureAckFailed: ($, { saveId, reason }) =>
+      $.evolve({
+        savedSeq: Math.max($.model.savedSeq, saveId),
+        error: `Saved, but the capture inbox could not be cleared: ${reason}`,
+      }),
+    Add: ($, { id, title, slot }) =>
+      commit($, Domain.add($.model.store, id, title, slot, Date.now())),
+    Toggle: ($, { id }) =>
+      commit($, Domain.toggleDone($.model.store, id, Date.now())),
+    Delete: ($, { id }) => commit($, Domain.remove($.model.store, id)),
     Snooze: ($, { id, until }) => {
       const now = Date.now()
       const due =
         until === "hour" ? now + 3_600_000 : Domain.slotTime(until, now)
-      const { next, save } = changed(
-        $.model,
-        Domain.reschedule($.model.store, id, due),
-      )
-      return $.evolve(next).run(save)
+      return commit($, Domain.reschedule($.model.store, id, due))
     },
-    Rename: ($, { id, title }) => {
-      const { next, save } = changed(
-        $.model,
-        Domain.rename($.model.store, id, title),
-      )
-      return $.evolve(next).run(save)
-    },
-    Update: ($, { id, title, due, repeat }) => {
-      const store = Domain.update($.model.store, id, {
-        title,
-        due: due ?? null,
-        repeat: repeat ?? null,
-      })
-      const { next, save } = changed($.model, store)
-      return $.evolve(next).run(save)
-    },
-    NoteFromReminder: ($, { id, noteId }) => {
-      const { next, save } = changed(
-        $.model,
-        Domain.noteFromItem($.model.store, id, noteId, Date.now()),
-      )
-      return $.evolve(next).run(save)
-    },
-    AddNote: ($, { id }) => {
-      if (!$.model.loaded) return $.model
-      const { next, save } = changed(
-        $.model,
-        Domain.addNote($.model.store, id, Date.now()),
-      )
-      return $.evolve(next).run(save)
-    },
-    EditNote: ($, { id, title, body }) => {
-      const { next, save } = changed(
-        $.model,
-        Domain.editNote($.model.store, id, title, body, Date.now()),
-      )
-      return $.evolve(next).run(save)
-    },
-    DeleteNote: ($, { id }) => {
-      const { next, save } = changed(
-        $.model,
-        Domain.removeNote($.model.store, id),
-      )
-      return $.evolve(next).run(save)
-    },
-    RemindFromNote: ($, { id, noteId, slot }) => {
-      const { next, save } = changed(
-        $.model,
+    Rename: ($, { id, title }) =>
+      commit($, Domain.rename($.model.store, id, title)),
+    Update: ($, { id, title, due, repeat }) =>
+      commit(
+        $,
+        Domain.update($.model.store, id, {
+          title,
+          due: due ?? null,
+          repeat: repeat ?? null,
+        }),
+      ),
+    NoteFromReminder: ($, { id, noteId }) =>
+      commit($, Domain.noteFromItem($.model.store, id, noteId, Date.now())),
+    AddNote: ($, { id }) =>
+      commit($, Domain.addNote($.model.store, id, Date.now())),
+    EditNote: ($, { id, title, body }) =>
+      commit($, Domain.editNote($.model.store, id, title, body, Date.now())),
+    DeleteNote: ($, { id }) => commit($, Domain.removeNote($.model.store, id)),
+    RemindFromNote: ($, { id, noteId, slot }) =>
+      commit(
+        $,
         Domain.itemFromNote($.model.store, noteId, id, slot, Date.now()),
-      )
-      return $.evolve(next).run(save)
-    },
-    Link: ($, { id, noteId }) => {
-      const { next, save } = changed(
-        $.model,
-        Domain.link($.model.store, id, noteId ?? null),
-      )
-      return $.evolve(next).run(save)
-    },
+      ),
+    Link: ($, { id, noteId }) =>
+      commit($, Domain.link($.model.store, id, noteId ?? null)),
   },
   view: (h, { store, now, error, loaded }) =>
     h.zStack.children(
@@ -196,4 +193,4 @@ const ChadMobile = component({
     ),
 })
 
-start(ChadMobile, {})
+if (typeof Bun === "undefined") start(ChadMobile, {})

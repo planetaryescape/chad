@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import {
+  add,
   itemFromNote,
   noteFromItem,
   parseCapture,
@@ -22,6 +23,26 @@ test("capture reads the time out of the title", () => {
     repeat: "weekly",
   })
   expect(parseCapture("buy 2 bins", now).due).toBeUndefined()
+})
+
+test("replaying a capture with the same id keeps the first reminder", () => {
+  const first = add(
+    { items: [], notes: [] },
+    "capture-1",
+    "call mom",
+    "next",
+    now,
+  )
+  const replay = add(
+    first,
+    "capture-1",
+    "call mom tomorrow",
+    "next",
+    now + 1000,
+  )
+  expect(replay).toBe(first)
+  expect(replay.items).toHaveLength(1)
+  expect(replay.items[0]?.title).toBe("call mom")
 })
 
 test("repeats roll forward, and notes and reminders link both ways", () => {

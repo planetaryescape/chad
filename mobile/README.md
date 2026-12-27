@@ -20,6 +20,14 @@ The app copies its data to Files > On My iPhone > chad > Backups before each day
 
 Capture without opening the app first: "New Reminder" and "Remind Me" are available to Siri, Spotlight, Shortcuts and the Action button.
 
+Text captures keep stable IDs in a local inbox until the reminder is written and
+verified on disk. Restarting between save and acknowledgement replays the same ID
+without creating a second reminder. A failed inbox write fails the capture
+instead of reporting success. This does not enable cloud sync.
+
+Run `bun run check` for the TypeScript state tests and `bun run test:ios` on a Mac
+for capture-inbox persistence, acknowledgement failure and legacy migration tests.
+
 `run.ts` builds, installs and launches on the booted `iPhone 18 Pro` simulator. The import takes a personal export and writes it into the app's container. Never commit that export.
 
 Errors, traces, logs and metrics go to the Sentry project `chad-mobile` when `CHAD_MOBILE_SENTRY_DSN` is set in the untracked `.env.local`. Without it nothing is sent. Reminder titles and note text are never sent.

@@ -5,7 +5,8 @@
   "packageManager": "bun@1.4.5",
   "scripts": {
     "check": "tsc --noEmit && bun test",
-    "test": "bun test"
+    "test": "bun test",
+    "test:ios": "bun scripts/test-capture-store.ts"
   },
   "dependencies": {
     "effect": "4.2.0",

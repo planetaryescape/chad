@@ -221,6 +221,7 @@ export const add = (
   slot: Slot,
   now: number,
 ): Store => {
+  if (store.items.some((item) => item.id === id)) return store
   const parsed = parseCapture(text, now)
   if (!parsed.title) return store
   const item: Item = {

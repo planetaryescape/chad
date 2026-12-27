@@ -1,22 +1,37 @@
 import AppIntents
 import Foundation
 
-/// Captures wait here until the app has loaded its data, so a cold start cannot drop one.
-/// An empty entry means "open the composer".
 enum CaptureInbox {
     static let changed = Notification.Name("chad.capture.changed")
-    private static let key = "capture.pending"
+    private static let store = CaptureStore(
+        url: URL.applicationSupportDirectory.appending(path: "captures.json"),
+        defaults: .standard,
+        legacyKey: "capture.pending"
+    )
 
-    static func add(_ text: String) {
-        let pending = UserDefaults.standard.stringArray(forKey: key) ?? []
-        UserDefaults.standard.set(pending + [text], forKey: key)
+    static func openComposer() throws {
+        try add(.openComposer(id: newID()))
+    }
+
+    static func add(_ text: String) throws {
+        try add(.reminder(id: newID(), text: text))
+    }
+
+    private static func add(_ capture: Capture) throws {
+        try store.add(capture)
         NotificationCenter.default.post(name: changed, object: nil)
     }
 
-    static func take() -> [String] {
-        let pending = UserDefaults.standard.stringArray(forKey: key) ?? []
-        UserDefaults.standard.removeObject(forKey: key)
-        return pending
+    static func pending() throws -> [Capture] {
+        try store.pending()
+    }
+
+    static func acknowledge(_ ids: Set<String>) throws {
+        try store.acknowledge(ids)
+    }
+
+    static func reminderIDs() throws -> Set<String> {
+        try store.reminderIDs()
     }
 }
 
@@ -25,7 +40,7 @@ struct NewReminderIntent: AppIntent {
     static let supportedModes: IntentModes = .foreground
 
     @MainActor func perform() async throws -> some IntentResult {
-        CaptureInbox.add("")
+        try CaptureInbox.openComposer()
         return .result()
     }
 }
@@ -39,7 +54,7 @@ struct RemindMeIntent: AppIntent {
 
     @MainActor func perform() async throws -> some IntentResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { CaptureInbox.add(trimmed) }
+        if !trimmed.isEmpty { try CaptureInbox.add(trimmed) }
         return .result()
     }
 }
