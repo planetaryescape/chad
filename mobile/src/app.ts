@@ -126,7 +126,10 @@ export const Message = UiSchema.TaggedEnum({
     expectedTitle: Schema.optionalKey(Schema.String),
     expectedBody: Schema.optionalKey(Schema.String),
   },
-  DeleteNote: { id: Schema.String },
+  DeleteNote: {
+    id: Schema.String,
+    onlyIfEmpty: Schema.optionalKey(Schema.Boolean),
+  },
   RemindFromNote: {
     id: Schema.String,
     noteId: Schema.String,
@@ -341,7 +344,14 @@ export const ChadMobile = component({
         Domain.editNote($.model.store, id, title, body, Date.now()),
       )
     },
-    DeleteNote: ($, { id }) => commit($, Domain.removeNote($.model.store, id)),
+    DeleteNote: ($, { id, onlyIfEmpty }) => {
+      if (onlyIfEmpty === true) {
+        const note = $.model.store.notes.find((entry) => entry.id === id)
+        if (note === undefined || note.title !== "" || note.body !== "")
+          return $.model
+      }
+      return commit($, Domain.removeNote($.model.store, id))
+    },
     RemindFromNote: ($, { id, noteId, slot }) =>
       commit(
         $,

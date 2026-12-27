@@ -197,3 +197,44 @@ test("voice reload requires drained failures and never discards unrelated edits"
     "voice",
   ])
 })
+
+test("stale empty editor cleanup keeps a note with saved voice text", () => {
+  const loaded = modelOf(
+    ChadMobile.update(
+      modelOf(ChadMobile.init({})),
+      Message.Loaded({ json: empty }),
+      {},
+    ),
+  )
+  const added = modelOf(
+    ChadMobile.update(loaded, Message.AddNote({ id: "note" }), {}),
+  )
+  const appended = modelOf(
+    ChadMobile.update(
+      added,
+      Message.AppendVoiceNote({
+        id: "voice",
+        noteId: "note",
+        expectedTitle: "",
+        expectedBody: "",
+        body: "Saved voice",
+      }),
+      {},
+    ),
+  )
+  const staleDelete = ChadMobile.update(
+    appended,
+    Message.DeleteNote({ id: "note", onlyIfEmpty: true }),
+    {},
+  )
+  expect(commandsOf(staleDelete)).toHaveLength(0)
+  expect(modelOf(staleDelete).store.notes[0]?.body).toBe("Saved voice")
+
+  const explicitDelete = ChadMobile.update(
+    appended,
+    Message.DeleteNote({ id: "note" }),
+    {},
+  )
+  expect(commandsOf(explicitDelete)).toHaveLength(1)
+  expect(modelOf(explicitDelete).store.notes).toHaveLength(0)
+})
