@@ -133,6 +133,42 @@ before and after file reads; changes require a refreshed overview.
 
 The cloud API projects Sentry alerts (`GET /api/sentry`) and Host status (`GET /api/host`) from executor-persisted `PluginStore` records (`sentry-alerts` `sentry/alerts/v2` and `host-status` `host-status/latest/v1`), re-evaluating host freshness against the current server clock. Authenticated reads return `503 not_configured` until an executor has published those records. The local-daemon features remain intact.
 
+### Private recording backup
+
+`src/recordings/` is a separate recording-only API and deployment surface.
+`RecordingApi`, `RecordingDatabase` and the private `RecordingOriginals` R2 bucket
+are separate from the existing workspace database and pool. Their migration
+inventory is `recordings-migrations/`, not the workspace migration directory.
+The public workspace Worker only hosts the authenticated phone-approval page
+and its server-to-server service binding.
+
+The phone generates its own secret and keeps it in Keychain. Pairing stores only
+its hash, requires explicit owner browser approval and limits unapproved requests
+by time, count and rate. The approved credential grants recording reads and
+uploads, not workspace or execution access. It can revoke itself but cannot
+delete cloud originals. Cloud deletion requires a separate owner-only operation.
+No existing MCP permission gains recording access.
+
+Uploads stream at most 64 MiB into immutable, checksum-verified R2 objects.
+Verified D1 receipts distinguish committed backups from interrupted reservations;
+matching retries return the existing receipt, and differing inputs cannot replace
+an original. Owner deletion retains a tombstone so retries cannot resurrect it.
+The bucket has no public domain or public access.
+
+Cloudflare owns this API's native trace and log export. The recording Worker
+samples traces and application/error logs at 10%, with automatic invocation logs
+disabled and query strings redacted. Effect operations bridge into that native
+tracer without registering another provider. Application errors expose fixed
+classifications, never credentials, filenames, audio, transcripts or arbitrary
+provider exceptions. Existing workspace telemetry settings remain unchanged.
+Recording request paths contain only fixed route segments and validated UUIDs;
+device secrets are headers, never URLs. Application error projection does not
+claim to rewrite Cloudflare's separately owned platform diagnostics.
+
+The native app keeps its originals after backup and does not upload until the
+owner connects it. Text synchronization and native cloud-restore UI are separate,
+unimplemented capabilities.
+
 ### Live changes
 
 Deployment, source database export/import, account changes and live responder

@@ -63,12 +63,15 @@ export const makeStack = <
         migrations: migrations.outdir,
       })
       const pool = yield* makePool(database)
-      const api = yield* PublicWorker(database, pool)
+      const recordings = yield* RecordingWorker()
+      const api = yield* PublicWorker(database, pool, recordings)
       return {
         apiUrl: api.url,
         apiWorkerName: api.workerName,
         databaseName: database.databaseName,
         poolWorkerName: pool.workerName,
+        recordingsUrl: recordings.url,
+        recordingsWorkerName: recordings.workerName,
       }
     }),
   )
@@ -76,6 +79,7 @@ export const makeStack = <
 export const PublicWorker = (
   database: Cloudflare.D1.Database,
   pool: Cloudflare.Worker,
+  recordings?: Cloudflare.Worker,
 ) =>
   Effect.gen(function* () {
     const stage = yield* stageName
@@ -150,7 +154,59 @@ export const PublicWorker = (
         GITHUB_PULL_REQUESTS_TOKEN: githubToken,
         DASHBOARD_ORIGIN: dashboardOrigin,
         ...access,
+        ...(recordings === undefined ? {} : { RECORDINGS_SERVICE: recordings }),
       },
+    })
+  })
+
+export const RecordingWorker = () =>
+  Effect.gen(function* () {
+    const stage = yield* stageName
+    const migrations = yield* Build("RecordingMigrations", {
+      command:
+        "bun scripts/prepare-migrations.ts recordings-migrations dist/recordings-migrations",
+      cwd: ".",
+      outdir: "dist/recordings-migrations",
+      memo: {
+        include: [
+          "recordings-migrations/**/*.sql",
+          "recordings-migrations/meta/_journal.json",
+          "scripts/prepare-migrations.ts",
+        ],
+        lockfile: true,
+      },
+    })
+    const database = yield* Cloudflare.D1.Database("RecordingDatabase", {
+      name: `chad-${stage}-recordings`,
+      migrations: migrations.outdir,
+    })
+    const bucket = yield* Cloudflare.R2.Bucket("RecordingOriginals", {
+      name: `chad-${stage}-recording-originals`,
+      publicAccess: false,
+      domains: [],
+      locationHint: "weur",
+    })
+    const ownerToken = yield* Config.Redacted("OWNER_API_TOKEN")
+    return yield* Cloudflare.Worker("RecordingApi", {
+      name: `chad-${stage}-recordings`,
+      main: "./src/recordings/worker.ts",
+      compatibility: {
+        date: "2026-12-18",
+        flags: ["nodejs_compat", "enable_request_signal"],
+      },
+      workersDev: { enabled: true, previewsEnabled: false },
+      observability: {
+        enabled: true,
+        redactQueryString: true,
+        logs: {
+          enabled: true,
+          invocationLogs: false,
+          persist: true,
+          headSamplingRate: 0.1,
+        },
+        traces: { enabled: true, persist: true, headSamplingRate: 0.1 },
+      },
+      env: { DB: database, BUCKET: bucket, OWNER_API_TOKEN: ownerToken },
     })
   })
 

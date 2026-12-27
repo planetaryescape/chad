@@ -58,6 +58,8 @@ import { makePullRequestHandler } from "./github/Http.ts"
 import { GitHubReadCache } from "./github/ReadCache.ts"
 import { GitHubCacheStore } from "./github/ReadCacheStore.ts"
 import { layer as cloudflareTracing } from "@alchemy.run/cloudflare/Workers/CloudflareTracer"
+import { makeApprovalHandler } from "./recordings/Approval.ts"
+import { recordingFailure } from "./recordings/PairHttp.ts"
 
 export interface WorkerEnv {
   readonly DB: D1Database
@@ -70,6 +72,7 @@ export interface WorkerEnv {
   readonly CF_ACCESS_AUDIENCE?: string
   readonly CF_ACCESS_OWNER_SUBJECT?: string
   readonly GITHUB_PULL_REQUESTS_TOKEN?: string
+  readonly RECORDINGS_SERVICE?: Pick<Fetcher, "fetch">
 }
 
 const unavailable = () =>
@@ -279,6 +282,31 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
     return yield* guardApplication(
       request,
       Effect.gen(function* () {
+        const approvalHandler = yield* makeApprovalHandler({
+          service: env.RECORDINGS_SERVICE,
+          ownerToken: Redacted.make(env.OWNER_API_TOKEN),
+          allowedOrigins: configuration.allowedOrigins,
+        })
+        const approval = yield* approvalHandler(request).pipe(
+          Effect.catchTag("RecordingError", (error) =>
+            Effect.succeed(recordingFailure(error)),
+          ),
+          Effect.catchTag("RecordingApprovalError", () =>
+            Effect.succeed(
+              Response.json(
+                { error: { reason: "unavailable" } },
+                {
+                  status: 503,
+                  headers: { "cache-control": "private, no-store" },
+                },
+              ),
+            ),
+          ),
+          Effect.catchTag("AuthenticationError", (error) =>
+            Effect.succeed(errorResponse(error)),
+          ),
+        )
+        if (approval !== undefined) return approval
         const asset = yield* serveAssets(request, env.ASSETS).pipe(
           Effect.catchTag("AuthenticationError", (error) =>
             Effect.succeed(errorResponse(error)),

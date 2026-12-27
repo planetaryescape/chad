@@ -14,7 +14,8 @@ export default defineConfig({
             miniflare: {
               compatibilityDate: "2026-12-18",
               compatibilityFlags: ["nodejs_compat"],
-              d1Databases: ["DB"],
+              d1Databases: ["DB", "RECORDINGS_DB"],
+              r2Buckets: ["RECORDING_BUCKET"],
               durableObjects: {
                 ClusterEntity: { className: "ClusterEntity", useSQLite: true },
                 ClusterScheduled: {
@@ -28,6 +29,9 @@ export default defineConfig({
               },
               bindings: {
                 TEST_MIGRATIONS: await readD1Migrations("./migrations"),
+                TEST_RECORDING_MIGRATIONS: await readD1Migrations(
+                  "./recordings-migrations",
+                ),
                 OWNER_API_TOKEN: "test-owner-token-not-a-real-credential",
                 DASHBOARD_ORIGIN: "https://chad.example",
                 CLUSTER_GATEWAY_TOKEN: "entities-proof",
