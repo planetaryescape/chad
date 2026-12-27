@@ -29,7 +29,10 @@ import { nativeTargets } from "../src/import/NativeTargets.ts"
 import { gateLayer, ImportGate } from "../src/import/Gate.ts"
 import { executionTargets } from "../src/import/ExecutionTargets.ts"
 import { timerTargets } from "../src/import/TimerTargets.ts"
-import { workspaceTargets } from "../src/import/WorkspaceTargets.ts"
+import {
+  WorkspaceImportTargets,
+  workspaceTargets,
+} from "../src/import/WorkspaceTargets.ts"
 import { noticeTargets } from "../src/import/ImportNotices.ts"
 import { layer as pool } from "../src/entities/PoolClients.ts"
 import { Notices, layer as noticesService } from "../src/persistence/Notices.ts"
@@ -201,6 +204,7 @@ const run = <A, E>(
     | ImportTargets
     | ApplicationImportTargets
     | WorkspaceStore
+    | WorkspaceImportTargets
     | ConnectionStore
     | ImportGate
     | Notices
@@ -591,6 +595,38 @@ it("requires source-bound authorization, stages restartable private chunks, then
       expect((yield* stageImport(input)).sourceChunks).toBe(staged.sourceChunks)
       const store = yield* WorkspaceStore
       expect((yield* store.read).tasks).toEqual([])
+      yield* Effect.promise(() =>
+        env.DB.prepare(
+          `INSERT INTO workspace_tasks
+          (id, title, description, project, priority, status, revision, sources, created_at, updated_at, authored_by, handoff)
+          VALUES (?, ?, ?, NULL, 1, 'done', 7, '[]', 1, 2, 'agent', 'needs_human')`,
+        )
+          .bind("task-0", "Task 0", "x".repeat(8000))
+          .run(),
+      )
+      const workspaceImport = yield* WorkspaceImportTargets
+      yield* workspaceImport.prepare(plan)
+      yield* Effect.promise(() =>
+        env.DB.prepare(
+          "UPDATE workspace_tasks SET authored_by = 'bogus' WHERE id = 'task-0'",
+        ).run(),
+      )
+      expect(
+        (yield* workspaceImport.prepare(plan).pipe(Effect.flip)).reason,
+      ).toBe("Conflict")
+      yield* Effect.promise(() =>
+        env.DB.prepare(
+          "UPDATE workspace_tasks SET authored_by = 'agent', handoff = 'bogus' WHERE id = 'task-0'",
+        ).run(),
+      )
+      expect(
+        (yield* workspaceImport.prepare(plan).pipe(Effect.flip)).reason,
+      ).toBe("Conflict")
+      yield* Effect.promise(() =>
+        env.DB.prepare(
+          "UPDATE workspace_tasks SET handoff = 'needs_human' WHERE id = 'task-0'",
+        ).run(),
+      )
       const page = yield* archive.exportPage({
         workspaceId: settings.workspaceId,
         importId: settings.importId,
@@ -611,8 +647,24 @@ it("requires source-bound authorization, stages restartable private chunks, then
       )
       expect(restored).toBe(text)
       expect((yield* activateImport(input)).state).toBe("Activated")
+      const metadata = yield* Effect.promise(() =>
+        env.DB.prepare(
+          "SELECT authored_by, handoff FROM workspace_tasks WHERE id = 'task-0'",
+        ).first(),
+      )
+      expect(metadata).toMatchObject({
+        authored_by: "agent",
+        handoff: "needs_human",
+      })
       expect((yield* store.read).tasks).toEqual(tasks)
       yield* activateImport(input)
+      expect(
+        yield* Effect.promise(() =>
+          env.DB.prepare(
+            "SELECT authored_by, handoff FROM workspace_tasks WHERE id = 'task-0'",
+          ).first(),
+        ),
+      ).toMatchObject({ authored_by: "agent", handoff: "needs_human" })
       expect((yield* store.read).tasks.map((task) => task.revision)).toEqual(
         Array(10).fill(7),
       )

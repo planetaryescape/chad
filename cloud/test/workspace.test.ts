@@ -7,6 +7,8 @@ import { D1Binding } from "../src/storage/D1.ts"
 import { Catalog } from "../src/workspace/Catalog.ts"
 import * as Live from "../src/workspace/Live.ts"
 import { Notes } from "../src/workspace/Notes.ts"
+import { Metadata } from "../src/workspace/Metadata.ts"
+import type { Target as MetadataTarget } from "../src/workspace/MetadataModel.ts"
 import { Todos } from "../src/workspace/Todos.ts"
 import type { Todo } from "../src/workspace/TodoModel.ts"
 import { WorkspaceStore } from "../src/workspace/WorkspaceStore.ts"
@@ -18,7 +20,11 @@ import { convertSnapshots } from "../src/workspace/Snapshots.ts"
 
 const layer = Live.layer.pipe(Layer.provide(Layer.succeed(D1Binding, env.DB)))
 const run = <A, E>(
-  effect: Effect.Effect<A, E, Todos | Notes | Catalog | WorkspaceStore>,
+  effect: Effect.Effect<
+    A,
+    E,
+    Todos | Notes | Catalog | Metadata | WorkspaceStore
+  >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(layer)))
 const capture = (id: string) => ({
   id,
@@ -36,6 +42,151 @@ const source = {
 }
 
 describe("cloud workspace", () => {
+  it("preserves legacy projections and guards immutable capture metadata", async () => {
+    await run(
+      Effect.gen(function* () {
+        const todos = yield* Todos
+        const notes = yield* Notes
+        const metadata = yield* Metadata
+        const task = yield* todos.capture({
+          ...capture("metadata-task"),
+          authoredBy: "agent",
+          handoff: "needs_human",
+        })
+        const note = yield* notes.capture({
+          id: "metadata-note",
+          title: "Note",
+          body: "Body",
+          project: null,
+        })
+        expect(Object.hasOwn(task, "authoredBy")).toBe(false)
+        expect(Object.hasOwn(note, "handoff")).toBe(false)
+        expect(yield* metadata.get({ kind: "task", id: task.id })).toEqual({
+          kind: "task",
+          id: task.id,
+          revision: 1,
+          authoredBy: "agent",
+          handoff: "needs_human",
+        })
+        expect(
+          (yield* todos
+            .capture({ ...capture(task.id), authoredBy: "human" })
+            .pipe(Effect.flip)).reason,
+        ).toBe("conflict")
+        expect(yield* metadata.get({ kind: "note", id: note.id })).toEqual({
+          kind: "note",
+          id: note.id,
+          revision: 1,
+          authoredBy: "unknown",
+          handoff: "none",
+        })
+        yield* todos.edit({
+          ...capture(task.id),
+          title: "Edited",
+          expectedRevision: 1,
+        })
+        const set = yield* metadata.setHandoff({
+          kind: "task",
+          id: task.id,
+          expectedRevision: 2,
+          handoff: "ready_for_agent",
+        })
+        expect(set).toEqual({
+          kind: "task",
+          id: task.id,
+          revision: 3,
+          authoredBy: "agent",
+          handoff: "ready_for_agent",
+        })
+        expect(
+          (yield* metadata
+            .setHandoff({
+              kind: "task",
+              id: task.id,
+              expectedRevision: 2,
+              handoff: "none",
+            })
+            .pipe(Effect.flip)).reason,
+        ).toBe("conflict")
+        expect(
+          (yield* metadata.list({
+            kind: "task",
+            authoredBy: "agent",
+            handoff: "ready_for_agent",
+            limit: 10,
+          })).entries,
+        ).toEqual([set])
+        expect((yield* todos.list({ limit: 10 })).tasks[0]?.revision).toBe(3)
+        expect((yield* notes.get({ id: note.id })).title).toBe("Note")
+        yield* metadata.setHandoff({
+          kind: "note",
+          id: note.id,
+          expectedRevision: 1,
+          handoff: "ready_for_human",
+        })
+        yield* notes.edit({
+          id: note.id,
+          title: "Edited",
+          body: "Body",
+          project: null,
+          expectedRevision: 2,
+        })
+        expect(yield* metadata.get({ kind: "note", id: note.id })).toEqual({
+          kind: "note",
+          id: note.id,
+          revision: 3,
+          authoredBy: "unknown",
+          handoff: "ready_for_human",
+        })
+      }),
+    )
+    const competing = await Promise.all([
+      run(
+        Effect.gen(function* () {
+          const metadata = yield* Metadata
+          return yield* metadata
+            .setHandoff({
+              kind: "task",
+              id: "metadata-task",
+              expectedRevision: 3,
+              handoff: "ready_for_human",
+            })
+            .pipe(
+              Effect.match({
+                onSuccess: () => "saved",
+                onFailure: (error) => error.reason,
+              }),
+            )
+        }),
+      ),
+      run(
+        Effect.gen(function* () {
+          const todos = yield* Todos
+          return yield* todos
+            .edit({
+              ...capture("metadata-task"),
+              title: "Concurrent",
+              expectedRevision: 3,
+            })
+            .pipe(
+              Effect.match({
+                onSuccess: () => "saved",
+                onFailure: (error) => error.reason,
+              }),
+            )
+        }),
+      ),
+    ])
+    expect(competing.sort()).toEqual(["conflict", "saved"])
+    const final = await run(
+      Effect.gen(function* () {
+        const metadata = yield* Metadata
+        return yield* metadata.get({ kind: "task", id: "metadata-task" })
+      }),
+    )
+    expect(final.authoredBy).toBe("agent")
+    expect(final.revision).toBe(4)
+  })
   it("pages a large workspace and preserves guarded graph and triage operations", async () => {
     const db = drizzle(env.DB)
     const statements: string[] = []
@@ -101,9 +252,9 @@ describe("cloud workspace", () => {
     bindings.length = 0
     await db.delete(taskRows).where(eq(taskRows.id, "zz-budget-small"))
     await db.delete(noteRows).where(eq(noteRows.id, "zz-budget-small"))
-    for (let start = 0; start < 1300; start += 10) {
+    for (let start = 0; start < 1300; start += 5) {
       await db.insert(taskRows).values(
-        Array.from({ length: 10 }, (_, index) => ({
+        Array.from({ length: 5 }, (_, index) => ({
           ...capture(`bulk-${String(start + index).padStart(4, "0")}`),
           title: start + index === 1250 ? "İstanbul" : "Other",
           sources: "[]",
@@ -275,20 +426,55 @@ describe("cloud workspace", () => {
     await run(
       Effect.gen(function* () {
         const todos = yield* Todos
+        const notes = yield* Notes
         expect(
           (yield* todos.capture(capture("")).pipe(Effect.flip)).reason,
         ).toBe("invalid_input")
         yield* todos.capture({ ...capture("retained"), sources: [source] })
+        yield* notes.capture({
+          id: "corrupt-note",
+          title: "Valid",
+          body: "Body",
+          project: null,
+        })
       }),
     )
     await drizzle(env.DB)
       .update(taskRows)
       .set({ sources: "{" })
       .where(eq(taskRows.id, "retained"))
+    await drizzle(env.DB)
+      .update(noteRows)
+      .set({ title: "" })
+      .where(eq(noteRows.id, "corrupt-note"))
     await run(
       Effect.gen(function* () {
         const todos = yield* Todos
+        const metadata = yield* Metadata
         yield* todos.capture(capture("new"))
+        const targets: ReadonlyArray<MetadataTarget> = [
+          { kind: "task", id: "retained" },
+          { kind: "note", id: "corrupt-note" },
+        ]
+        for (const target of targets) {
+          expect((yield* metadata.get(target).pipe(Effect.flip)).reason).toBe(
+            "corrupt_store",
+          )
+          expect(
+            (yield* metadata
+              .list({ kind: target.kind, handoff: "none", limit: 100 })
+              .pipe(Effect.flip)).reason,
+          ).toBe("corrupt_store")
+          expect(
+            (yield* metadata
+              .setHandoff({
+                ...target,
+                expectedRevision: 1,
+                handoff: "ready_for_agent",
+              })
+              .pipe(Effect.flip)).reason,
+          ).toBe("corrupt_store")
+        }
         expect(
           (yield* todos
             .complete({ id: "retained", expectedRevision: 1 })
@@ -306,6 +492,11 @@ describe("cloud workspace", () => {
     expect(rows.find((row) => row.id === "retained")?.sources).toBe("{")
     expect(rows.find((row) => row.id === "retained")?.revision).toBe(1)
     expect(rows.find((row) => row.id === "new")).toBeDefined()
+    const [note] = await drizzle(env.DB)
+      .select()
+      .from(noteRows)
+      .where(eq(noteRows.id, "corrupt-note"))
+    expect(note).toMatchObject({ title: "", revision: 1, handoff: "none" })
   })
 
   it("persists sources and revisions, pages tasks, and rejects a stale atomic triage", async () => {

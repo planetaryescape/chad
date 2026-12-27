@@ -1,13 +1,28 @@
 import { eq, sql } from "drizzle-orm"
 import type { BatchItem } from "drizzle-orm/batch"
 import { drizzle } from "drizzle-orm/d1"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import { guards } from "../execution/Tables.ts"
 import { D1Binding } from "../storage/D1.ts"
 import * as T from "../workspace/schema.ts"
+import * as M from "../workspace/MetadataModel.ts"
+import * as Todo from "../workspace/TodoModel.ts"
+import * as Note from "../workspace/Note.ts"
 import { ImportInvalid } from "./Envelope.ts"
 import { importOwnedSql } from "./Gate.ts"
 import type { ImportPlan } from "./Plan.ts"
+
+const taskRow = Schema.Struct({
+  ...Todo.Todo.fields,
+  sources: Schema.String,
+  authoredBy: M.AuthoredBy,
+  handoff: M.Handoff,
+})
+const noteRow = Schema.Struct({
+  ...Note.Note.fields,
+  authoredBy: M.AuthoredBy,
+  handoff: M.Handoff,
+})
 
 export const workspaceTargetCount = (plan: ImportPlan) => {
   const state = plan.workspace
@@ -170,9 +185,22 @@ export const workspaceTargets = Layer.effect(
             .limit(source.length + 1),
         )
         const values = new Set(source.map(canonical))
+        let projected: ReadonlyArray<object> = rows
+        if (index === 2 || index === 3) {
+          projected = yield* Effect.forEach(rows, (row) =>
+            Schema.decodeUnknownEffect(index === 2 ? taskRow : noteRow)(
+              row,
+            ).pipe(
+              Effect.map(
+                ({ authoredBy: _author, handoff: _handoff, ...value }) => value,
+              ),
+              Effect.mapError(() => new ImportInvalid({ reason: "Conflict" })),
+            ),
+          )
+        }
         if (
           (complete && rows.length !== source.length) ||
-          rows.some((row) => !values.has(canonical(row)))
+          projected.some((row) => !values.has(canonical(row)))
         ) {
           return yield* new ImportInvalid({ reason: "Conflict" })
         }

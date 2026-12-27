@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import * as Metadata from "./MetadataModel.ts"
 export { Identifier } from "./TodoModel.ts"
 import { Identifier } from "./TodoModel.ts"
 
@@ -30,7 +31,11 @@ export const Summary = Schema.Struct({
   ...metadata,
   excerpt: Schema.String.check(Schema.isMaxLength(240)),
 })
-export const Capture = Schema.Struct({ id: Identifier, ...content })
+export const Capture = Schema.Struct({
+  id: Identifier,
+  ...content,
+  ...Metadata.Capture.fields,
+})
 export type Capture = typeof Capture.Type
 export const Get = Schema.Struct({ id: Identifier })
 export type Get = typeof Get.Type

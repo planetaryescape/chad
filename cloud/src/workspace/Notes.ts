@@ -75,6 +75,7 @@ export class Notes extends Context.Service<
       return Notes.of({
         capture: Effect.fn("Notes.capture")(function* (input) {
           const parsed = yield* parse(N.Capture, input)
+          const { authoredBy, handoff, ...content } = parsed
           return yield* transact(
             store,
             Effect.fnUntraced(function* (state) {
@@ -82,7 +83,7 @@ export class Notes extends Context.Service<
                 return yield* new N.NoteError({ reason: "conflict" })
               const now = DateTime.toEpochMillis(yield* DateTime.now)
               const note: N.Note = {
-                ...parsed,
+                ...content,
                 state: "active",
                 revision: 1,
                 createdAt: now,
@@ -94,6 +95,14 @@ export class Notes extends Context.Service<
               }
             }),
             store.readRows([], [parsed.id]),
+            {
+              kind: "note",
+              id: parsed.id,
+              metadata: {
+                ...(authoredBy === undefined ? {} : { authoredBy }),
+                ...(handoff === undefined ? {} : { handoff }),
+              },
+            },
           ).pipe(
             Effect.mapError(
               (error) => new N.NoteError({ reason: error.reason }),

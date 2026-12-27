@@ -6,14 +6,67 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { DatabaseSync } from "node:sqlite"
 import { expect, it } from "vitest"
 import { prepareMigrations } from "../scripts/prepare-migrations.ts"
+
+it("adds metadata defaults without changing existing task and note content", () => {
+  const directory = fileURLToPath(new URL("../migrations", import.meta.url))
+  const database = new DatabaseSync(":memory:", {
+    enableDoubleQuotedStringLiterals: true,
+  })
+  try {
+    const files = readdirSync(directory)
+      .filter((file) => file.endsWith(".sql"))
+      .sort()
+    const migration = "0008_yummy_silver_centurion.sql"
+    expect(files).toContain(migration)
+    for (const file of files.filter((entry) => entry < migration))
+      database.exec(readFileSync(join(directory, file), "utf8"))
+    database.exec(`INSERT INTO workspace_tasks
+      (id, title, description, project, priority, status, revision, sources, created_at, updated_at)
+      VALUES ('old-task', 'Task', 'Description', NULL, 1, 'done', 4, '[]', 1, 2);
+      INSERT INTO workspace_notes
+      (id, title, body, project, state, revision, created_at, updated_at)
+      VALUES ('old-note', 'Note', 'Body', NULL, 'active', 3, 1, 2);`)
+    database.exec(readFileSync(join(directory, migration), "utf8"))
+    expect(
+      database
+        .prepare(
+          "SELECT title, description, revision, authored_by, handoff FROM workspace_tasks",
+        )
+        .get(),
+    ).toMatchObject({
+      title: "Task",
+      description: "Description",
+      revision: 4,
+      authored_by: "unknown",
+      handoff: "none",
+    })
+    expect(
+      database
+        .prepare(
+          "SELECT title, body, revision, authored_by, handoff FROM workspace_notes",
+        )
+        .get(),
+    ).toMatchObject({
+      title: "Note",
+      body: "Body",
+      revision: 3,
+      authored_by: "unknown",
+      handoff: "none",
+    })
+  } finally {
+    database.close()
+  }
+})
 
 it("builds the unchanged journaled SQL into Alchemy-readable migration records", async () => {
   const directory = mkdtempSync(join(tmpdir(), "chad-migration-build-"))

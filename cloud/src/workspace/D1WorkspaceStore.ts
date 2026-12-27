@@ -1,11 +1,12 @@
 import { and, asc, eq, gt, inArray, sql } from "drizzle-orm"
 import type { BatchItem } from "drizzle-orm/batch"
 import { drizzle } from "drizzle-orm/d1"
-import { Effect, Layer, Schema } from "effect"
+import { DateTime, Effect, Layer, Match, Schema } from "effect"
 import { D1Binding } from "../storage/D1.ts"
 import * as Graph from "./CatalogGraph.ts"
 import * as Catalog from "./CatalogModel.ts"
 import * as Note from "./Note.ts"
+import * as M from "./MetadataModel.ts"
 import * as T from "./schema.ts"
 import * as Todo from "./TodoModel.ts"
 import { Workspace, WorkspaceError, WorkspaceStore } from "./WorkspaceStore.ts"
@@ -58,13 +59,38 @@ export const layer = Layer.effect(
         return yield* new WorkspaceError({ reason: "corrupt_store" })
       return yield* decode(Catalog.Revision, rows[0].revision)
     })()
-    const decodeTask = (task: typeof T.tasks.$inferSelect) =>
-      decode(
+    const decodeTask = Effect.fnUntraced(function* ({
+      authoredBy,
+      handoff,
+      ...task
+    }: typeof T.tasks.$inferSelect) {
+      yield* decode(M.Entry, {
+        kind: "task",
+        id: task.id,
+        revision: task.revision,
+        authoredBy,
+        handoff,
+      })
+      const sources = yield* decode(
         Schema.fromJsonString(Todo.Todo.fields.sources),
         task.sources,
-      ).pipe(
-        Effect.flatMap((sources) => decode(Todo.Todo, { ...task, sources })),
       )
+      return yield* decode(Todo.Todo, { ...task, sources })
+    })
+    const decodeNote = Effect.fnUntraced(function* ({
+      authoredBy,
+      handoff,
+      ...note
+    }: typeof T.notes.$inferSelect) {
+      yield* decode(M.Entry, {
+        kind: "note",
+        id: note.id,
+        revision: note.revision,
+        authoredBy,
+        handoff,
+      })
+      return yield* decode(Note.Note, note)
+    })
     const scanTasks = Effect.fn("WorkspaceStore.scanTasks")(function* (
       after: string | undefined,
       limit: number,
@@ -95,7 +121,7 @@ export const layer = Layer.effect(
             .limit(limit),
         catch: failed,
       })
-      return yield* Effect.forEach(rows, (row) => decode(Note.Note, row))
+      return yield* Effect.forEach(rows, decodeNote)
     })
     const readRows = Effect.fn("WorkspaceStore.readRows")(function* (
       taskIds: ReadonlyArray<string>,
@@ -124,10 +150,11 @@ export const layer = Layer.effect(
       if (state === undefined)
         return yield* new WorkspaceError({ reason: "corrupt_store" })
       const decodedTasks = yield* Effect.forEach(tasks, decodeTask)
+      const decodedNotes = yield* Effect.forEach(notes, decodeNote)
       return yield* decode(Workspace, {
         revision: state.revision,
         tasks: decodedTasks,
-        notes,
+        notes: decodedNotes,
         catalog: {
           revision: state.catalogRevision,
           projects: [],
@@ -139,6 +166,155 @@ export const layer = Layer.effect(
         },
       })
     })
+    const metadataError = (error: WorkspaceError) =>
+      new M.MetadataError({ reason: error.reason })
+    const metadataEntry = Effect.fnUntraced(function* (
+      row: typeof T.tasks.$inferSelect | typeof T.notes.$inferSelect,
+    ) {
+      const kind = "sources" in row ? "task" : "note"
+      if ("sources" in row)
+        yield* decodeTask(row).pipe(Effect.mapError(metadataError))
+      else yield* decodeNote(row).pipe(Effect.mapError(metadataError))
+      return yield* decode(M.Entry, {
+        kind,
+        id: row.id,
+        revision: row.revision,
+        authoredBy: row.authoredBy,
+        handoff: row.handoff,
+      }).pipe(Effect.mapError(metadataError))
+    })
+    const metadataRows = async (
+      kind: "task" | "note",
+      id: string,
+    ): Promise<
+      Array<typeof T.tasks.$inferSelect | typeof T.notes.$inferSelect>
+    > => {
+      return await Match.value(kind).pipe(
+        Match.when("task", () =>
+          db.select().from(T.tasks).where(eq(T.tasks.id, id)),
+        ),
+        Match.when("note", () =>
+          db.select().from(T.notes).where(eq(T.notes.id, id)),
+        ),
+        Match.exhaustive,
+      )
+    }
+    const metadataGet = Effect.fn("WorkspaceStore.metadataGet")(function* (
+      target: M.Target,
+    ) {
+      const rows = yield* Effect.tryPromise({
+        try: () => metadataRows(target.kind, target.id),
+        catch: () => new M.MetadataError({ reason: "storage" }),
+      })
+      const row = rows[0]
+      if (row === undefined)
+        return yield* new M.MetadataError({ reason: "not_found" })
+      return yield* metadataEntry(row)
+    })
+    const metadataList = Effect.fn("WorkspaceStore.metadataList")(function* (
+      input: M.List,
+    ) {
+      const table = Match.value(input.kind).pipe(
+        Match.when("task", () => T.tasks),
+        Match.when("note", () => T.notes),
+        Match.exhaustive,
+      )
+      const rows = yield* Effect.tryPromise({
+        try: () =>
+          db
+            .select()
+            .from(table)
+            .where(
+              and(
+                input.after === undefined
+                  ? undefined
+                  : gt(table.id, input.after),
+                input.authoredBy === undefined
+                  ? undefined
+                  : eq(table.authoredBy, input.authoredBy),
+                input.handoff === undefined
+                  ? undefined
+                  : eq(table.handoff, input.handoff),
+              ),
+            )
+            .orderBy(asc(table.id))
+            .limit(input.limit + 1),
+        catch: () => new M.MetadataError({ reason: "storage" }),
+      })
+      const entries = yield* Effect.forEach(rows, metadataEntry)
+      const page = entries.slice(0, input.limit)
+      return {
+        entries: page,
+        next: entries.length > input.limit ? (page.at(-1)?.id ?? null) : null,
+      }
+    })
+    const metadataSetHandoff = Effect.fn("WorkspaceStore.metadataSetHandoff")(
+      function* (input: M.SetHandoff) {
+        const state = yield* revision.pipe(Effect.mapError(metadataError))
+        const entry = yield* metadataGet(input)
+        if (entry.revision !== input.expectedRevision)
+          return yield* new M.MetadataError({ reason: "conflict" })
+        if (entry.handoff === input.handoff) return entry
+        if (
+          entry.revision === Number.MAX_SAFE_INTEGER ||
+          state === Number.MAX_SAFE_INTEGER
+        )
+          return yield* new M.MetadataError({ reason: "capacity" })
+        const now = DateTime.toEpochMillis(yield* DateTime.now)
+        const table = Match.value(input.kind).pipe(
+          Match.when("task", () => T.tasks),
+          Match.when("note", () => T.notes),
+          Match.exhaustive,
+        )
+        yield* Effect.tryPromise({
+          try: () =>
+            db.batch([
+              db
+                .insert(T.workspaceWriteGuard)
+                .select(
+                  db
+                    .select({
+                      id: sql<number>`1`.as("id"),
+                      expectedRevision: sql<number>`${state}`.as(
+                        "expected_revision",
+                      ),
+                      actualRevision: T.workspaceState.revision,
+                    })
+                    .from(T.workspaceState)
+                    .where(eq(T.workspaceState.id, 1)),
+                )
+                .onConflictDoUpdate({
+                  target: T.workspaceWriteGuard.id,
+                  set: {
+                    expectedRevision: sql`excluded.expected_revision`,
+                    actualRevision: sql`excluded.actual_revision`,
+                  },
+                }),
+              db
+                .update(table)
+                .set({
+                  handoff: input.handoff,
+                  revision: entry.revision + 1,
+                  updatedAt: now,
+                })
+                .where(eq(table.id, input.id)),
+              db
+                .update(T.workspaceState)
+                .set({ revision: state + 1 })
+                .where(eq(T.workspaceState.id, 1)),
+            ]),
+          catch: (error) =>
+            new M.MetadataError({
+              reason: revisionConflict(error) ? "conflict" : "storage",
+            }),
+        })
+        return {
+          ...entry,
+          handoff: input.handoff,
+          revision: entry.revision + 1,
+        }
+      },
+    )
     const read = Effect.fn("WorkspaceStore.read")(function* () {
       const [
         ,
@@ -217,16 +393,12 @@ export const layer = Layer.effect(
       )
       if (currentRevision !== startRevision)
         return yield* new WorkspaceError({ reason: "conflict" })
-      const decodedTasks = yield* Effect.forEach(tasks, (task) =>
-        decode(
-          Schema.fromJsonString(Todo.Todo.fields.sources),
-          task.sources,
-        ).pipe(Effect.map((sources) => ({ ...task, sources }))),
-      )
+      const decodedTasks = yield* Effect.forEach(tasks, decodeTask)
+      const decodedNotes = yield* Effect.forEach(notes, decodeNote)
       const workspace = yield* decode(Workspace, {
         revision: state.revision,
         tasks: decodedTasks,
-        notes,
+        notes: decodedNotes,
         catalog: {
           revision: state.catalogRevision,
           projects,
@@ -266,6 +438,11 @@ export const layer = Layer.effect(
     const commit = Effect.fn("WorkspaceStore.commit")(function* (
       before: Workspace,
       candidate: Workspace,
+      capture?: {
+        readonly kind: "task" | "note"
+        readonly id: string
+        readonly metadata: M.Capture
+      },
     ) {
       const after = yield* decode(Workspace, candidate)
       if (!Graph.validSnapshot(after.catalog, after.notes, after.tasks))
@@ -279,7 +456,11 @@ export const layer = Layer.effect(
         statements.push(
           db
             .insert(T.tasks)
-            .values(row)
+            .values(
+              capture?.kind === "task" && capture.id === value.id
+                ? { ...row, ...capture.metadata }
+                : row,
+            )
             .onConflictDoUpdate({ target: T.tasks.id, set: row }),
         )
       }
@@ -290,7 +471,11 @@ export const layer = Layer.effect(
         statements.push(
           db
             .insert(T.notes)
-            .values(row)
+            .values(
+              capture?.kind === "note" && capture.id === row.id
+                ? { ...row, ...capture.metadata }
+                : row,
+            )
             .onConflictDoUpdate({ target: T.notes.id, set: row }),
         )
       for (const value of notes.remove)
@@ -466,6 +651,9 @@ export const layer = Layer.effect(
       read,
       revision,
       readRows,
+      metadataGet,
+      metadataList,
+      metadataSetHandoff,
       scanTasks,
       scanNotes,
       commit,

@@ -9,6 +9,9 @@ They do not import the Node plugin runtime.
   `Todos` exposes capture, list, edit, setStatus, complete, cancel and atomic
   triage.
 - `Note.ts`: note schemas, `NoteError`, snapshot contract and summary projection.
+- `MetadataModel.ts` and `Metadata.ts`: descriptive authorship and handoff
+  schemas, and shared read, list and revision-guarded handoff operations.
+  Metadata never grants execution permission.
 - `Notes.ts`: `Notes.layer`, exposing capture, get, list, edit, archive and
   restore.
 - `CatalogModel.ts`: catalog input/output schemas, snapshot contract,
@@ -23,7 +26,7 @@ They do not import the Node plugin runtime.
   transaction helper. A commit uses the revision in its `before` snapshot.
 - `D1WorkspaceStore.ts`: `layer`, providing `WorkspaceStore` from `D1Binding`.
   This is the only workspace module consuming the raw binding.
-- `Live.ts`: `layer`, providing all three domain services and `WorkspaceStore`,
+- `Live.ts`: `layer`, providing all four domain services and `WorkspaceStore`,
   requiring `D1Binding`.
 - `schema.ts`: Drizzle tables for migration generation.
 - `Snapshots.ts`: `SnapshotBundle`, `SnapshotError` and `convertSnapshots`.
@@ -52,6 +55,14 @@ Task and note revisions, and the public catalog revision, remain distinct and
 retain their existing behavior. Catalog no-ops do not increment either revision.
 A concurrent unrelated mutation can also return conflict; callers should read
 again, not blindly replay a mutation after an uncertain response.
+
+Task and note authorship defaults to `unknown`, and handoff defaults to `none`.
+Cloud MCP capture defaults unspecified authorship to `agent`; HTTP capture
+defaults to `unknown`. Authorship is immutable after capture. Handoff changes
+increment the record revision and never start work. Existing v1 task and note
+outputs omit these fields and legacy edits preserve them. Metadata filtering is
+available through its separate paged API, not through catalog queries. Catalog
+project and tag associations remain separate operations.
 
 The adapter does not retry writes. A lost response is resolved by reading the
 stable record ID and revision. Saving content never starts execution.

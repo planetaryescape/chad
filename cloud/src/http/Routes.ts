@@ -9,6 +9,8 @@ import * as P from "../execution/Protocol.ts"
 import { Execution, Machines, Sessions } from "../execution/Services.ts"
 import { makePersistenceHandler } from "../persistence/Http.ts"
 import { Catalog } from "../workspace/Catalog.ts"
+import { Metadata } from "../workspace/Metadata.ts"
+import * as M from "../workspace/MetadataModel.ts"
 import * as C from "../workspace/CatalogModel.ts"
 import * as N from "../workspace/Note.ts"
 import { Notes } from "../workspace/Notes.ts"
@@ -154,6 +156,7 @@ const make = Effect.fnUntraced(function* (options: Options) {
   const todos = yield* Todos
   const notes = yield* Notes
   const catalog = yield* Catalog
+  const metadata = yield* Metadata
   const machines = yield* Machines
   const sessions = yield* Sessions
   const execution = yield* Execution
@@ -184,6 +187,9 @@ const make = Effect.fnUntraced(function* (options: Options) {
     "/api/notes/edit": command(N.Edit, notes.edit),
     "/api/notes/archive": command(N.Target, notes.archive),
     "/api/notes/restore": command(N.Target, notes.restore),
+    "/api/metadata/get": command(M.Target, metadata.get),
+    "/api/metadata/list": command(M.List, metadata.list),
+    "/api/metadata/set-handoff": command(M.SetHandoff, metadata.setHandoff),
     "/api/catalog/get": command(C.Get, catalog.get),
     "/api/catalog/query": command(C.Query, catalog.query),
     "/api/catalog/neighborhood": command(
@@ -374,6 +380,7 @@ const make = Effect.fnUntraced(function* (options: Options) {
     if (
       path.startsWith("/api/todos") ||
       path.startsWith("/api/notes") ||
+      path.startsWith("/api/metadata") ||
       path.startsWith("/api/catalog")
     ) {
       yield* authorizeWorkspace(request, options)

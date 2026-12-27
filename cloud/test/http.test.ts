@@ -19,6 +19,7 @@ import * as Workspace from "../src/workspace/Live.ts"
 import * as C from "../src/workspace/CatalogModel.ts"
 import * as N from "../src/workspace/Note.ts"
 import * as T from "../src/workspace/TodoModel.ts"
+import * as M from "../src/workspace/MetadataModel.ts"
 import worker from "../src/worker.ts"
 
 const ownerToken = "owner-http-fixture-".repeat(4)
@@ -575,7 +576,9 @@ it("serves stateless MCP discovery and task calls without exposing execution too
   expect(names).toContain("todosCapture")
   expect(names).toContain("notesGet")
   expect(names).toContain("catalog_get")
-  expect(names).toHaveLength(30)
+  expect(names).toContain("metadata_get")
+  expect(names).toContain("metadata_set_handoff")
+  expect(names).toHaveLength(33)
   expect(
     names.some((name) => /execution|claim|admit|machine/i.test(name)),
   ).toBe(false)
@@ -597,6 +600,76 @@ it("serves stateless MCP discovery and task calls without exposing execution too
     }),
   )
   expect(result.result.isError).not.toBe(true)
+  const metadata = await decoded(
+    await send("/api/metadata/get", { kind: "task", id: "mcp-task" }),
+    M.Entry,
+  )
+  expect(metadata.authoredBy).toBe("agent")
+  const changed = await rpc("tools/call", {
+    name: "metadata_set_handoff",
+    arguments: {
+      kind: "task",
+      id: "mcp-task",
+      expectedRevision: metadata.revision,
+      handoff: "ready_for_agent",
+    },
+  })
+  expect(await changed.text()).not.toContain('"isError":true')
+  expect(
+    (
+      await decoded(
+        await send("/api/metadata/get", { kind: "task", id: "mcp-task" }),
+        M.Entry,
+      )
+    ).handoff,
+  ).toBe("ready_for_agent")
+  expect(
+    (
+      await send("/api/metadata/set-handoff", {
+        kind: "task",
+        id: "mcp-task",
+        expectedRevision: metadata.revision,
+        handoff: "none",
+      })
+    ).status,
+  ).toBe(409)
+  expect(
+    (
+      await send(
+        "/api/metadata/get",
+        { kind: "task", id: "mcp-task" },
+        "wrong-token",
+      )
+    ).status,
+  ).toBe(401)
+  const filtered = await rpc("tools/call", {
+    name: "metadata_list",
+    arguments: {
+      kind: "task",
+      authoredBy: "agent",
+      handoff: "ready_for_agent",
+      limit: 10,
+    },
+  })
+  expect(await filtered.text()).toContain("mcp-task")
+  const note = await decoded(
+    await send("/api/notes/capture", {
+      id: "http-note",
+      title: "Note",
+      body: "",
+      project: null,
+    }),
+    N.Note,
+  )
+  expect(Object.hasOwn(note, "authoredBy")).toBe(false)
+  expect(
+    (
+      await decoded(
+        await send("/api/metadata/get", { kind: "note", id: "http-note" }),
+        M.Entry,
+      )
+    ).authoredBy,
+  ).toBe("unknown")
   const tasks = await decoded(
     await send("/api/todos/list", { limit: 10 }),
     T.Page,

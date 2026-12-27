@@ -43,6 +43,8 @@ export const tasks = sqliteTable(
     status: text("status").notNull(),
     revision: integer("revision").notNull(),
     sources: text("sources").notNull(),
+    authoredBy: text("authored_by").notNull().default("unknown"),
+    handoff: text("handoff").notNull().default("none"),
     ...timestamps,
   },
   (table) => [
@@ -59,6 +61,8 @@ export const notes = sqliteTable(
     project: text("project"),
     state: text("state").notNull(),
     revision: integer("revision").notNull(),
+    authoredBy: text("authored_by").notNull().default("unknown"),
+    handoff: text("handoff").notNull().default("none"),
     ...timestamps,
   },
   (table) => [

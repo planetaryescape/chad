@@ -102,6 +102,7 @@ export class Todos extends Context.Service<
       return Todos.of({
         capture: Effect.fn("Todos.capture")(function* (input) {
           const parsed = yield* parse(T.Capture, input)
+          const { authoredBy, handoff, ...content } = parsed
           return yield* transact(
             store,
             Effect.fnUntraced(function* (state) {
@@ -109,7 +110,7 @@ export class Todos extends Context.Service<
                 return yield* new T.TodoError({ reason: "conflict" })
               const now = DateTime.toEpochMillis(yield* DateTime.now)
               const task: T.Todo = {
-                ...parsed,
+                ...content,
                 sources: parsed.sources ?? [],
                 status: "todo",
                 revision: 1,
@@ -122,6 +123,14 @@ export class Todos extends Context.Service<
               }
             }),
             store.readRows([parsed.id], []),
+            {
+              kind: "task",
+              id: parsed.id,
+              metadata: {
+                ...(authoredBy === undefined ? {} : { authoredBy }),
+                ...(handoff === undefined ? {} : { handoff }),
+              },
+            },
           ).pipe(
             Effect.mapError(
               (error) => new T.TodoError({ reason: error.reason }),

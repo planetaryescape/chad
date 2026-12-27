@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import * as Metadata from "./MetadataModel.ts"
 
 export const Identifier = Schema.String.check(
   Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/),
@@ -43,6 +44,7 @@ export const Capture = Schema.Struct({
   id: Identifier,
   ...content,
   sources: Schema.optionalKey(Todo.fields.sources),
+  ...Metadata.Capture.fields,
 })
 export type Capture = typeof Capture.Type
 const target = { id: Identifier, expectedRevision: Revision }

@@ -57,6 +57,13 @@
       "when": 1797679853307,
       "tag": "0007_petite_meteorite",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798360797566,
+      "tag": "0008_yummy_silver_centurion",
+      "breakpoints": true
     }
   ]
 }
