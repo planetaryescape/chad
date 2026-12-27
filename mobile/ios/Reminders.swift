@@ -48,6 +48,7 @@ struct RemindersHome: View {
     let data: AppData
     let send: Send
     let openNote: @MainActor (String) -> Void
+    @Binding var compose: Bool
     @State private var path: [SmartList] = [.today]
     @State private var query = ""
     @State private var startAdding = false
@@ -80,6 +81,13 @@ struct RemindersHome: View {
                 }
             }
             .searchable(text: $query)
+            .onChange(of: compose, initial: true) {
+                guard compose else { return }
+                compose = false
+                query = ""
+                startAdding = true
+                path = [.today]
+            }
             .navigationTitle("Reminders")
             .navigationDestination(for: SmartList.self) { list in
                 ReminderListView(
@@ -179,7 +187,7 @@ private struct ReminderListView: View {
             commitNew()
             adding = false
         }
-        .task {
+        .task(id: startAdding) {
             guard startAdding else { return }
             do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
             startAdding = false

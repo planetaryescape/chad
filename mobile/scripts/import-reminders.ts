@@ -16,10 +16,10 @@ const Exported = Schema.Struct({
   recurrence: Schema.NullOr(Schema.String),
 })
 
-const [source] = process.argv.slice(2)
+const [source, phone] = process.argv.slice(2)
 if (!source)
   throw new Error(
-    "Usage: bun scripts/import-reminders.ts <reminders-export.json>",
+    "Usage: bun scripts/import-reminders.ts <reminders-export.json> [device-id]",
   )
 
 const millis = (value: string | null) =>
@@ -61,13 +61,36 @@ const notes = live.flatMap((r) =>
     : [],
 )
 
-const container = (
-  await $`xcrun simctl get_app_container ${await simulator()} dev.planetaryescape.chad data`.text()
-).trim()
-const target = `${container}/Library/Application Support/store.json`
-if (await Bun.file(target).exists())
-  throw new Error(
-    `${target} already exists. Delete the app first to re-import.`,
-  )
-await Bun.write(target, JSON.stringify({ items, notes }))
+const bundle = "dev.planetaryescape.chad"
+const destination = "Library/Application Support/store.json"
+const json = JSON.stringify({ items, notes })
+
+async function toSimulator() {
+  const container = (
+    await $`xcrun simctl get_app_container ${await simulator()} ${bundle} data`.text()
+  ).trim()
+  const target = `${container}/${destination}`
+  if (await Bun.file(target).exists())
+    throw new Error(
+      `${target} already exists. Delete the app first to re-import.`,
+    )
+  await Bun.write(target, json)
+}
+
+// Refuses to touch a phone that already has data. A failed listing throws, so it never writes blind.
+async function toPhone(device: string) {
+  const scratch = (await $`mktemp -d`.text()).trim()
+  try {
+    const listing = `${scratch}/files.json`
+    await $`xcrun devicectl device info files --device ${device} --domain-type appDataContainer --domain-identifier ${bundle} --json-output ${listing} --quiet`.quiet()
+    if ((await Bun.file(listing).text()).includes("store.json"))
+      throw new Error("The phone already has data. Nothing was written.")
+    await Bun.write(`${scratch}/store.json`, json)
+    await $`xcrun devicectl device copy to --device ${device} --domain-type appDataContainer --domain-identifier ${bundle} --source ${scratch}/store.json --destination ${destination}`.quiet()
+  } finally {
+    await $`rm -rf ${scratch}`
+  }
+}
+
+await (phone ? toPhone(phone) : toSimulator())
 console.log(`Imported ${items.length} reminders and ${notes.length} notes`)

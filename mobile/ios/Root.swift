@@ -33,6 +33,7 @@ struct AppData: Decodable {
     let completed: [Reminder]
     let notes: [Note]
     let error: String
+    let loaded: Bool
 }
 
 /// Mirrors the `Message` cases in src/app.ts. Nil fields are left out of the JSON.
@@ -84,11 +85,12 @@ private struct RootView: View {
     let send: Send
     @State private var tab = Tab.reminders
     @State private var notesPath: [String] = []
+    @State private var compose = false
 
     var body: some View {
         TabView(selection: $tab) {
             SwiftUI.Tab("Reminders", systemImage: "list.bullet", value: Tab.reminders) {
-                RemindersHome(data: data, send: send, openNote: openNote)
+                RemindersHome(data: data, send: send, openNote: openNote, compose: $compose)
                     .tint(.blue)
             }
             SwiftUI.Tab("Notes", systemImage: "note.text", value: Tab.notes) {
@@ -96,6 +98,8 @@ private struct RootView: View {
                     .tint(.notesYellow)
             }
         }
+        .onChange(of: data.loaded, initial: true) { capture() }
+        .onReceive(NotificationCenter.default.publisher(for: CaptureInbox.changed)) { _ in capture() }
         .onChange(of: data.error, initial: true) { _, error in
             if !error.isEmpty { Telemetry.failure(error.hasPrefix("Not saved") ? "app.save" : "app.load") }
         }
@@ -106,6 +110,18 @@ private struct RootView: View {
         .overlay(alignment: .top) {
             if !data.error.isEmpty {
                 Text(data.error).font(.footnote).padding(8).background(.red.opacity(0.9), in: .capsule)
+            }
+        }
+    }
+
+    private func capture() {
+        guard data.loaded else { return }
+        for text in CaptureInbox.take() {
+            tab = .reminders
+            if text.isEmpty {
+                compose = true
+            } else {
+                send(AppEvent(_tag: "Add", id: newID(), title: text, slot: Slot.next.rawValue))
             }
         }
     }

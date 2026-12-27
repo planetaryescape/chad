@@ -28,9 +28,16 @@ targets:
       properties:
         CFBundleDisplayName: chad
         UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         SentryDSN: ${CHAD_MOBILE_SENTRY_DSN}
+    entitlements:
+      path: build/Chad.entitlements
+      properties:
+        com.apple.developer.usernotifications.time-sensitive: true
     settings:
       base:
+        DEVELOPMENT_TEAM: ${CHAD_MOBILE_TEAM}
         PRODUCT_BUNDLE_IDENTIFIER: dev.planetaryescape.chad
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic

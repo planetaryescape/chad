@@ -9,6 +9,7 @@ export const Root = <Event>() =>
       completed: ReadonlyArray<Reminder>
       notes: ReadonlyArray<NoteRow>
       error: string
+      loaded: boolean
     },
     Event
   >("Root")

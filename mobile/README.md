@@ -10,7 +10,15 @@ On a Mac with Xcode, Bun and XcodeGen:
 ```sh
 bun scripts/run.ts
 bun scripts/import-reminders.ts ~/reminders.json
+bun scripts/device.ts
+bun scripts/import-reminders.ts ~/reminders.json <device-id>
 ```
+
+`device.ts` installs on a real phone and needs `CHAD_MOBILE_DEVICE` and `CHAD_MOBILE_TEAM` in the untracked `.env.local`. Import before the first launch; it refuses to overwrite a phone that has data.
+
+The app copies its data to Files > On My iPhone > chad > Backups before each day's first change and keeps 14 days.
+
+Capture without opening the app first: "New Reminder" and "Remind Me" are available to Siri, Spotlight, Shortcuts and the Action button.
 
 `run.ts` builds, installs and launches on the booted `iPhone 18 Pro` simulator. The import takes a personal export and writes it into the app's container. Never commit that export.
 

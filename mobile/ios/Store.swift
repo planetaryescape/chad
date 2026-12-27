@@ -20,8 +20,28 @@ enum StoreFile {
         }
     }
 
+    /// Keeps the file as it stood before each day's first write. Visible in the Files app.
+    private static func backUp() {
+        let files = FileManager.default
+        guard files.fileExists(atPath: url.path) else { return }
+        let folder = URL.documentsDirectory.appending(path: "Backups")
+        let day = Date.now.formatted(.iso8601.year().month().day())
+        let copy = folder.appending(path: "store-\(day).json")
+        guard !files.fileExists(atPath: copy.path) else { return }
+        do {
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            try files.copyItem(at: url, to: copy)
+            let copies = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            for old in copies.dropLast(14) { try files.removeItem(at: old) }
+        } catch {
+            Telemetry.failure("store.backup", error)
+        }
+    }
+
     static func write(_ json: String) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        backUp()
         try Data(json.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 

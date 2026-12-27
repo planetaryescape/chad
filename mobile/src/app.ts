@@ -180,7 +180,7 @@ const ChadMobile = component({
       return $.evolve(next).run(save)
     },
   },
-  view: (h, { store, now, error }) =>
+  view: (h, { store, now, error, loaded }) =>
     h.zStack.children(
       StoreBridge({}, (event) => Message.Loaded(event)),
       Root<typeof Message.Type>()(
@@ -189,6 +189,7 @@ const ChadMobile = component({
           completed: completedReminders(store, now),
           notes: noteRows(store, now),
           error,
+          loaded,
         },
         (message) => message,
       ),
