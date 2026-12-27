@@ -40,7 +40,7 @@ struct VoiceDraft: Codable, Equatable {
     var submission: VoiceSubmission?
 
     static func make(id: String, destination: VoiceDestination, target: VoiceNoteTarget? = nil, automatic: Bool = false) -> VoiceDraft {
-        VoiceDraft(version: 1, id: id, destination: destination, audioFilename: "voice-\(id).wav", target: target, phase: .ready, transcript: "", submission: automatic ? .holding : nil)
+        VoiceDraft(version: 1, id: id, destination: destination, audioFilename: "voice-\(id).wav", target: target, phase: automatic ? .recording : .ready, transcript: "", submission: automatic ? .holding : nil)
     }
 
     var shouldResumeAutomatically: Bool {

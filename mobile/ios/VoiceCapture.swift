@@ -54,24 +54,9 @@ final class VoiceCapture: ObservableObject {
     var microphoneReady: Bool { AVAudioApplication.shared.recordPermission == .granted }
 
     func open(_ destination: VoiceDestination, target: VoiceNoteTarget? = nil) {
-        open(destination, target: target, automatic: false)
-    }
-
-    private func open(_ destination: VoiceDestination, target: VoiceNoteTarget?, automatic: Bool) {
-        reconcile()
-        guard error.isEmpty, draft == nil else { return }
+        guard reconcile(), error.isEmpty, draft == nil else { return }
         do {
-            guard !(try CaptureInbox.pending()).contains(where: { capture in
-                if capture.voiceReference != nil { return true }
-                switch capture {
-                case .voiceReceipt, .voiceDiscardReceipt, .voiceConflict: return true
-                default: return false
-                }
-            }) else {
-                error = "A previous voice capture needs recovery before starting another."
-                return
-            }
-            let value = VoiceDraft.make(id: newID(), destination: destination, target: target, automatic: automatic)
+            let value = VoiceDraft.make(id: newID(), destination: destination, target: target)
             try store.create(value)
             draft = value
             status = ""
@@ -153,9 +138,12 @@ final class VoiceCapture: ObservableObject {
     }
 
     func beginHold(_ destination: VoiceDestination, target: VoiceNoteTarget? = nil) {
+        let holdStarted = ContinuousClock.now
         guard !busy, !isRecording else { return }
-        reconcile()
-        guard !busy, draft == nil else { return }
+        let reconcileStarted = ContinuousClock.now
+        let eligible = reconcile()
+        let reconcileDuration = ContinuousClock.now - reconcileStarted
+        guard eligible, !busy, draft == nil else { return }
         guard modelCached else {
             error = "Set up the English voice model in Voice Settings first."
             return
@@ -165,9 +153,19 @@ final class VoiceCapture: ObservableObject {
             return
         }
         error = ""
-        open(destination, target: target, automatic: true)
-        guard draft?.submission == .holding else { return }
-        record()
+        let creationStarted = ContinuousClock.now
+        do {
+            let value = VoiceDraft.make(id: newID(), destination: destination, target: target, automatic: true)
+            guard try store.audioIsAbsent(value) else { throw VoiceDraftError.exists }
+            try store.create(value)
+            draft = value
+            status = ""
+            Telemetry.distribution("voice.hold.durable_preparation.duration", (reconcileDuration + (ContinuousClock.now - creationStarted)) / .milliseconds(1), unit: .millisecond)
+            startRecording(value, holdStarted: holdStarted)
+        } catch {
+            Telemetry.distribution("voice.hold.durable_preparation.duration", (reconcileDuration + (ContinuousClock.now - creationStarted)) / .milliseconds(1), unit: .millisecond)
+            self.error = "The voice draft could not be created. Nothing was overwritten."
+        }
     }
 
     func endHold() {
@@ -236,11 +234,19 @@ final class VoiceCapture: ObservableObject {
     func record() {
         guard (prepared || draft?.submission == .holding), !busy, var value = draft, !hasAudio,
               value.phase == .ready || value.phase == .failed else { return }
-        let token = generation.advance()
         do {
             value.phase = .recording
             try store.update(value)
             draft = value
+            startRecording(value)
+        } catch {
+            self.error = "The voice draft could not be saved. Recording was not started."
+        }
+    }
+
+    private func startRecording(_ value: VoiceDraft, holdStarted: ContinuousClock.Instant? = nil) {
+        let token = generation.advance()
+        do {
             let url = try store.audioURL(value)
             interruptedToken = nil
             recorder.onFinished = { [weak self] finished, success in
@@ -259,6 +265,9 @@ final class VoiceCapture: ObservableObject {
                         throw HexVoiceError.microphonePermissionDenied
                     }
                     try await recorder.start(at: url, maxDuration: 60)
+                    if let holdStarted {
+                        Telemetry.distribution("voice.hold.recorder_start.duration", (ContinuousClock.now - holdStarted) / .milliseconds(1), unit: .millisecond)
+                    }
                     guard generation.accepts(token), !Task.isCancelled else {
                         return
                     }
@@ -436,9 +445,15 @@ final class VoiceCapture: ObservableObject {
         CaptureInbox.retry()
     }
 
-    func reconcile() {
+    @discardableResult
+    func reconcile() -> Bool {
         do {
             let captures = try CaptureInbox.pending()
+            let unresolved = captures.contains { capture in
+                if capture.voiceReference != nil { return true }
+                if case .voiceConflict = capture { return true }
+                return false
+            }
             let receipts = captures.compactMap { capture -> (id: String, discarded: Bool)? in
                 switch capture {
                 case let .voiceReceipt(id): return (id, false)
@@ -458,7 +473,7 @@ final class VoiceCapture: ObservableObject {
                         ? "The reminder could not be created. Copy the transcript or discard this draft."
                         : "The note changed or was deleted. Copy the transcript or discard this draft."
                     error = ""
-                    return
+                    return false
                 }
                 if !receipts.contains(where: { $0.id == value.id }) {
                     let pending = captures.contains { capture in
@@ -481,27 +496,35 @@ final class VoiceCapture: ObservableObject {
                             draft = recovered
                             status = "Recording stopped. The draft is kept for recovery."
                             error = ""
-                        } else if value.isEmptyLegacySetup, try discardEmptyDraft(value) {
-                            return
+                        } else if value.isEmptyLegacySetup {
+                            _ = try discardEmptyDraft(value)
                         } else if value.submission == .released {
                             resumeReleased()
                         }
                     }
-                    return
+                    if draft != nil { return false }
+                } else {
+                    _ = generation.advance()
+                    try store.clearAfterReceipt(value.id)
+                    draft = nil
                 }
-                _ = generation.advance()
-                try store.clearAfterReceipt(value.id)
-                draft = nil
             }
-            guard !receipts.isEmpty else { return }
-            for receipt in receipts {
-                try store.removeAudio(receipt.id)
-                try CaptureInbox.consumeVoiceReceipt(receipt.id)
+            if !receipts.isEmpty {
+                for receipt in receipts {
+                    try store.removeAudio(receipt.id)
+                    try CaptureInbox.consumeVoiceReceipt(receipt.id)
+                }
+                status = receipts.allSatisfy(\.discarded) ? "Draft discarded." : "Saved."
+                error = ""
             }
-            status = receipts.allSatisfy(\.discarded) ? "Draft discarded." : "Saved."
-            error = ""
+            if unresolved {
+                error = "A previous voice capture needs recovery before starting another."
+                return false
+            }
+            return true
         } catch {
             self.error = "Voice recovery needs attention. Existing draft and receipt data have been kept."
+            return false
         }
     }
 

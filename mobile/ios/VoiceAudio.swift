@@ -61,6 +61,10 @@ final class HexAudioRecorder: NSObject, AVAudioRecorderDelegate {
     }
 
     func start(at url: URL, maxDuration: TimeInterval = 60) async throws {
+        let started = ContinuousClock.now
+        defer {
+            Telemetry.distribution("voice.microphone.start.duration", (ContinuousClock.now - started) / .milliseconds(1), unit: .millisecond)
+        }
         guard maxDuration.isFinite, maxDuration > 0,
               let token = ownership.beginStart()
         else {
@@ -99,15 +103,19 @@ final class HexAudioRecorder: NSObject, AVAudioRecorderDelegate {
 
         let session = AVAudioSession.sharedInstance()
         do {
+            let sessionStarted = ContinuousClock.now
+            defer {
+                Telemetry.distribution("voice.microphone.session.duration", (ContinuousClock.now - sessionStarted) / .milliseconds(1), unit: .millisecond)
+            }
             try session.setCategory(.playAndRecord, mode: .measurement, options: [.mixWithOthers])
             try session.setActive(true)
+            if let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try? session.setPreferredInput(builtIn)
+            }
         } catch {
             ownership.failStart(token)
             deactivateSession()
             throw HexVoiceError.recordingFailed
-        }
-        if let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
-            try? session.setPreferredInput(builtIn)
         }
 
         let directory = url.deletingLastPathComponent()
@@ -141,7 +149,10 @@ final class HexAudioRecorder: NSObject, AVAudioRecorderDelegate {
         self.recorder = recorder
         activeURL = url
 
-        guard recorder.prepareToRecord(), recorder.record(forDuration: maxDuration),
+        let prepareStarted = ContinuousClock.now
+        let didStart = recorder.prepareToRecord() && recorder.record(forDuration: maxDuration)
+        Telemetry.distribution("voice.microphone.prepare.duration", (ContinuousClock.now - prepareStarted) / .milliseconds(1), unit: .millisecond)
+        guard didStart,
               ownership.markRecording(token)
         else {
             abandonStart(token, recorder)

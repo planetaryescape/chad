@@ -48,10 +48,10 @@ struct VoiceHoldButton: View {
             Button(action: accessibleToggle) {
                 Image(systemName: isActive ? "mic.fill" : "mic")
                     .font(.title3)
-                    .foregroundStyle(isActive ? Color.red : Color.primary)
+                    .foregroundStyle(microphoneColor)
                     .frame(minWidth: 44, minHeight: 44)
-                    .scaleEffect(isActive ? 1.08 : 1)
-                    .animation(.snappy(duration: 0.18), value: isActive)
+                    .scaleEffect(touching || isActive ? 1.08 : 1)
+                    .animation(.snappy(duration: 0.12), value: touching || isActive)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
@@ -88,6 +88,11 @@ struct VoiceHoldButton: View {
             }
         }
         .onDisappear { cancelGesture() }
+    }
+
+    private var microphoneColor: Color {
+        if isActive { return .red }
+        return touching ? .accentColor : .primary
     }
 
     private var holdGesture: some Gesture {
@@ -135,7 +140,7 @@ struct VoiceHoldButton: View {
         let token = pressToken
         activation?.cancel()
         activation = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(140))
+            try? await Task.sleep(for: .milliseconds(60))
             guard !Task.isCancelled, touching, !cancelled, token == pressToken else { return }
             if begin() {
                 didBegin = true

@@ -46,8 +46,8 @@ struct VoiceDraftTests {
         let inboxURL = root.appendingPathComponent("captures.json")
         let store = VoiceDraftStore(url: url, directory: audio)
         let quickInbox = CaptureStore(url: inboxURL)
-        var quick = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .reminder, automatic: true)
-        quick.phase = .recording
+        let quick = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .reminder, automatic: true)
+        try check(quick.phase == .recording)
         try store.create(quick)
         try check(quick.isEmptyAutomaticHold && store.audioIsAbsent(quick))
         try quickInbox.addVoiceDiscardReceipt(quick.id)
@@ -72,8 +72,10 @@ struct VoiceDraftTests {
         let draft = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .note)
         var automatic = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .reminder, automatic: true)
         try check(!automatic.shouldResumeAutomatically)
-        try check(!automatic.releaseHold())
-        automatic.phase = .recording
+        try check(automatic.phase == .recording)
+        var notRecording = automatic
+        notRecording.phase = .ready
+        try check(!notRecording.releaseHold())
         try check(automatic.isEmptyAutomaticHold)
         try check(try store.audioIsAbsent(automatic))
         let earlyAudio = try store.audioURL(automatic)
@@ -85,7 +87,7 @@ struct VoiceDraftTests {
         capturedText.transcript = "Kept"
         try check(!capturedText.isEmptyAutomaticHold)
         var appendDraft = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .appendToNote, target: VoiceNoteTarget(id: "note", title: "Title", body: "Body"), automatic: true)
-        appendDraft.phase = .recording
+        try check(appendDraft.phase == .recording)
         try check(appendDraft.isEmptyAutomaticHold)
         try store.create(appendDraft)
         let appendAudio = try store.audioURL(appendDraft)
@@ -114,6 +116,15 @@ struct VoiceDraftTests {
         try quickInbox.consumeVoiceReceipt(appendDraft.id)
         appendDraft.phase = .ready
         try check(!appendDraft.isEmptyLegacySetup)
+        try store.create(automatic)
+        var interruptedAutomatic = try VoiceDraftStore(url: url, directory: audio).read()
+        try check(interruptedAutomatic == automatic)
+        interruptedAutomatic?.interruptHold()
+        guard let interruptedAutomatic else { throw Failure.assertion }
+        try store.update(interruptedAutomatic)
+        try check(try VoiceDraftStore(url: url, directory: audio).read() == interruptedAutomatic)
+        try check(interruptedAutomatic.phase == .failed && !interruptedAutomatic.shouldResumeAutomatically)
+        try store.clearAfterReceipt(automatic.id)
         try check(automatic.releaseHold())
         try check(!automatic.isEmptyAutomaticHold)
         try check(automatic.shouldResumeAutomatically)
