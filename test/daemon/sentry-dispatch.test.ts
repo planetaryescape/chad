@@ -96,7 +96,7 @@ test("failed scheduling stays pending and a missing receipt recovers across rest
         projects: [{ id: "123", slug: "web" }],
         signingSecret: Redacted.make(secret),
       })
-      return yield* parse(
+      const parsed = yield* parse(
         {
           body,
           headers: {
@@ -109,6 +109,7 @@ test("failed scheduling stays pending and a missing receipt recovers across rest
         },
         observedAt,
       )
+      return parsed.alert
     }),
   )
   await Effect.runPromise(services.admission.admit(alert))

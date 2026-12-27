@@ -38,15 +38,16 @@ it.effect(
       const admission = yield* announcing(yield* makeAdmission(store), thread)
       yield* chat.failNext("post", new ChatError.Forbidden({ detail: "down" }))
 
-      expect((yield* admission.admit(alert)).status).toBe("accepted")
+      const title = "@everyone `boom`\n failed"
+      expect((yield* admission.admit(alert, title)).status).toBe("accepted")
       yield* TestClock.adjust("5 seconds")
-      expect((yield* admission.admit(alert)).status).toBe("duplicate")
+      expect((yield* admission.admit(alert, title)).status).toBe("duplicate")
       yield* TestClock.adjust("5 seconds")
 
       const posts = (yield* chat.calls).filter((call) => call.op === "post")
       expect(posts.map((call) => call.outcome)).toEqual(["Forbidden", "ok"])
       expect(posts[1]?.markdown).toBe(
-        "🔴 **web**: error in production\n[Open in Sentry](<https://example.sentry.io/issues/456/>)",
+        "🔴 **web**: error in production\n`@everyone boom failed`\n[Open in Sentry](<https://example.sentry.io/issues/456/>)",
       )
       expect(yield* admission.read).toHaveLength(1)
     }).pipe(

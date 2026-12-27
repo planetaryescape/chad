@@ -11,8 +11,14 @@ const icons = {
   debug: "⚪",
 } satisfies Record<Alert["level"], string>
 
-export const announcement = (alert: Alert) =>
-  `${icons[alert.level]} **${alert.project}**: ${alert.level} in ${alert.environment}\n[Open in Sentry](<https://${alert.organization}.sentry.io/issues/${alert.issueId}/>)`
+// A code span keeps Discord from reading mentions or markdown in text that came from the failing app.
+const quoted = (title: string) => {
+  const line = title.replace(/[`\s]+/g, " ").trim()
+  return line === "" ? "" : `\`${line.slice(0, 200)}\`\n`
+}
+
+export const announcement = (alert: Alert, title = "") =>
+  `${icons[alert.level]} **${alert.project}**: ${alert.level} in ${alert.environment}\n${quoted(title)}[Open in Sentry](<https://${alert.organization}.sentry.io/issues/${alert.issueId}/>)`
 
 /** Posts each newly saved alert once. The save never waits for the chat. */
 export const announcing = Effect.fnUntraced(function* (
@@ -21,8 +27,8 @@ export const announcing = Effect.fnUntraced(function* (
 ) {
   const chat = yield* Chat.Chat
   const scope = yield* Effect.scope
-  const announce = (alert: Alert) =>
-    chat.post(thread, { markdown: announcement(alert) }).pipe(
+  const announce = (alert: Alert, title?: string) =>
+    chat.post(thread, { markdown: announcement(alert, title) }).pipe(
       Effect.retry({
         times: 5,
         schedule: Schedule.exponential("1 second"),
@@ -39,13 +45,13 @@ export const announcing = Effect.fnUntraced(function* (
     )
   return Admission.of({
     ...admission,
-    admit: (input) =>
+    admit: (input, title) =>
       admission
-        .admit(input)
+        .admit(input, title)
         .pipe(
           Effect.tap((result) =>
             result.status === "accepted"
-              ? announce(result.alert).pipe(Effect.forkIn(scope))
+              ? announce(result.alert, title).pipe(Effect.forkIn(scope))
               : Effect.void,
           ),
         ),

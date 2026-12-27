@@ -70,6 +70,8 @@ export class Admission extends Context.Service<
   {
     readonly admit: (
       input: unknown,
+      /** Shown in the announcement only, never saved. */
+      title?: string,
     ) => Effect.Effect<AdmissionResult, AdmissionUnavailable | DeliveryConflict>
     readonly read: Effect.Effect<ReadonlyArray<Alert>, AdmissionUnavailable>
     readonly pending: Effect.Effect<ReadonlyArray<Alert>, AdmissionUnavailable>

@@ -76,6 +76,7 @@ const Payload = Schema.Struct({
       event_id: Alert.fields.eventId,
       datetime: Schema.DateTimeUtcFromString,
       level: Alert.fields.level,
+      title: Schema.optionalKey(Schema.String),
       environment: Schema.optionalKey(Alert.fields.environment),
       tags: Schema.Array(
         Schema.Tuple([
@@ -260,7 +261,7 @@ export const makeWebhookParser = Effect.fnUntraced(function* (
       eventId: event.event_id,
       observedAt: DateTime.toEpochMillis(event.datetime),
     }
-    return yield* Schema.decodeEffect(Alert)({
+    const alert = yield* Schema.decodeEffect(Alert)({
       source: "sentry",
       state: "firing",
       deliveryId: deliveryIdentity(evidence),
@@ -269,5 +270,6 @@ export const makeWebhookParser = Effect.fnUntraced(function* (
       level: event.level,
       environment,
     }).pipe(Effect.mapError(invalid))
+    return { alert, title: event.title }
   })
 })

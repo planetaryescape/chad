@@ -47,11 +47,19 @@ const request = (body = payload(), headers: Record<string, string> = {}) => ({
   },
 })
 
+const alertParser = makeWebhookParser(settings).pipe(
+  Effect.map(
+    (parse) =>
+      (...input: Parameters<typeof parse>) =>
+        parse(...input).pipe(Effect.map((parsed) => parsed.alert)),
+  ),
+)
+
 it.effect(
   "authenticates exact bytes and constrains freshness, resource, organization and project before exposing alert evidence",
   () =>
     Effect.gen(function* () {
-      const parse = yield* makeWebhookParser(settings)
+      const parse = yield* alertParser
       const alert = yield* parse(request(), now)
       expect(alert).toMatchObject({
         organization: "example",
@@ -183,7 +191,7 @@ it.effect(
         }),
         set: store.set,
       })
-      const parse = yield* makeWebhookParser(settings)
+      const parse = yield* alertParser
       const alert = yield* parse(request(), now)
       const results = yield* Effect.all(
         [admission.admit(alert), admission.admit(alert)],
@@ -227,7 +235,7 @@ it.effect(
           yield* store.set(key, value)
         }),
       })
-      const parse = yield* makeWebhookParser(settings)
+      const parse = yield* alertParser
       const alert = yield* parse(request(), now)
       const failure = yield* admission.admit(alert).pipe(Effect.flip)
       expect(failure).toMatchObject({

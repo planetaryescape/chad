@@ -177,14 +177,16 @@ export const start = Effect.fnUntraced(function* (options: Options) {
         { error: "invalid_body" },
       )
     }
-    const alert = yield* parse(
+    const { alert, title } = yield* parse(
       {
         body: new Uint8Array(buffered.success),
         headers: request.headers,
       },
       yield* Clock.currentTimeMillis,
     )
-    const saving = yield* admission.admit(alert).pipe(Effect.forkIn(scope))
+    const saving = yield* admission
+      .admit(alert, title)
+      .pipe(Effect.forkIn(scope))
     const outcome = yield* Fiber.join(saving).pipe(
       Effect.timeoutOption("200 millis"),
     )
@@ -194,7 +196,7 @@ export const start = Effect.fnUntraced(function* (options: Options) {
     // Sentry drops the request after about a second and may not send it again, so a slow save outlives the reply.
     yield* Fiber.join(saving).pipe(
       Effect.catchTag("SentryAdmissionUnavailable", () =>
-        admission.admit(alert).pipe(
+        admission.admit(alert, title).pipe(
           Effect.retry({
             times: 6,
             schedule: Schedule.exponential("500 millis"),
