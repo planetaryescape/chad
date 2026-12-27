@@ -10,12 +10,20 @@ packages:
   Sentry:
     url: https://github.com/getsentry/sentry-cocoa.git
     exactVersion: 9.38.0
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    exactVersion: 0.18.5
+    traits: []
 targets:
   Chad:
     type: application
     platform: iOS
     sources:
-      - ios
+      - path: ios
+        excludes:
+          - VoiceNotices.txt
+      - path: ios/VoiceNotices.txt
+        buildPhase: resources
       - path: build/app.js
         buildPhase: resources
     dependencies:
@@ -23,6 +31,8 @@ targets:
         product: EffectSwiftUI
       - package: Sentry
         product: Sentry
+      - package: FluidAudio
+        product: FluidAudio
     info:
       path: build/Info.plist
       properties:
@@ -30,6 +40,7 @@ targets:
         UILaunchScreen: {}
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        NSMicrophoneUsageDescription: Chad records a voice reminder or note when you choose to use the microphone. Recordings stay on this phone.
         SentryDSN: ${CHAD_MOBILE_SENTRY_DSN}
     entitlements:
       path: build/Chad.entitlements
