@@ -56,6 +56,7 @@ struct VoiceComposer: View {
                             Text(draft.transcript)
                                 .textSelection(.enabled)
                                 .accessibilityLabel("Transcript")
+                                .accessibilityValue(draft.transcript)
                         } else if draft.phase == .queued {
                             Label("Waiting for verified save", systemImage: "clock")
                             if storeError.isEmpty {
