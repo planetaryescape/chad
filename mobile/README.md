@@ -27,7 +27,8 @@ instead of reporting success. This does not enable cloud sync.
 
 Run `bun run check` for the TypeScript state tests and `bun run test:ios` on a Mac
 for capture-inbox persistence, acknowledgement failure and legacy migration tests.
-`bun run test:ios:local-store` runs only the local store core tests.
+`bun run test:ios:local-store` runs only the local store core tests, and
+`bun run test:ios:nag-planner` runs only the notification planner tests.
 
 ## Local store core, not wired yet
 
@@ -99,4 +100,16 @@ storage or hardware failure.
 
 Errors, traces, logs and metrics go to the Sentry project `chad-mobile` when `CHAD_MOBILE_SENTRY_DSN` is set in the untracked `.env.local`. Without it nothing is sent. Reminder titles and note text are never sent.
 
-A reminder pings at its due time, then again at 2, 5, 10, 15, 25, 40, 60, 90, 120, 180 and 240 minutes until it is done or moved. iOS keeps 64 pending notifications per app, so every reminder gets its first ping before any gets a repeat.
+A reminder alerts at its due time, then at +30 minutes, +2 hours, +6 hours and
++24 hours. The due alert is Time Sensitive. Followups are active alerts that
+respect Focus, only scheduled between 08:00 and 21:00 phone-local time. A
+followup whose time falls outside that window moves to the next local 08:00, and
+followups that land on the same instant for one reminder are collapsed to one.
+The times are always calculated from the original due time and offset, so an
+overdue reminder is not given new alerts relative to now and a deferred alert
+does not move again on the next save. Explicit snooze changes the due time, so
+the five alerts reanchor to it.
+
+iOS keeps at most 64 pending local notifications per app. Every reminder's true
+initial due alert is chosen before followups. `ios/NagPlanner.swift` is the pure
+Foundation planner used by the notification adapter.

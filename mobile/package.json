@@ -4,10 +4,11 @@
   "type": "module",
   "packageManager": "bun@1.4.5",
   "scripts": {
-    "check": "tsc --noEmit && bun test",
-    "test": "bun test",
-    "test:ios": "bun scripts/test-capture-store.ts && bun scripts/test-local-store.ts",
-    "test:ios:local-store": "bun scripts/test-local-store.ts"
+    "check": "tsc --noEmit && bun test ./src",
+    "test": "bun test ./src",
+    "test:ios": "bun scripts/test-capture-store.ts && bun scripts/test-local-store.ts && bun scripts/test-nag-planner.ts",
+    "test:ios:local-store": "bun scripts/test-local-store.ts",
+    "test:ios:nag-planner": "bun scripts/test-nag-planner.ts"
   },
   "dependencies": {
     "effect": "4.2.0",

@@ -15,12 +15,6 @@ enum Nags {
         let doneAt: Double?
     }
 
-    private struct Ping {
-        let item: Item
-        let date: Date
-        let step: Int
-    }
-
     static let category = UNNotificationCategory(
         identifier: "nag",
         actions: [
@@ -31,11 +25,6 @@ enum Nags {
         ],
         intentIdentifiers: []
     )
-
-    /// Minutes after the due time. It keeps going until the reminder is done or moved.
-    private static let ladder: [Double] = [0, 2, 5, 10, 15, 25, 40, 60, 90, 120, 180, 240]
-    /// iOS keeps at most 64 pending local notifications per app.
-    private static let limit = 64
 
     @MainActor private static var running: Task<Void, Never>?
 
@@ -65,41 +54,41 @@ enum Nags {
         defer { transaction.finish() }
         let now = Date.now
         let open = store.items.filter { $0.doneAt == nil && $0.due != nil }
-        let pings = open.flatMap { item -> [Ping] in
-            let due = Date(timeIntervalSince1970: item.due! / 1000)
-            var dates = ladder.map { due.addingTimeInterval($0 * 60) }.filter { $0 > now }
-            if dates.isEmpty {
-                dates = [15.0, 45, 90, 180, 360, 720].map { now.addingTimeInterval($0 * 60) }
-            }
-            return dates.enumerated().map { Ping(item: item, date: $0.element, step: $0.offset) }
-        }
-        // Every reminder gets its first ping before any reminder gets a repeat.
-        let chosen = pings
-            .sorted { ($0.step == 0 ? 0 : 1, $0.date) < ($1.step == 0 ? 0 : 1, $1.date) }
-            .prefix(limit)
+        let plan = NagPlanner.plan(
+            items: store.items.map { item in
+                NagPlanner.Item(
+                    id: item.id,
+                    title: item.title,
+                    due: item.due.map { Date(timeIntervalSince1970: $0 / 1000) },
+                    doneAt: item.doneAt.map { Date(timeIntervalSince1970: $0 / 1000) }
+                )
+            },
+            now: now,
+            calendar: Calendar.current
+        )
 
         let center = UNUserNotificationCenter.current()
         center.removeAllPendingNotificationRequests()
-        for ping in chosen {
+        for alert in plan.alerts {
             let content = UNMutableNotificationContent()
-            content.title = ping.item.title
-            content.body = ping.step == 0 ? "Now" : "Still not done"
+            content.title = alert.title
+            content.body = alert.step == 0 ? "Now" : "Still not done"
             content.sound = .default
-            content.interruptionLevel = .timeSensitive
+            content.interruptionLevel = alert.level == .timeSensitive ? .timeSensitive : .active
             content.categoryIdentifier = category.identifier
-            content.threadIdentifier = ping.item.id
-            content.userInfo = ["id": ping.item.id]
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, ping.date.timeIntervalSinceNow), repeats: false)
+            content.threadIdentifier = alert.itemID
+            content.userInfo = ["id": alert.itemID]
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, alert.date.timeIntervalSinceNow), repeats: false)
             do {
-                try await center.add(UNNotificationRequest(identifier: "\(ping.item.id)#\(ping.step)", content: content, trigger: trigger))
+                try await center.add(UNNotificationRequest(identifier: "\(alert.itemID)#\(alert.step)", content: content, trigger: trigger))
             } catch {
                 Telemetry.failure("nags.add", error)
             }
         }
         let status = await center.notificationSettings().authorizationStatus
         Telemetry.count("nags.scheduled", ["authorized": status == .authorized])
-        Telemetry.gauge("nags.pending", chosen.count)
-        Telemetry.gauge("nags.dropped", pings.count - chosen.count)
+        Telemetry.gauge("nags.pending", plan.alerts.count)
+        Telemetry.gauge("nags.dropped", plan.dropped)
 
         let delivered = await center.deliveredNotifications()
         let openIDs = Set(open.filter { $0.due! / 1000 <= now.timeIntervalSince1970 }.map(\.id))
