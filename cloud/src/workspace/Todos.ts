@@ -85,6 +85,10 @@ export class Todos extends Context.Service<
               },
             }
           }),
+          store.readRows(
+            parsed.changes.map((change) => change.id),
+            [],
+          ),
         ).pipe(
           Effect.mapError((error) => new T.TodoError({ reason: error.reason })),
         )
@@ -103,8 +107,6 @@ export class Todos extends Context.Service<
             Effect.fnUntraced(function* (state) {
               if (state.tasks.some((task) => task.id === parsed.id))
                 return yield* new T.TodoError({ reason: "conflict" })
-              if (state.tasks.length >= 500)
-                return yield* new T.TodoError({ reason: "capacity" })
               const now = DateTime.toEpochMillis(yield* DateTime.now)
               const task: T.Todo = {
                 ...parsed,
@@ -119,6 +121,7 @@ export class Todos extends Context.Service<
                 state: { ...state, tasks: [...state.tasks, task] },
               }
             }),
+            store.readRows([parsed.id], []),
           ).pipe(
             Effect.mapError(
               (error) => new T.TodoError({ reason: error.reason }),
@@ -127,43 +130,64 @@ export class Todos extends Context.Service<
         }),
         list: Effect.fn("Todos.list")(function* (input) {
           const parsed = yield* parse(T.List, input)
-          const state = yield* store.read.pipe(
+          const scope = parsed.state ?? "all"
+          const query = parsed.query?.toLowerCase()
+          const revision = yield* store.revision.pipe(
             Effect.mapError(
               (error) => new T.TodoError({ reason: error.reason }),
             ),
           )
-          const scope = parsed.state ?? "all"
-          const query = parsed.query?.toLowerCase()
-          const tasks = state.tasks
-            .filter((task) => {
-              const closed =
-                task.status === "done" || task.status === "cancelled"
-              if (scope === "open" && closed) return false
-              if (scope === "closed" && !closed) return false
-              if (parsed.status !== undefined && task.status !== parsed.status)
-                return false
-              if (
-                parsed.project !== undefined &&
-                task.project !== parsed.project
+          const tasks: T.Todo[] = []
+          let cursor = parsed.after
+          while (tasks.length <= parsed.limit) {
+            const rows = yield* store
+              .scanTasks(cursor, 100)
+              .pipe(
+                Effect.mapError(
+                  (error) => new T.TodoError({ reason: error.reason }),
+                ),
               )
-                return false
-              if (parsed.after !== undefined && !(task.id > parsed.after))
-                return false
-              if (
-                query !== undefined &&
-                ![
-                  task.id,
-                  task.title,
-                  task.description,
-                  task.project ?? "",
-                  ...task.sources.map((source) => source.excerpt),
-                ].some((value) => value.toLowerCase().includes(query))
-              ) {
-                return false
-              }
-              return true
-            })
-            .sort((a, b) => (a.id < b.id ? -1 : Number(a.id > b.id)))
+            tasks.push(
+              ...rows.filter((task) => {
+                const closed =
+                  task.status === "done" || task.status === "cancelled"
+                if (scope === "open" && closed) return false
+                if (scope === "closed" && !closed) return false
+                if (
+                  parsed.status !== undefined &&
+                  task.status !== parsed.status
+                )
+                  return false
+                if (
+                  parsed.project !== undefined &&
+                  task.project !== parsed.project
+                )
+                  return false
+                if (
+                  query !== undefined &&
+                  ![
+                    task.id,
+                    task.title,
+                    task.description,
+                    task.project ?? "",
+                    ...task.sources.map((source) => source.excerpt),
+                  ].some((value) => value.toLowerCase().includes(query))
+                ) {
+                  return false
+                }
+                return true
+              }),
+            )
+            if (rows.length < 100) break
+            cursor = rows.at(-1)?.id
+          }
+          const current = yield* store.revision.pipe(
+            Effect.mapError(
+              (error) => new T.TodoError({ reason: error.reason }),
+            ),
+          )
+          if (current !== revision)
+            return yield* new T.TodoError({ reason: "conflict" })
           const page = tasks.slice(0, parsed.limit)
           return {
             tasks: page,

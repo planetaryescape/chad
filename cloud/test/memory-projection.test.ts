@@ -278,6 +278,13 @@ it("returns 503 not_configured before snapshot sync and projects enriched memori
         project: "chad-cloud",
         priority: 1,
       })
+      yield* Effect.promise(() =>
+        env.DB.prepare(
+          `WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n WHERE x < 1300)
+           INSERT INTO workspace_tasks (id, title, description, project, priority, status, revision, sources, created_at, updated_at)
+           SELECT 'bulk-' || printf('%04d', x), 'Other', '', NULL, 1, 'todo', 1, '[]', 1, 1 FROM n`,
+        ).run(),
+      )
       yield* notes.capture({
         id: "note-alpha",
         title: "Alpha Architecture",

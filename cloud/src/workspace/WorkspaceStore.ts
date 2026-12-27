@@ -5,8 +5,8 @@ import * as Todo from "./TodoModel.ts"
 
 export const Workspace = Schema.Struct({
   revision: C.Revision,
-  tasks: Todo.Snapshot.fields.tasks,
-  notes: Note.Snapshot.fields.notes,
+  tasks: Schema.Array(Todo.Todo),
+  notes: Schema.Array(Note.Note),
   catalog: C.Snapshot,
 })
 export type Workspace = typeof Workspace.Type
@@ -25,6 +25,19 @@ export class WorkspaceStore extends Context.Service<
   WorkspaceStore,
   {
     readonly read: Effect.Effect<Workspace, WorkspaceError>
+    readonly revision: Effect.Effect<number, WorkspaceError>
+    readonly readRows: (
+      tasks: ReadonlyArray<string>,
+      notes: ReadonlyArray<string>,
+    ) => Effect.Effect<Workspace, WorkspaceError>
+    readonly scanTasks: (
+      after: string | undefined,
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<Todo.Todo>, WorkspaceError>
+    readonly scanNotes: (
+      after: string | undefined,
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<Note.Note>, WorkspaceError>
     readonly commit: (
       before: Workspace,
       after: Workspace,
@@ -32,15 +45,15 @@ export class WorkspaceStore extends Context.Service<
   }
 >()("chad/cloud/workspace/WorkspaceStore") {}
 
-export const transact = <A, E>(
+export const transact = Effect.fnUntraced(function* <A, E>(
   store: WorkspaceStore["Service"],
   operation: (
     state: Workspace,
   ) => Effect.Effect<{ readonly value: A; readonly state: Workspace }, E>,
-) =>
-  Effect.gen(function* () {
-    const before = yield* store.read
-    const result = yield* operation(before)
-    if (result.state !== before) yield* store.commit(before, result.state)
-    return result.value
-  })
+  read: Effect.Effect<Workspace, WorkspaceError> = store.read,
+) {
+  const before = yield* read
+  const result = yield* operation(before)
+  if (result.state !== before) yield* store.commit(before, result.state)
+  return result.value
+})

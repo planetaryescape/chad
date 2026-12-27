@@ -1,9 +1,11 @@
-import { and, eq, sql } from "drizzle-orm"
+import { and, asc, eq, gt, inArray, sql } from "drizzle-orm"
 import type { BatchItem } from "drizzle-orm/batch"
 import { drizzle } from "drizzle-orm/d1"
 import { Effect, Layer, Schema } from "effect"
 import { D1Binding } from "../storage/D1.ts"
 import * as Graph from "./CatalogGraph.ts"
+import * as Catalog from "./CatalogModel.ts"
+import * as Note from "./Note.ts"
 import * as T from "./schema.ts"
 import * as Todo from "./TodoModel.ts"
 import { Workspace, WorkspaceError, WorkspaceStore } from "./WorkspaceStore.ts"
@@ -40,7 +42,104 @@ export const layer = Layer.effect(
       ).pipe(
         Effect.mapError(() => new WorkspaceError({ reason: "corrupt_store" })),
       )
-    const read = Effect.gen(function* () {
+    const revision = Effect.fn("WorkspaceStore.revision")(function* () {
+      const [, rows] = yield* Effect.tryPromise({
+        try: () =>
+          db.batch([
+            db.insert(T.workspaceState).values({ id: 1 }).onConflictDoNothing(),
+            db
+              .select()
+              .from(T.workspaceState)
+              .where(eq(T.workspaceState.id, 1)),
+          ]),
+        catch: failed,
+      })
+      if (rows[0] === undefined)
+        return yield* new WorkspaceError({ reason: "corrupt_store" })
+      return yield* decode(Catalog.Revision, rows[0].revision)
+    })()
+    const decodeTask = (task: typeof T.tasks.$inferSelect) =>
+      decode(
+        Schema.fromJsonString(Todo.Todo.fields.sources),
+        task.sources,
+      ).pipe(
+        Effect.flatMap((sources) => decode(Todo.Todo, { ...task, sources })),
+      )
+    const scanTasks = Effect.fn("WorkspaceStore.scanTasks")(function* (
+      after: string | undefined,
+      limit: number,
+    ) {
+      const rows = yield* Effect.tryPromise({
+        try: () =>
+          db
+            .select()
+            .from(T.tasks)
+            .where(after === undefined ? undefined : gt(T.tasks.id, after))
+            .orderBy(asc(T.tasks.id))
+            .limit(limit),
+        catch: failed,
+      })
+      return yield* Effect.forEach(rows, decodeTask)
+    })
+    const scanNotes = Effect.fn("WorkspaceStore.scanNotes")(function* (
+      after: string | undefined,
+      limit: number,
+    ) {
+      const rows = yield* Effect.tryPromise({
+        try: () =>
+          db
+            .select()
+            .from(T.notes)
+            .where(after === undefined ? undefined : gt(T.notes.id, after))
+            .orderBy(asc(T.notes.id))
+            .limit(limit),
+        catch: failed,
+      })
+      return yield* Effect.forEach(rows, (row) => decode(Note.Note, row))
+    })
+    const readRows = Effect.fn("WorkspaceStore.readRows")(function* (
+      taskIds: ReadonlyArray<string>,
+      noteIds: ReadonlyArray<string>,
+    ) {
+      const [, states, tasks, notes] = yield* Effect.tryPromise({
+        try: () =>
+          db.batch([
+            db.insert(T.workspaceState).values({ id: 1 }).onConflictDoNothing(),
+            db
+              .select()
+              .from(T.workspaceState)
+              .where(eq(T.workspaceState.id, 1)),
+            db
+              .select()
+              .from(T.tasks)
+              .where(inArray(T.tasks.id, [...taskIds])),
+            db
+              .select()
+              .from(T.notes)
+              .where(inArray(T.notes.id, [...noteIds])),
+          ]),
+        catch: failed,
+      })
+      const state = states[0]
+      if (state === undefined)
+        return yield* new WorkspaceError({ reason: "corrupt_store" })
+      const decodedTasks = yield* Effect.forEach(tasks, decodeTask)
+      return yield* decode(Workspace, {
+        revision: state.revision,
+        tasks: decodedTasks,
+        notes,
+        catalog: {
+          revision: state.catalogRevision,
+          projects: [],
+          tags: [],
+          memberships: [],
+          tagAssignments: [],
+          relationships: [],
+          legacyMappings: [],
+        },
+      })
+    })
+    const read = Effect.fn("WorkspaceStore.read")(function* () {
       const [
         ,
         states,
@@ -60,8 +159,8 @@ export const layer = Layer.effect(
               .select()
               .from(T.workspaceState)
               .where(eq(T.workspaceState.id, 1)),
-            db.select().from(T.tasks).limit(501),
-            db.select().from(T.notes).limit(501),
+            db.select().from(T.tasks).orderBy(asc(T.tasks.id)).limit(500),
+            db.select().from(T.notes).orderBy(asc(T.notes.id)).limit(500),
             db.select().from(T.projects).limit(501),
             db.select().from(T.tags).limit(501),
             db.select().from(T.memberships).limit(5001),
@@ -74,6 +173,50 @@ export const layer = Layer.effect(
       const state = states[0]
       if (state === undefined)
         return yield* new WorkspaceError({ reason: "corrupt_store" })
+      const startRevision = yield* decode(Catalog.Revision, state.revision)
+      let taskPage = tasks
+      while (taskPage.length === 500) {
+        const last = taskPage.at(-1)
+        if (last === undefined) break
+        taskPage = yield* Effect.tryPromise({
+          try: () =>
+            db
+              .select()
+              .from(T.tasks)
+              .where(gt(T.tasks.id, last.id))
+              .orderBy(asc(T.tasks.id))
+              .limit(500),
+          catch: failed,
+        })
+        tasks.push(...taskPage)
+      }
+      let notePage = notes
+      while (notePage.length === 500) {
+        const last = notePage.at(-1)
+        if (last === undefined) break
+        notePage = yield* Effect.tryPromise({
+          try: () =>
+            db
+              .select()
+              .from(T.notes)
+              .where(gt(T.notes.id, last.id))
+              .orderBy(asc(T.notes.id))
+              .limit(500),
+          catch: failed,
+        })
+        notes.push(...notePage)
+      }
+      const current = yield* Effect.tryPromise({
+        try: () =>
+          db.select().from(T.workspaceState).where(eq(T.workspaceState.id, 1)),
+        catch: failed,
+      })
+      const currentRevision = yield* decode(
+        Catalog.Revision,
+        current[0]?.revision,
+      )
+      if (currentRevision !== startRevision)
+        return yield* new WorkspaceError({ reason: "conflict" })
       const decodedTasks = yield* Effect.forEach(tasks, (task) =>
         decode(
           Schema.fromJsonString(Todo.Todo.fields.sources),
@@ -119,7 +262,7 @@ export const layer = Layer.effect(
       )
         return yield* new WorkspaceError({ reason: "corrupt_store" })
       return { ...workspace, catalog: Graph.ordered(workspace.catalog) }
-    })
+    })()
     const commit = Effect.fn("WorkspaceStore.commit")(function* (
       before: Workspace,
       candidate: Workspace,
@@ -319,6 +462,13 @@ export const layer = Layer.effect(
           }),
       })
     })
-    return WorkspaceStore.of({ read, commit })
+    return WorkspaceStore.of({
+      read,
+      revision,
+      readRows,
+      scanTasks,
+      scanNotes,
+      commit,
+    })
   }),
 )

@@ -39,7 +39,9 @@ decoding. This adopts the inward dependency direction of the owner-selected
 
 ## Atomicity
 
-Reads use one D1 batch for a consistent workspace snapshot. Commits diff rows
+Compatibility snapshots page through task and note rows, and check the workspace
+revision after paging. A concurrent workspace change fails the read with conflict
+rather than returning a mixed snapshot. Commits diff rows
 and send one transactional D1 batch. Its first statement checks the expected
 workspace revision using the named `workspace_revision_guard` CHECK constraint.
 A stale write fails before applying any changes. D1 rolls back the whole batch,
@@ -72,20 +74,32 @@ membership and tag-assignment entity references, and both relationship ends.
 
 ## Bounds and verification
 
-The compatibility store deliberately reads the bounded existing workspace, not
-an unbounded scan: 500 tasks, 500 notes, 500 projects, 500 tags, 500 legacy labels,
-and 5,000 entries in each association/relationship collection. Each SELECT
-requests its capacity plus one so corrupt over-capacity data fails decoding.
-One read has ten statements in one D1 round trip, regardless of returned page
-size. A mutation adds one commit round trip with two guard/state statements plus
-one statement per changed or deleted relational record. No query runs per
-returned task or graph node.
+Ordinary task and note operations read only their target rows. Lists scan bounded
+ID-keyset pages and retain JavaScript Unicode filtering, with a revision check
+around the scan. Sparse matches may require scanning many pages. Catalog and
+memory still materialize the full graph through the compatibility snapshot;
+this is an interim cost, not a completed graph refactor. Catalog collections
+retain their existing limits. The version-1 import snapshot retains its original
+500-task and 500-note limits independently of the runtime workspace.
 
-Public lists preserve stable ID keyset cursors and bounded pages. Filtering is
-in memory over the capacity-bounded snapshot to preserve JavaScript Unicode
-search and graph semantics. This is not a claim of index-backed page filtering
-or a proven production latency budget. An SQL read projection can replace the
-snapshot path if measured latency justifies it without changing the service API.
+Each row read or changed is schema-validated. An unrelated corrupt task or note
+no longer blocks a targeted capture or edit. A list or compatibility snapshot
+fails with `corrupt_store` when it encounters corruption, without silently
+omitting or repairing the row. This changed isolation behavior requires
+explicit review before production deployment.
+
+For a single task or note capture or edit, the adapter uses two D1 round trips:
+one four-statement target/state read batch and one three-statement guarded write
+batch. A note get uses one four-statement read batch. These budgets do not
+grow with workspace size. Triage uses the same two round trips but its write
+batch adds one statement per changed task.
+
+Each list uses two two-statement revision batches and at least one additional
+round trip for a page of up to 100 candidate rows. Unicode substring filtering
+runs on decoded candidates in JavaScript, so sparse matches can require a scan
+of every remaining row and one extra empty page when the row count is an exact
+multiple of 100. The returned page remains bounded; the number of scan round
+trips is not constant.
 
 `cloud/test/workspace.test.ts` exercises public services over the test D1
 binding and parent-owned migrations. It covers durable sources and IDs,

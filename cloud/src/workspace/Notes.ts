@@ -58,6 +58,7 @@ export class Notes extends Context.Service<
               },
             }
           }),
+          store.readRows([], [input.id]),
         ).pipe(
           Effect.mapError((error) => new N.NoteError({ reason: error.reason })),
         )
@@ -79,8 +80,6 @@ export class Notes extends Context.Service<
             Effect.fnUntraced(function* (state) {
               if (state.notes.some((note) => note.id === parsed.id))
                 return yield* new N.NoteError({ reason: "conflict" })
-              if (state.notes.length >= 500)
-                return yield* new N.NoteError({ reason: "capacity" })
               const now = DateTime.toEpochMillis(yield* DateTime.now)
               const note: N.Note = {
                 ...parsed,
@@ -94,6 +93,7 @@ export class Notes extends Context.Service<
                 state: { ...state, notes: [...state.notes, note] },
               }
             }),
+            store.readRows([], [parsed.id]),
           ).pipe(
             Effect.mapError(
               (error) => new N.NoteError({ reason: error.reason }),
@@ -102,34 +102,55 @@ export class Notes extends Context.Service<
         }),
         get: Effect.fn("Notes.get")(function* (input) {
           const parsed = yield* parse(N.Get, input)
-          const state = yield* store.read.pipe(
-            Effect.mapError(
-              (error) => new N.NoteError({ reason: error.reason }),
-            ),
-          )
+          const state = yield* store
+            .readRows([], [parsed.id])
+            .pipe(
+              Effect.mapError(
+                (error) => new N.NoteError({ reason: error.reason }),
+              ),
+            )
           return yield* find(state.notes, parsed.id)
         }),
         list: Effect.fn("Notes.list")(function* (input) {
           const parsed = yield* parse(N.List, input)
-          const state = yield* store.read.pipe(
+          const filterState = parsed.state ?? "active"
+          const query = parsed.query?.toLowerCase()
+          const revision = yield* store.revision.pipe(
             Effect.mapError(
               (error) => new N.NoteError({ reason: error.reason }),
             ),
           )
-          const filterState = parsed.state ?? "active"
-          const query = parsed.query?.toLowerCase()
-          const notes = state.notes
-            .filter(
-              (note) =>
-                (filterState === "all" || note.state === filterState) &&
-                (parsed.project === undefined ||
-                  note.project === parsed.project) &&
-                (parsed.after === undefined || note.id > parsed.after) &&
-                (query === undefined ||
-                  note.title.toLowerCase().includes(query) ||
-                  note.body.toLowerCase().includes(query)),
+          const notes: N.Note[] = []
+          let cursor = parsed.after
+          while (notes.length <= parsed.limit) {
+            const rows = yield* store
+              .scanNotes(cursor, 100)
+              .pipe(
+                Effect.mapError(
+                  (error) => new N.NoteError({ reason: error.reason }),
+                ),
+              )
+            notes.push(
+              ...rows.filter(
+                (note) =>
+                  (filterState === "all" || note.state === filterState) &&
+                  (parsed.project === undefined ||
+                    note.project === parsed.project) &&
+                  (query === undefined ||
+                    note.title.toLowerCase().includes(query) ||
+                    note.body.toLowerCase().includes(query)),
+              ),
             )
-            .sort((a, b) => (a.id < b.id ? -1 : Number(a.id > b.id)))
+            if (rows.length < 100) break
+            cursor = rows.at(-1)?.id
+          }
+          const current = yield* store.revision.pipe(
+            Effect.mapError(
+              (error) => new N.NoteError({ reason: error.reason }),
+            ),
+          )
+          if (current !== revision)
+            return yield* new N.NoteError({ reason: "conflict" })
           const page = notes.slice(0, parsed.limit)
           return {
             notes: page.map(N.summarize),
