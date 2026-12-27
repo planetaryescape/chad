@@ -5,6 +5,30 @@ A single-user reminders and notes app. Data stays on the phone; it does not sync
 - `src/` is state, rules and what each screen shows, in TypeScript with Effect SwiftUI.
 - `ios/` is what only Swift can do: the screens (modelled on Reminders and Notes), the storage file and the nagging notifications.
 
+Voice capture is an explicit, on-device English workflow using Hex and Parakeet.
+The first setup downloads a large model only after the owner chooses Download
+Model. Recording starts only after tapping Record, stops after at most 60 seconds,
+and produces a final transcript for editing before saving as a reminder or a new
+note. There is no live transcript, Apple Speech fallback or cloud transcription.
+The About Voice sheet contains the bundled notices.
+
+One pending voice draft and its recording survive interruption or restart.
+Recordings are excluded from system backup and kept until the canonical save and
+capture receipt are verified, or the owner explicitly discards the draft.
+If cleanup fails after a save, the durable receipt permits cleanup to be retried.
+Pending captures replay by stable ID without overwriting an existing reminder or
+note. Dictation from a note editor appends only if the note still matches the
+captured text; a changed or deleted note keeps a read-only transcript that can be
+copied or explicitly discarded. A single canonical voice receipt prevents replay
+from recreating deleted captures or appending twice. If the saved
+store changes before a queued write, the write is rejected rather than replacing
+the newer state. Voice-only failures can be explicitly reloaded and replayed.
+If an unrelated save also failed, automatic reload remains blocked to protect
+that unsaved work.
+
+If a reminder transcript has no title after date interpretation, it is retained
+as a conflict so the transcript can be copied or the draft discarded.
+
 On a Mac with Xcode, Bun and XcodeGen:
 
 ```sh

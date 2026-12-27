@@ -1,6 +1,7 @@
 import AppIntents
 import Foundation
 
+@MainActor
 enum CaptureInbox {
     static let changed = Notification.Name("chad.capture.changed")
     private static let store = CaptureStore(
@@ -30,8 +31,37 @@ enum CaptureInbox {
         try store.acknowledge(ids)
     }
 
+    static func acknowledgeCaptures(_ captures: Set<CaptureReference>) throws {
+        try store.acknowledgeCaptures(captures)
+    }
+
     static func reminderIDs() throws -> Set<String> {
         try store.reminderIDs()
+    }
+
+    static func noteIDs() throws -> Set<String> {
+        try store.noteIDs()
+    }
+
+    static func appendReferences() throws -> Set<VoiceAppendReference> {
+        try store.appendReferences()
+    }
+
+    static func addVoice(_ capture: Capture) throws {
+        try store.addVoice(capture)
+        NotificationCenter.default.post(name: changed, object: nil)
+    }
+
+    static func consumeVoiceReceipt(_ id: String) throws {
+        try store.consumeVoiceReceipt(id)
+    }
+
+    static func addVoiceDiscardReceipt(_ id: String) throws {
+        try store.addVoiceDiscardReceipt(id)
+    }
+
+    static func retry() {
+        NotificationCenter.default.post(name: changed, object: nil)
     }
 }
 

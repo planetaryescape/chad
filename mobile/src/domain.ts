@@ -19,12 +19,24 @@ export const Note = Schema.Struct({
   title: Schema.String,
   body: Schema.String,
   updatedAt: Schema.Number,
+  lastVoiceCaptureId: Schema.optionalKey(Schema.String),
 })
 export type Note = typeof Note.Type
+
+export const VoiceReference = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(["reminder", "note", "append"]),
+})
+export type VoiceReference = typeof VoiceReference.Type
+export const VoiceReceipt = Schema.Struct({
+  ...VoiceReference.fields,
+  outcome: Schema.Literals(["saved", "conflict"]),
+})
 
 export const Store = Schema.Struct({
   items: Schema.Array(Item),
   notes: Schema.Array(Note),
+  voiceReceipt: Schema.optionalKey(VoiceReceipt),
 })
 export type Store = typeof Store.Type
 
@@ -252,6 +264,39 @@ export const addNote = (store: Store, id: string, now: number): Store => ({
   notes: [{ id, title: "", body: "", updatedAt: now }, ...store.notes],
 })
 
+export const captureNote = (
+  store: Store,
+  id: string,
+  title: string,
+  body: string,
+  now: number,
+): Store => {
+  if (store.voiceReceipt?.id === id) return store
+  if (store.notes.some((note) => note.id === id)) return store
+  return {
+    ...store,
+    notes: [{ id, title, body, updatedAt: now }, ...store.notes],
+    voiceReceipt: { id, kind: "note", outcome: "saved" },
+  }
+}
+
+export const captureReminder = (
+  store: Store,
+  id: string,
+  text: string,
+  slot: Slot,
+  now: number,
+): Store => {
+  if (store.voiceReceipt?.id === id) return store
+  const next = add(store, id, text, slot, now)
+  if (next === store)
+    return {
+      ...store,
+      voiceReceipt: { id, kind: "reminder", outcome: "conflict" },
+    }
+  return { ...next, voiceReceipt: { id, kind: "reminder", outcome: "saved" } }
+}
+
 export const editNote = (
   store: Store,
   id: string,
@@ -261,11 +306,59 @@ export const editNote = (
 ): Store => ({
   ...store,
   notes: store.notes.map((note) =>
-    note.id === id ? { id, title, body, updatedAt: now } : note,
+    note.id === id ? { ...note, title, body, updatedAt: now } : note,
   ),
 })
 
+export const appendVoiceNote = (
+  store: Store,
+  input: {
+    readonly id: string
+    readonly noteId: string
+    readonly expectedTitle: string
+    readonly expectedBody: string
+    readonly text: string
+  },
+  now: number,
+): { readonly store: Store; readonly conflict: boolean } => {
+  if (store.voiceReceipt?.id === input.id)
+    return { store, conflict: store.voiceReceipt.outcome === "conflict" }
+  const note = store.notes.find((entry) => entry.id === input.noteId)
+  if (
+    note === undefined ||
+    note.title !== input.expectedTitle ||
+    note.body !== input.expectedBody
+  )
+    return {
+      store: {
+        ...store,
+        voiceReceipt: { id: input.id, kind: "append", outcome: "conflict" },
+      },
+      conflict: true,
+    }
+  const separator =
+    note.body.length === 0 || note.body.endsWith("\n") ? "" : "\n"
+  return {
+    store: {
+      ...store,
+      voiceReceipt: { id: input.id, kind: "append", outcome: "saved" },
+      notes: store.notes.map((entry) =>
+        entry.id === note.id
+          ? {
+              ...entry,
+              body: `${entry.body}${separator}${input.text}`,
+              lastVoiceCaptureId: input.id,
+              updatedAt: now,
+            }
+          : entry,
+      ),
+    },
+    conflict: false,
+  }
+}
+
 export const removeNote = (store: Store, id: string): Store => ({
+  ...store,
   items: store.items.map((item) =>
     item.noteId === id ? { ...item, noteId: null } : item,
   ),

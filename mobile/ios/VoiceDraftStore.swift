@@ -1,0 +1,167 @@
+import Foundation
+
+struct VoiceGeneration {
+    private var value = 0
+
+    mutating func advance() -> Int {
+        value += 1
+        return value
+    }
+
+    func accepts(_ token: Int) -> Bool { value == token }
+}
+
+enum VoiceDestination: String, Codable {
+    case reminder, note, appendToNote
+}
+
+struct VoiceNoteTarget: Codable, Equatable {
+    let id: String
+    let title: String
+    let body: String
+}
+
+enum VoicePhase: String, Codable {
+    case ready, recording, review, queued, conflict, failed
+}
+
+struct VoiceDraft: Codable, Equatable {
+    let version: Int
+    let id: String
+    let destination: VoiceDestination
+    let audioFilename: String
+    let target: VoiceNoteTarget?
+    var phase: VoicePhase
+    var transcript: String
+
+    static func make(id: String, destination: VoiceDestination, target: VoiceNoteTarget? = nil) -> VoiceDraft {
+        VoiceDraft(version: 1, id: id, destination: destination, audioFilename: "voice-\(id).wav", target: target, phase: .ready, transcript: "")
+    }
+}
+
+enum VoiceDraftError: Error {
+    case corrupt, exists, missing, mismatch, unverified
+}
+
+final class VoiceDraftStore {
+    private let url: URL
+    private let directory: URL
+    private let lock = NSRecursiveLock()
+
+    init(url: URL, directory: URL) {
+        self.url = url
+        self.directory = directory
+    }
+
+    func read() throws -> VoiceDraft? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try readLocked()
+    }
+
+    func create(_ draft: VoiceDraft) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard try readLocked() == nil else { throw VoiceDraftError.exists }
+        try writeLocked(draft)
+    }
+
+    func update(_ draft: VoiceDraft) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let current = try readLocked() else { throw VoiceDraftError.missing }
+        guard current.id == draft.id, current.destination == draft.destination, current.target == draft.target,
+              current.audioFilename == draft.audioFilename
+        else { throw VoiceDraftError.mismatch }
+        try writeLocked(draft)
+    }
+
+    func audioURL(_ draft: VoiceDraft) throws -> URL {
+        try validate(draft)
+        return directory.appendingPathComponent(draft.audioFilename)
+    }
+
+    func clearAfterReceipt(_ id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let draft = try readLocked() else { throw VoiceDraftError.missing }
+        guard draft.id == id else { throw VoiceDraftError.mismatch }
+        try clearLocked()
+    }
+
+    func removeAudio(_ id: String) throws {
+        guard UUID(uuidString: id) != nil else { throw VoiceDraftError.corrupt }
+        let audio = directory.appendingPathComponent("voice-\(id).wav")
+        if FileManager.default.fileExists(atPath: audio.path) {
+            try FileManager.default.removeItem(at: audio)
+        }
+    }
+
+    func protectAudio(_ draft: VoiceDraft) throws {
+        var audio = try audioURL(draft)
+        #if os(iOS)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try audio.setResourceValues(values)
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: audio.path)
+        #endif
+    }
+
+    private func clearLocked() throws {
+        try FileManager.default.removeItem(at: url)
+        guard !FileManager.default.fileExists(atPath: url.path) else { throw VoiceDraftError.unverified }
+    }
+
+    private func validate(_ draft: VoiceDraft) throws {
+        guard draft.version == 1, UUID(uuidString: draft.id) != nil,
+              draft.audioFilename == "voice-\(draft.id).wav",
+              (draft.destination == .appendToNote) == (draft.target != nil),
+              draft.target?.id.isEmpty != true
+        else { throw VoiceDraftError.corrupt }
+    }
+
+    private func readLocked() throws -> VoiceDraft? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        do {
+            let data = try Data(contentsOf: url)
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  Set(object.keys).isSuperset(of: Set(["version", "id", "destination", "audioFilename", "phase", "transcript"])),
+                  Set(object.keys).isSubset(of: Set(["version", "id", "destination", "audioFilename", "target", "phase", "transcript"]))
+            else { throw VoiceDraftError.corrupt }
+            if let rawTarget = object["target"] {
+                guard let target = rawTarget as? [String: Any],
+                      Set(target.keys) == Set(["id", "title", "body"])
+                else { throw VoiceDraftError.corrupt }
+            }
+            let draft = try JSONDecoder().decode(VoiceDraft.self, from: data)
+            try validate(draft)
+            return draft
+        } catch {
+            throw VoiceDraftError.corrupt
+        }
+    }
+
+    private func writeLocked(_ draft: VoiceDraft) throws {
+        try validate(draft)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(iOS)
+        var protectedDirectory = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try protectedDirectory.setResourceValues(values)
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: directory.path)
+        #endif
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(draft)
+        #if os(iOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var protectedDraft = url
+        var draftValues = URLResourceValues()
+        draftValues.isExcludedFromBackup = true
+        try protectedDraft.setResourceValues(draftValues)
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
+        guard try readLocked() == draft else { throw VoiceDraftError.unverified }
+    }
+}

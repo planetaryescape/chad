@@ -3,7 +3,16 @@ import Foundation
 import SwiftUI
 
 enum StoreFile {
-    enum WriteError: Error { case unverified }
+    enum WriteError: LocalizedError {
+        case unverified, changed, staleVoice
+        var errorDescription: String? {
+            switch self {
+            case .unverified: "The save could not be verified."
+            case .changed: "The saved data changed. Pending changes need attention."
+            case .staleVoice: "The voice capture is no longer pending."
+            }
+        }
+    }
     static let changed = Notification.Name("chad.store.changed")
     static let empty = #"{"items":[],"notes":[]}"#
     private static let lock = NSRecursiveLock()
@@ -48,9 +57,10 @@ enum StoreFile {
     }
 
     @discardableResult
-    static func write(_ json: String) throws -> String {
+    static func write(_ json: String, expected: String) throws -> String {
         lock.lock()
         defer { lock.unlock() }
+        guard VoiceStoreGuard.matches(actual: readUnlocked(), expected: expected) else { throw WriteError.changed }
         return try writeUnlocked(json)
     }
 
@@ -68,6 +78,13 @@ enum StoreFile {
               let items = store["items"] as? [[String: Any]]
         else { return [] }
         return Set(items.compactMap { $0["id"] as? String })
+    }
+
+    static func noteIDs(in json: String) -> Set<String> {
+        guard let store = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let notes = store["notes"] as? [[String: Any]]
+        else { return [] }
+        return Set(notes.compactMap { $0["id"] as? String })
     }
 
     /// Applies a lock screen action while the Effect runtime may not be running.
@@ -130,15 +147,19 @@ enum StoreBridge {
     private struct Loaded: Encodable { let json: String }
     private struct SaveInput: Decodable {
         let json: String
+        let expectedJson: String
         let saveId: Int
+        let voice: CaptureReference?
     }
     private struct SaveOutput: Encodable {
         let saved: Bool
         let saveId: Int
-        let captureIds: [String]
+        let captures: [CaptureReference]
     }
-    private struct AckInput: Decodable { let ids: [String] }
+    private struct AckInput: Decodable { let captures: [CaptureReference] }
     private struct AckOutput: Encodable { let acknowledged: Bool }
+    private struct ReadInput: Decodable {}
+    private struct ReadOutput: Encodable { let json: String }
 
     private struct Bridge: View {
         let emit: @MainActor (Loaded) -> Void
@@ -165,18 +186,29 @@ enum StoreBridge {
     }
 
     @MainActor static let saveService = NativeServiceRegistration(name: "SaveStore") { (input: SaveInput) in
-        let pendingCaptureIds = try CaptureInbox.reminderIDs()
-        let persisted = try Telemetry.traced("store.save") { try StoreFile.write(input.json) }
+        let pending = try CaptureInbox.pending()
+        if let voice = input.voice, !VoiceStoreGuard.active(voice, in: pending) {
+            throw StoreFile.WriteError.staleVoice
+        }
+        let persisted = try Telemetry.traced("store.save") { try StoreFile.write(input.json, expected: input.expectedJson) }
         Telemetry.distribution("store.size", Double(persisted.utf8.count), unit: .byte)
         Nags.schedule(persisted)
-        let captureIds = pendingCaptureIds
-            .intersection(StoreFile.itemIDs(in: persisted))
-            .sorted()
-        return SaveOutput(saved: true, saveId: input.saveId, captureIds: captureIds)
+        let reminders = Set(pending.compactMap { capture -> String? in
+            guard case let .reminder(id, _) = capture else { return nil }
+            return id
+        })
+        let captures = VoiceStoreGuard.captures(persisted: persisted, reminders: reminders, notes: [], appends: [])
+            + VoiceStoreGuard.voiceCaptures(persisted: persisted, pending: pending)
+        return SaveOutput(saved: true, saveId: input.saveId, captures: captures)
     }
 
     @MainActor static let ackService = NativeServiceRegistration(name: "AcknowledgeCaptures") { (input: AckInput) in
-        try CaptureInbox.acknowledge(Set(input.ids))
+        try CaptureInbox.acknowledgeCaptures(Set(input.captures))
+        NotificationCenter.default.post(name: CaptureInbox.changed, object: nil)
         return AckOutput(acknowledged: true)
+    }
+
+    @MainActor static let readService = NativeServiceRegistration(name: "ReadStore") { (_: ReadInput) in
+        ReadOutput(json: StoreFile.read())
     }
 }

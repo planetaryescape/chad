@@ -6,7 +6,8 @@
   "scripts": {
     "check": "tsc --noEmit && bun test ./src",
     "test": "bun test ./src",
-    "test:ios": "bun scripts/test-capture-store.ts && bun scripts/test-local-store.ts && bun scripts/test-nag-planner.ts",
+    "test:ios": "bun scripts/test-capture-store.ts && bun scripts/test-local-store.ts && bun scripts/test-nag-planner.ts && bun scripts/test-voice-draft.ts && bun scripts/test-voice-support.ts",
+    "test:ios:voice-draft": "bun scripts/test-voice-draft.ts",
     "test:ios:local-store": "bun scripts/test-local-store.ts",
     "test:ios:nag-planner": "bun scripts/test-nag-planner.ts"
   },

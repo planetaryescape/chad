@@ -49,6 +49,7 @@ struct RemindersHome: View {
     let send: Send
     let openNote: @MainActor (String) -> Void
     @Binding var compose: Bool
+    let voice: @MainActor () -> Void
     @State private var path: [SmartList] = [.today]
     @State private var query = ""
     @State private var startAdding = false
@@ -65,9 +66,12 @@ struct RemindersHome: View {
                     }
                     .background(Color(.systemGroupedBackground))
                     .safeAreaInset(edge: .bottom, alignment: .trailing) {
-                        NewReminderButton {
-                            startAdding = true
-                            path = [.today]
+                        HStack {
+                            VoiceButton(action: voice)
+                            NewReminderButton {
+                                startAdding = true
+                                path = [.today]
+                            }
                         }
                     }
                 } else {
@@ -76,7 +80,7 @@ struct RemindersHome: View {
                         groups: sections((data.reminders + data.completed).filter {
                             $0.title.localizedCaseInsensitiveContains(query)
                         }) { $0.done ? "Completed" : "Open" },
-                        data: data, send: send, openNote: openNote, canAdd: false, startAdding: .constant(false)
+                        data: data, send: send, openNote: openNote, canAdd: false, startAdding: .constant(false), voice: voice
                     )
                 }
             }
@@ -93,7 +97,7 @@ struct RemindersHome: View {
                 ReminderListView(
                     title: (list.title, list.color),
                     groups: list.rows(data),
-                    data: data, send: send, openNote: openNote, canAdd: list != .completed, startAdding: $startAdding
+                    data: data, send: send, openNote: openNote, canAdd: list != .completed, startAdding: $startAdding, voice: voice
                 )
             }
         }
@@ -154,6 +158,7 @@ private struct ReminderListView: View {
     let openNote: @MainActor (String) -> Void
     let canAdd: Bool
     @Binding var startAdding: Bool
+    let voice: @MainActor () -> Void
 
     @FocusState private var focus: Focus?
     @State private var adding = false
@@ -212,7 +217,12 @@ private struct ReminderListView: View {
             if adding {
                 composer
             } else if canAdd && focus == nil {
-                NewReminderButton { adding = true }
+                HStack {
+                    VoiceButton(action: voice)
+                    NewReminderButton { adding = true }
+                }
+            } else if focus == nil {
+                VoiceButton(action: voice)
             }
         }
         .sheet(item: $details) { reminder in

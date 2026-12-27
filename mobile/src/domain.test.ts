@@ -1,9 +1,15 @@
 import { expect, test } from "bun:test"
 import {
   add,
+  appendVoiceNote,
+  captureNote,
+  captureReminder,
+  editNote,
   itemFromNote,
   noteFromItem,
   parseCapture,
+  remove,
+  removeNote,
   type Store,
   toggleDone,
 } from "./domain"
@@ -23,6 +29,109 @@ test("capture reads the time out of the title", () => {
     repeat: "weekly",
   })
   expect(parseCapture("buy 2 bins", now).due).toBeUndefined()
+})
+
+test("replaying a note capture never overwrites edits", () => {
+  const initial = captureNote(
+    { items: [], notes: [] },
+    "voice-note",
+    "",
+    "first",
+    now,
+  )
+  const edited: Store = {
+    ...initial,
+    notes: [
+      {
+        id: "voice-note",
+        title: "Edited",
+        body: "New content",
+        updatedAt: now + 1,
+      },
+    ],
+  }
+  const replay = captureNote(edited, "voice-note", "", "first", now + 2)
+  expect(replay).toBe(edited)
+  expect(replay.notes[0]?.body).toBe("New content")
+  const deleted = removeNote(replay, "voice-note")
+  expect(captureNote(deleted, "voice-note", "", "first", now)).toBe(deleted)
+})
+
+test("voice append is revision-safe and replays without losing later edits", () => {
+  const initial = captureNote(
+    { items: [], notes: [] },
+    "note",
+    "Title",
+    "Before",
+    now,
+  )
+  const input = {
+    id: "voice-op",
+    noteId: "note",
+    expectedTitle: "Title",
+    expectedBody: "Before",
+    text: "Added",
+  }
+  const appended = appendVoiceNote(initial, input, now + 1)
+  expect(appended.conflict).toBe(false)
+  expect(appended.store.notes[0]?.body).toBe("Before\nAdded")
+  const edited = editNote(
+    appended.store,
+    "note",
+    "Title",
+    "Changed later",
+    now + 2,
+  )
+  const replay = appendVoiceNote(edited, input, now + 3)
+  expect(replay.conflict).toBe(false)
+  expect(replay.store).toBe(edited)
+  expect(replay.store.notes[0]?.body).toBe("Changed later")
+  const deleted = removeNote(edited, "note")
+  expect(appendVoiceNote(deleted, input, now).store).toBe(deleted)
+  expect(
+    appendVoiceNote(
+      editNote(initial, "note", "Title", "Someone else", now),
+      input,
+      now,
+    ).conflict,
+  ).toBe(true)
+  expect(appendVoiceNote({ ...initial, notes: [] }, input, now).conflict).toBe(
+    true,
+  )
+  const conflict = appendVoiceNote({ ...initial, notes: [] }, input, now)
+  expect(conflict.store.voiceReceipt).toEqual({
+    id: "voice-op",
+    kind: "append",
+    outcome: "conflict",
+  })
+  expect(appendVoiceNote(conflict.store, input, now).store).toBe(conflict.store)
+})
+
+test("deleted voice reminder remains deleted on lost-ack replay", () => {
+  const saved = captureReminder(
+    { items: [], notes: [] },
+    "voice",
+    "Call",
+    "next",
+    now,
+  )
+  const deleted = remove(saved, "voice")
+  expect(captureReminder(deleted, "voice", "Call", "next", now)).toBe(deleted)
+  const conflict = captureReminder(
+    { items: [], notes: [] },
+    "empty",
+    "tomorrow",
+    "next",
+    now,
+  )
+  expect(conflict.voiceReceipt).toEqual({
+    id: "empty",
+    kind: "reminder",
+    outcome: "conflict",
+  })
+  expect(captureReminder(conflict, "empty", "tomorrow", "next", now)).toBe(
+    conflict,
+  )
 })
 
 test("replaying a capture with the same id keeps the first reminder", () => {

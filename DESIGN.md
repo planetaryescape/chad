@@ -39,3 +39,16 @@ Defined in `ui/src/styles/shell.css` on `:root`.
 
 - The dashboard CSP allows `font-src 'self'` and `img-src 'self' data:`; the server serves `/assets/*.{js,css,woff2}` only.
 - Accessible names and tested copy remain stable contracts.
+
+## Native iOS
+
+`mobile/ios/` uses SwiftUI, not the dashboard's CSS tokens. Preserve system text,
+SF Symbols, semantic surfaces, blue reminder controls and yellow note controls.
+
+Voice capture lives in a native sheet beside the existing capture actions.
+Show one next step: download the English model, record, review the transcript,
+then save. Recording does not start during setup. Stop and Save are separate.
+
+Keep pending saves, verified saves and conflicts distinct. A conflict keeps the
+transcript selectable; discarding a draft requires confirmation. Use system
+scrolling and Dynamic Type rather than shrinking text to fit.

@@ -12,6 +12,8 @@ struct NotesHome: View {
     let data: AppData
     let send: Send
     @Binding var path: [String]
+    let voice: @MainActor () -> Void
+    let appendVoice: @MainActor (VoiceNoteTarget) -> Void
     @State private var query = ""
 
     private var matches: [Note] {
@@ -51,7 +53,7 @@ struct NotesHome: View {
             .navigationSubtitle("\(data.notes.count) Notes")
             .safeAreaInset(edge: .bottom) { bottomBar }
             .navigationDestination(for: String.self) { id in
-                NoteEditor(id: id, data: data, send: send)
+                NoteEditor(id: id, data: data, send: send, appendVoice: appendVoice)
             }
         }
     }
@@ -59,6 +61,7 @@ struct NotesHome: View {
     private var bottomBar: some View {
         HStack {
             Spacer()
+            VoiceButton(action: voice)
             Button("New Note", systemImage: "square.and.pencil") {
                 let id = newID()
                 send(AppEvent(_tag: "AddNote", id: id))
@@ -99,10 +102,12 @@ private struct NoteEditor: View {
     let id: String
     let data: AppData
     let send: Send
+    let appendVoice: @MainActor (VoiceNoteTarget) -> Void
     @State private var title = ""
     @State private var text = ""
     @State private var loaded = false
     @State private var saved = ["", ""]
+    @State private var movingToVoice = false
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
 
@@ -125,6 +130,13 @@ private struct NoteEditor: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("Dictate into Note", systemImage: "mic") {
+                    flush()
+                    let target = VoiceNoteTarget(id: id, title: title, body: text)
+                    movingToVoice = true
+                    dismiss()
+                    appendVoice(target)
+                }
                 Menu("Remind Me", systemImage: "bell") {
                     Section("Remind me about this note") {
                         ForEach(Slot.allCases, id: \.self) { slot in
@@ -198,12 +210,17 @@ private struct NoteEditor: View {
 
     private func flush() {
         guard loaded, saved != [title, text] else { return }
+        let previous = saved
         saved = [title, text]
-        send(AppEvent(_tag: "EditNote", id: id, title: title, body: text))
+        send(AppEvent(_tag: "EditNote", id: id, title: title, body: text, expectedTitle: previous[0], expectedBody: previous[1]))
     }
 
     private func leave() {
         guard loaded else { return }
+        if movingToVoice {
+            flush()
+            return
+        }
         if title.isEmpty && text.isEmpty {
             send(AppEvent(_tag: "DeleteNote", id: id))
         } else {

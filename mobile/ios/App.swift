@@ -14,7 +14,7 @@ struct ChadApp: App {
     }
 
     @MainActor private static let registrations = [Root.registration, StoreBridge.registration]
-    @MainActor private static let services = [StoreBridge.saveService, StoreBridge.ackService]
+    @MainActor private static let services = [StoreBridge.saveService, StoreBridge.ackService, StoreBridge.readService]
 
     var body: some Scene {
         WindowGroup {

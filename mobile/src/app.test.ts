@@ -82,3 +82,118 @@ test("capture cleanup failure records saved progress and allows reload", () => {
   expect(reloaded.loaded).toBe(true)
   expect(reloaded.store.items.map((item) => item.id)).toEqual(["capture-1"])
 })
+
+test("note capture uses the queued save and replay preserves existing edits", () => {
+  const loaded = modelOf(
+    ChadMobile.update(
+      modelOf(ChadMobile.init({})),
+      Message.Loaded({ json: empty }),
+      {},
+    ),
+  )
+  const first = ChadMobile.update(
+    loaded,
+    Message.CaptureNote({ id: "voice-note", title: "", body: "Captured" }),
+    {},
+  )
+  expect(commandsOf(first)).toHaveLength(1)
+  expect(commandsOf(first)).toEqual([
+    expect.objectContaining({
+      args: expect.objectContaining({
+        voice: { id: "voice-note", kind: "note" },
+      }),
+    }),
+  ])
+  const edited = modelOf(first)
+  const replay = ChadMobile.update(
+    {
+      ...edited,
+      store: {
+        ...edited.store,
+        notes: [
+          { id: "voice-note", title: "Edited", body: "Kept", updatedAt: 1 },
+        ],
+      },
+    },
+    Message.CaptureNote({ id: "voice-note", title: "", body: "Captured" }),
+    {},
+  )
+  expect(modelOf(replay).store.notes[0]?.body).toBe("Kept")
+  expect(commandsOf(replay)).toEqual([
+    expect.objectContaining({
+      args: expect.objectContaining({
+        voice: { id: "voice-note", kind: "note" },
+      }),
+    }),
+  ])
+})
+
+test("voice reload requires drained failures and never discards unrelated edits", () => {
+  const loaded = modelOf(
+    ChadMobile.update(
+      modelOf(ChadMobile.init({})),
+      Message.Loaded({ json: empty }),
+      {},
+    ),
+  )
+  const voice = modelOf(
+    ChadMobile.update(
+      loaded,
+      Message.VoiceReminder({ id: "voice", title: "Call", slot: "next" }),
+      {},
+    ),
+  )
+  const failed = modelOf(
+    ChadMobile.update(
+      voice,
+      Message.SaveFailed({ saveId: 1, reason: "changed" }),
+      {},
+    ),
+  )
+  const reload = ChadMobile.update(failed, Message.ReloadVoice(), {})
+  expect(commandsOf(reload)).toHaveLength(1)
+  const refreshed = modelOf(
+    ChadMobile.update(
+      modelOf(reload),
+      Message.VoiceReloaded({ saveId: 1, json: empty }),
+      {},
+    ),
+  )
+  expect(refreshed.store.items).toEqual([])
+  expect(refreshed.captureRetry).toBe(1)
+
+  const unrelated = modelOf(
+    ChadMobile.update(
+      loaded,
+      Message.Add({ id: "other", title: "Other", slot: "next" }),
+      {},
+    ),
+  )
+  const both = modelOf(
+    ChadMobile.update(
+      unrelated,
+      Message.VoiceReminder({ id: "voice", title: "Call", slot: "next" }),
+      {},
+    ),
+  )
+  const firstFailed = modelOf(
+    ChadMobile.update(
+      both,
+      Message.SaveFailed({ saveId: 1, reason: "changed" }),
+      {},
+    ),
+  )
+  const bothFailed = modelOf(
+    ChadMobile.update(
+      firstFailed,
+      Message.SaveFailed({ saveId: 2, reason: "changed" }),
+      {},
+    ),
+  )
+  const blocked = ChadMobile.update(bothFailed, Message.ReloadVoice(), {})
+  expect(commandsOf(blocked)).toHaveLength(0)
+  expect(modelOf(blocked).store.items.map((item) => item.id)).toEqual([
+    "other",
+    "voice",
+  ])
+})
