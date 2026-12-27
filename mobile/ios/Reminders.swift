@@ -52,6 +52,7 @@ struct RemindersHome: View {
     @ObservedObject var voice: VoiceCapture
     let voiceActions: VoiceActions
     let voiceHoldOwner: UUID?
+    let voiceLocked: Bool
     @State private var path: [SmartList] = [.today]
     @State private var query = ""
     @State private var startAdding = false
@@ -69,9 +70,14 @@ struct RemindersHome: View {
                     .background(Color(.systemGroupedBackground))
                     .safeAreaInset(edge: .bottom, alignment: .trailing) {
                         VStack(alignment: .trailing, spacing: 8) {
-                            VoiceInlineFeedback(voice: voice)
+                            VoiceInlineFeedback(voice: voice, isLocked: voiceLocked)
                             HStack {
-                                ReminderVoiceHold(voice: voice, actions: voiceActions, activeOwner: voiceHoldOwner)
+                                ReminderVoiceHold(
+                                    voice: voice,
+                                    actions: voiceActions,
+                                    activeOwner: voiceHoldOwner,
+                                    isLocked: voiceLocked
+                                )
                                 NewReminderButton {
                                     startAdding = true
                                     path = [.today]
@@ -86,7 +92,7 @@ struct RemindersHome: View {
                             $0.title.localizedCaseInsensitiveContains(query)
                         }) { $0.done ? "Completed" : "Open" },
                         data: data, send: send, openNote: openNote, canAdd: false, startAdding: .constant(false),
-                        voice: voice, voiceActions: voiceActions, voiceHoldOwner: voiceHoldOwner
+                        voice: voice, voiceActions: voiceActions, voiceHoldOwner: voiceHoldOwner, voiceLocked: voiceLocked
                     )
                 }
             }
@@ -109,7 +115,7 @@ struct RemindersHome: View {
                     title: (list.title, list.color),
                     groups: list.rows(data),
                     data: data, send: send, openNote: openNote, canAdd: list != .completed, startAdding: $startAdding,
-                    voice: voice, voiceActions: voiceActions, voiceHoldOwner: voiceHoldOwner
+                    voice: voice, voiceActions: voiceActions, voiceHoldOwner: voiceHoldOwner, voiceLocked: voiceLocked
                 )
             }
         }
@@ -173,6 +179,7 @@ private struct ReminderListView: View {
     @ObservedObject var voice: VoiceCapture
     let voiceActions: VoiceActions
     let voiceHoldOwner: UUID?
+    let voiceLocked: Bool
 
     @FocusState private var focus: Focus?
     @State private var adding = false
@@ -232,16 +239,26 @@ private struct ReminderListView: View {
         }
         .safeAreaInset(edge: .bottom, alignment: .trailing) {
             VStack(alignment: .trailing, spacing: 8) {
-                VoiceInlineFeedback(voice: voice)
+                VoiceInlineFeedback(voice: voice, isLocked: voiceLocked)
                 if adding {
                     composer
                 } else if canAdd && focus == nil {
                     HStack {
-                        ReminderVoiceHold(voice: voice, actions: voiceActions, activeOwner: voiceHoldOwner)
+                        ReminderVoiceHold(
+                            voice: voice,
+                            actions: voiceActions,
+                            activeOwner: voiceHoldOwner,
+                            isLocked: voiceLocked
+                        )
                         NewReminderButton { adding = true }
                     }
                 } else if focus == nil {
-                    ReminderVoiceHold(voice: voice, actions: voiceActions, activeOwner: voiceHoldOwner)
+                    ReminderVoiceHold(
+                        voice: voice,
+                        actions: voiceActions,
+                        activeOwner: voiceHoldOwner,
+                        isLocked: voiceLocked
+                    )
                 }
             }
         }
@@ -520,18 +537,22 @@ private struct ReminderVoiceHold: View {
     @ObservedObject var voice: VoiceCapture
     let actions: VoiceActions
     let activeOwner: UUID?
+    let isLocked: Bool
     @State private var owner = UUID()
 
     private var isHolding: Bool { activeOwner == owner }
+    private var isLockedHold: Bool { isHolding && isLocked }
 
     var body: some View {
         VoiceHoldButton(
             accessibilityLabel: "Hold to record a reminder",
             canStart: voice.draft == nil && !voice.busy && !isHolding,
             isActive: isHolding,
+            isLocked: isLockedHold,
             begin: { actions.begin(owner, .reminder, nil) },
             end: { actions.end(owner) },
             cancel: { actions.cancel(owner) },
+            lock: { actions.lock(owner) },
             accessibleToggle: {
                 if isHolding {
                     actions.end(owner)

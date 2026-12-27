@@ -40,7 +40,15 @@ targets:
         UILaunchScreen: {}
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        NSMicrophoneUsageDescription: Chad records a voice reminder or note when you choose to use the microphone. Recordings stay on this phone.
+        NSMicrophoneUsageDescription: Chad records dictation and voice memos when you start recording. Originals stay on your phone and upload to your private backup only when you enable it.
+        UIBackgroundModes:
+          - audio
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.planetaryescape.chad.recordings
+            CFBundleURLSchemes:
+              - chad-recordings
+        ChadRecordingCloudURL: ${CHAD_RECORDING_CLOUD_URL}
+        ChadRecordingApprovalURL: ${CHAD_RECORDING_APPROVAL_URL}
         SentryDSN: ${CHAD_MOBILE_SENTRY_DSN}
     entitlements:
       path: build/Chad.entitlements

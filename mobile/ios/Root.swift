@@ -95,13 +95,14 @@ private struct VoiceHoldSession: Equatable {
     let owner: UUID
     let draftID: String
     let context: VoiceHoldContext
+    var locked: Bool
 }
 
 private struct RootView: View {
     let data: AppData
     let send: Send
     @State private var tab = Tab.reminders
-    @State private var notesPath: [String] = []
+    @State private var notesPath: [NotesRoute] = []
     @State private var compose = false
     @StateObject private var voice = VoiceCapture.shared
     @State private var activeSheet: VoiceSheet?
@@ -118,7 +119,8 @@ private struct RootView: View {
                     compose: $compose,
                     voice: voice,
                     voiceActions: voiceActions,
-                    voiceHoldOwner: voiceHold?.owner
+                    voiceHoldOwner: voiceHold?.owner,
+                    voiceLocked: voiceHold?.locked ?? false
                 )
                     .tint(.blue)
             }
@@ -129,9 +131,17 @@ private struct RootView: View {
                     path: $notesPath,
                     voice: voice,
                     voiceActions: voiceActions,
-                    voiceHoldOwner: voiceHold?.owner
+                    voiceHoldOwner: voiceHold?.owner,
+                    voiceLocked: voiceHold?.locked ?? false
                 )
                     .tint(.notesYellow)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let hold = voiceHold, hold.locked {
+                LockedVoiceBar(voice: voice, context: hold.context) {
+                    endVoice(hold.owner)
+                }
             }
         }
         .sheet(item: $activeSheet) { sheet in
@@ -152,7 +162,7 @@ private struct RootView: View {
         .onChange(of: data.captureRetry) { capture() }
         .onReceive(NotificationCenter.default.publisher(for: CaptureInbox.changed)) { _ in capture() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            cancelActiveVoice()
+            cancelUnlockedVoice()
         }
         .onChange(of: data.error, initial: true) { _, error in
             if !error.isEmpty {
@@ -164,17 +174,25 @@ private struct RootView: View {
             Telemetry.gauge("reminders.open", data.reminders.count)
             Telemetry.gauge("reminders.overdue", data.reminders.filter(\.late).count)
         }
+        .task {
+            RecordingLibrary.shared.refresh()
+            RecordingCloud.shared.resume()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
+                if hasLockedActiveRecording {
+                    return
+                }
                 cancelActiveVoice()
                 voice.suspend()
             } else if phase == .active {
                 capture()
+                RecordingCloud.shared.resume()
             }
         }
-        .onChange(of: tab) { _, _ in cancelActiveVoice() }
+        .onChange(of: tab) { _, _ in cancelUnlockedVoice() }
         .onChange(of: activeSheet) { _, sheet in
-            if sheet != nil { cancelActiveVoice() }
+            if sheet != nil { cancelUnlockedVoice() }
         }
         .onChange(of: voice.isRecording) { _, recording in
             if recording {
@@ -246,6 +264,8 @@ private struct RootView: View {
             begin: { owner, destination, target in beginVoice(owner, destination, target: target) },
             end: { owner in endVoice(owner) },
             cancel: { owner in cancelVoice(owner) },
+            lock: { owner in lockVoice(owner) },
+            startMemo: { startMemoVoice() },
             openSettings: { activeSheet = .settings }
         )
     }
@@ -302,9 +322,39 @@ private struct RootView: View {
         voiceHold = VoiceHoldSession(
             owner: owner,
             draftID: draft.id,
-            context: holdContext(destination, target: target)
+            context: holdContext(destination, target: target),
+            locked: false
         )
         return true
+    }
+
+    @MainActor private func startMemoVoice() {
+        guard voiceHold == nil else { return }
+        guard !voice.busy else { return }
+        guard voice.draft == nil else {
+            activeSheet = .recovery
+            return
+        }
+        if voice.memoNeedsSetup {
+            activeSheet = .settings
+            return
+        }
+        voice.startMemo()
+        guard let draft = voice.draft, draft.destination == .memo,
+              draft.submission == .holding, draft.phase == .recording,
+              voice.busy || voice.isRecording else { return }
+        voiceHold = VoiceHoldSession(
+            owner: UUID(),
+            draftID: draft.id,
+            context: .memo,
+            locked: true
+        )
+    }
+
+    @MainActor private func lockVoice(_ owner: UUID) {
+        guard var hold = voiceHold, hold.owner == owner, !hold.locked else { return }
+        hold.locked = true
+        voiceHold = hold
     }
 
     @MainActor private func endVoice(_ owner: UUID) {
@@ -322,7 +372,13 @@ private struct RootView: View {
     }
 
     @MainActor private func cancelVoice(_ owner: UUID) {
-        guard let hold = voiceHold, hold.owner == owner else { return }
+        guard let hold = voiceHold, hold.owner == owner, !hold.locked else { return }
+        voiceHold = nil
+        voice.cancelHold()
+    }
+
+    @MainActor private func cancelUnlockedVoice() {
+        guard let hold = voiceHold, !hold.locked else { return }
         voiceHold = nil
         voice.cancelHold()
     }
@@ -333,17 +389,26 @@ private struct RootView: View {
         voice.cancelHold()
     }
 
+    private var hasLockedActiveRecording: Bool {
+        guard let hold = voiceHold, hold.locked, let draft = voice.draft,
+              draft.id == hold.draftID, draft.submission == .holding,
+              draft.phase == .recording
+        else { return false }
+        return voice.isRecording || voice.busy
+    }
+
     private func holdContext(_ destination: VoiceDestination, target: VoiceNoteTarget?) -> VoiceHoldContext {
         switch destination {
         case .reminder: .reminder
         case .note: .note
         case .appendToNote: .append(noteID: target?.id ?? "")
+        case .memo: .memo
         }
     }
 
     private func openNote(_ id: String) {
         tab = .notes
-        notesPath = [id]
+        notesPath = [.note(id)]
     }
 }
 

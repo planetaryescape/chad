@@ -6,6 +6,8 @@ struct VoiceActions {
     let begin: @MainActor (UUID, VoiceDestination, VoiceNoteTarget?) -> Bool
     let end: @MainActor (UUID) -> Void
     let cancel: @MainActor (UUID) -> Void
+    let lock: @MainActor (UUID) -> Void
+    let startMemo: @MainActor () -> Void
     let openSettings: @MainActor () -> Void
 }
 
@@ -13,6 +15,7 @@ enum VoiceHoldContext: Equatable {
     case reminder
     case note
     case append(noteID: String)
+    case memo
 }
 
 struct VoiceSettingsButton: View {
@@ -30,18 +33,24 @@ struct VoiceHoldButton: View {
     let accessibilityLabel: String
     let canStart: Bool
     let isActive: Bool
+    let isLocked: Bool
     let begin: @MainActor () -> Bool
     let end: @MainActor () -> Void
     let cancel: @MainActor () -> Void
+    let lock: @MainActor () -> Void
     let accessibleToggle: @MainActor () -> Void
 
     @GestureState private var gestureActive = false
     @State private var touching = false
     @State private var didBegin = false
     @State private var cancelled = false
+    @State private var localLocked = false
+    @State private var lockProgress = 0.0
     @State private var pressToken = 0
     @State private var gestureEpoch = 0
     @State private var activation: Task<Void, Never>?
+
+    private var lockHeld: Bool { localLocked || isLocked }
 
     var body: some View {
         ZStack {
@@ -60,15 +69,23 @@ struct VoiceHoldButton: View {
         }
         .contentShape(Circle())
         .gesture(holdGesture)
-        .opacity(canStart || isActive ? 1 : 0.45)
+        .opacity(canStart || isActive || isLocked ? 1 : 0.45)
+        .overlay(alignment: .top) {
+            if touching && !lockHeld {
+                lockHint
+                    .offset(y: -36)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            }
+        }
+        .animation(.snappy(duration: 0.15), value: touching && !lockHeld)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isActive ? "Finish recording" : accessibilityLabel)
-        .accessibilityValue(isActive ? "Recording" : "")
-        .accessibilityHint(isActive ? "Activate to finish and save." : "Touch and hold, then release to save. Or activate to start, then activate again to finish.")
+        .accessibilityLabel(accessibilityTitle)
+        .accessibilityValue(accessibilityValue)
+        .accessibilityHint(accessibilityHint)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { accessibleToggle() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            cancelGesture()
+            if !lockHeld { cancelGesture() }
         }
         .onChange(of: gestureActive) { _, active in
             if active {
@@ -77,7 +94,7 @@ struct VoiceHoldButton: View {
                 let epoch = gestureEpoch
                 Task { @MainActor in
                     await Task.yield()
-                    guard epoch == gestureEpoch, !gestureActive, touching || didBegin else { return }
+                    guard epoch == gestureEpoch, !gestureActive, !lockHeld, touching || didBegin else { return }
                     cancelGesture()
                 }
             }
@@ -85,14 +102,54 @@ struct VoiceHoldButton: View {
         .onChange(of: isActive) { _, active in
             if !active, !touching {
                 didBegin = false
+                localLocked = false
+                lockProgress = 0
             }
         }
-        .onDisappear { cancelGesture() }
+        .onDisappear {
+            if lockHeld {
+                resetLocalGesture()
+            } else {
+                cancelGesture()
+            }
+        }
+    }
+
+    private var accessibilityTitle: String {
+        if isLocked { return "Stop recording" }
+        return isActive ? "Finish recording" : accessibilityLabel
+    }
+
+    private var accessibilityValue: String {
+        if isLocked { return "Locked" }
+        return isActive ? "Recording" : ""
+    }
+
+    private var accessibilityHint: String {
+        if isLocked { return "Activate to stop and save." }
+        if isActive { return "Slide up to lock handsfree, or release to save." }
+        return "Touch and hold, then release to save. Slide up to lock handsfree. Or activate to start, then activate again to finish."
     }
 
     private var microphoneColor: Color {
-        if isActive { return .red }
+        if isActive || isLocked { return .red }
         return touching ? .accentColor : .primary
+    }
+
+    private var lockHint: some View {
+        HStack(spacing: 4) {
+            Image(systemName: lockProgress >= 1 ? "lock.fill" : "lock.open")
+            Text(lockProgress >= 1 ? "Lock" : "Slide up")
+            ProgressView(value: lockProgress)
+                .progressViewStyle(.linear)
+                .frame(width: 24)
+        }
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.thinMaterial, in: .capsule)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var holdGesture: some Gesture {
@@ -101,14 +158,38 @@ struct VoiceHoldButton: View {
                 active = true
             }
             .onChanged { value in
+                guard !lockHeld else { return }
                 if !touching {
                     guard canStart || isActive else { return }
                     gestureEpoch += 1
                     touching = true
                     cancelled = false
+                    lockProgress = 0
                     scheduleActivation()
                 }
                 guard touching, !cancelled else { return }
+                let upward = -value.translation.height
+                let sideways = abs(value.translation.width)
+                let progress = Double(max(0, min(1, upward / 64)))
+                lockProgress = upward > sideways ? progress : 0
+                if upward >= 64, upward > sideways {
+                    activation?.cancel()
+                    activation = nil
+                    if !didBegin, !isActive {
+                        if begin() {
+                            didBegin = true
+                        } else {
+                            cancelled = true
+                            lockProgress = 0
+                            return
+                        }
+                    }
+                    lockProgress = 1
+                    localLocked = true
+                    touching = false
+                    lock()
+                    return
+                }
                 let distance = hypot(value.translation.width, value.translation.height)
                 if distance > 64 {
                     cancelled = true
@@ -121,12 +202,17 @@ struct VoiceHoldButton: View {
                 }
             }
             .onEnded { _ in
+                if lockHeld {
+                    resetLocalGesture()
+                    return
+                }
                 guard touching else { return }
                 let hadBegun = didBegin
                 gestureEpoch += 1
                 touching = false
                 cancelled = false
                 didBegin = false
+                lockProgress = 0
                 activation?.cancel()
                 activation = nil
                 if hadBegun {
@@ -141,7 +227,7 @@ struct VoiceHoldButton: View {
         activation?.cancel()
         activation = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(60))
-            guard !Task.isCancelled, touching, !cancelled, token == pressToken else { return }
+            guard !Task.isCancelled, touching, !cancelled, !lockHeld, token == pressToken else { return }
             if begin() {
                 didBegin = true
             } else {
@@ -152,6 +238,10 @@ struct VoiceHoldButton: View {
     }
 
     private func cancelGesture() {
+        guard !lockHeld else {
+            resetLocalGesture()
+            return
+        }
         activation?.cancel()
         activation = nil
         gestureEpoch += 1
@@ -159,8 +249,19 @@ struct VoiceHoldButton: View {
         touching = false
         cancelled = false
         didBegin = false
+        lockProgress = 0
         if hadBegun {
             cancel()
         }
+    }
+
+    private func resetLocalGesture() {
+        activation?.cancel()
+        activation = nil
+        gestureEpoch += 1
+        touching = false
+        cancelled = false
+        didBegin = false
+        lockProgress = 0
     }
 }

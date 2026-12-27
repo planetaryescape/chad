@@ -12,7 +12,7 @@ struct VoiceGeneration {
 }
 
 enum VoiceDestination: String, Codable {
-    case reminder, note, appendToNote
+    case reminder, note, appendToNote, memo
 }
 
 struct VoiceNoteTarget: Codable, Equatable {
@@ -38,9 +38,10 @@ struct VoiceDraft: Codable, Equatable {
     var phase: VoicePhase
     var transcript: String
     var submission: VoiceSubmission?
+    let createdAt: TimeInterval?
 
     static func make(id: String, destination: VoiceDestination, target: VoiceNoteTarget? = nil, automatic: Bool = false) -> VoiceDraft {
-        VoiceDraft(version: 1, id: id, destination: destination, audioFilename: "voice-\(id).wav", target: target, phase: automatic ? .recording : .ready, transcript: "", submission: automatic ? .holding : nil)
+        VoiceDraft(version: 1, id: id, destination: destination, audioFilename: "voice-\(id).\(destination == .memo ? "m4a" : "wav")", target: target, phase: automatic ? .recording : .ready, transcript: "", submission: automatic ? .holding : nil, createdAt: Date().timeIntervalSince1970)
     }
 
     var shouldResumeAutomatically: Bool {
@@ -116,7 +117,16 @@ final class VoiceDraftStore {
     }
 
     func audioIsAbsent(_ draft: VoiceDraft) throws -> Bool {
-        let audio = try audioURL(draft)
+        try audioIsAbsent(id: draft.id, type: draft.destination == .memo ? "m4a" : "wav")
+    }
+
+    func audioURL(id: String, type: String) throws -> URL {
+        guard UUID(uuidString: id) != nil, type == "wav" || type == "m4a" else { throw VoiceDraftError.corrupt }
+        return directory.appendingPathComponent("voice-\(id).\(type)")
+    }
+
+    func audioIsAbsent(id: String, type: String) throws -> Bool {
+        let audio = try audioURL(id: id, type: type)
         do {
             _ = try FileManager.default.attributesOfItem(atPath: audio.path)
             return false
@@ -139,11 +149,11 @@ final class VoiceDraftStore {
         try clearLocked()
     }
 
-    func removeAudio(_ id: String) throws {
-        guard UUID(uuidString: id) != nil else { throw VoiceDraftError.corrupt }
-        let audio = directory.appendingPathComponent("voice-\(id).wav")
-        if FileManager.default.fileExists(atPath: audio.path) {
+    func removeAudio(_ id: String, type: String = "wav") throws {
+        let audio = try audioURL(id: id, type: type)
+        if !(try audioIsAbsent(id: id, type: type)) {
             try FileManager.default.removeItem(at: audio)
+            guard try audioIsAbsent(id: id, type: type) else { throw VoiceDraftError.unverified }
         }
     }
 
@@ -164,8 +174,9 @@ final class VoiceDraftStore {
 
     private func validate(_ draft: VoiceDraft) throws {
         guard draft.version == 1, UUID(uuidString: draft.id) != nil,
-              draft.audioFilename == "voice-\(draft.id).wav",
+              draft.audioFilename == "voice-\(draft.id).\(draft.destination == .memo ? "m4a" : "wav")",
               (draft.destination == .appendToNote) == (draft.target != nil),
+              draft.createdAt?.isFinite != false,
               draft.target?.id.isEmpty != true
         else { throw VoiceDraftError.corrupt }
     }
@@ -176,7 +187,7 @@ final class VoiceDraftStore {
             let data = try Data(contentsOf: url)
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   Set(object.keys).isSuperset(of: Set(["version", "id", "destination", "audioFilename", "phase", "transcript"])),
-                  Set(object.keys).isSubset(of: Set(["version", "id", "destination", "audioFilename", "target", "phase", "transcript", "submission"]))
+                  Set(object.keys).isSubset(of: Set(["version", "id", "destination", "audioFilename", "target", "phase", "transcript", "submission", "createdAt"]))
             else { throw VoiceDraftError.corrupt }
             if let rawTarget = object["target"] {
                 guard let target = rawTarget as? [String: Any],
@@ -185,6 +196,9 @@ final class VoiceDraftStore {
             }
             if let submission = object["submission"] {
                 guard let value = submission as? String, VoiceSubmission(rawValue: value) != nil else { throw VoiceDraftError.corrupt }
+            }
+            if let createdAt = object["createdAt"] {
+                guard createdAt is NSNumber else { throw VoiceDraftError.corrupt }
             }
             let draft = try JSONDecoder().decode(VoiceDraft.self, from: data)
             try validate(draft)

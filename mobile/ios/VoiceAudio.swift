@@ -60,14 +60,15 @@ final class HexAudioRecorder: NSObject, AVAudioRecorderDelegate {
         return max(0, min(1, (decibels + 48) / 48))
     }
 
-    func start(at url: URL, maxDuration: TimeInterval = 60) async throws {
+    func start(at url: URL, maxDuration: TimeInterval? = 60) async throws {
         let started = ContinuousClock.now
         defer {
             Telemetry.distribution("voice.microphone.start.duration", (ContinuousClock.now - started) / .milliseconds(1), unit: .millisecond)
         }
-        guard maxDuration.isFinite, maxDuration > 0,
-              let token = ownership.beginStart()
-        else {
+        if let maxDuration, !maxDuration.isFinite || maxDuration <= 0 {
+            throw HexVoiceError.recordingFailed
+        }
+        guard let token = ownership.beginStart() else {
             throw HexVoiceError.recordingFailed
         }
 
@@ -127,14 +128,25 @@ final class HexAudioRecorder: NSObject, AVAudioRecorderDelegate {
             throw HexVoiceError.recordingFailed
         }
 
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 16_000,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsFloatKey: false,
-        ]
+        let settings: [String: Any]
+        if url.pathExtension == "m4a" {
+            settings = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderBitRateKey: 64_000,
+                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+            ]
+        } else {
+            settings = [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 16_000,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsFloatKey: false,
+            ]
+        }
         let recorder: AVAudioRecorder
         do {
             recorder = try AVAudioRecorder(url: url, settings: settings)
@@ -150,7 +162,14 @@ final class HexAudioRecorder: NSObject, AVAudioRecorderDelegate {
         activeURL = url
 
         let prepareStarted = ContinuousClock.now
-        let didStart = recorder.prepareToRecord() && recorder.record(forDuration: maxDuration)
+        let didStart: Bool
+        if !recorder.prepareToRecord() {
+            didStart = false
+        } else if let maxDuration {
+            didStart = recorder.record(forDuration: maxDuration)
+        } else {
+            didStart = recorder.record()
+        }
         Telemetry.distribution("voice.microphone.prepare.duration", (ContinuousClock.now - prepareStarted) / .milliseconds(1), unit: .millisecond)
         guard didStart,
               ownership.markRecording(token)
@@ -251,12 +270,8 @@ final class HexAudioRecorder: NSObject, AVAudioRecorderDelegate {
     }
 
     private func hasRecordedAudio(_ url: URL) -> Bool {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = attributes[.size] as? NSNumber
-        else {
-            return false
-        }
-        return size.intValue > 44
+        guard let audio = try? AVAudioFile(forReading: url) else { return false }
+        return audio.length > 0
     }
 
     private func deactivateSession() {

@@ -51,6 +51,16 @@ Do not put transcript review, destination selection or Save in the normal path.
 Model download, microphone permission and notices belong on Voice Settings,
 separate from capture.
 
+Sliding up from an active hold locks recording for handsfree dictation. Keep a
+single explicit Stop action visible across tabs and distinguish microphone startup
+from actual recording. Notes also offers tap-start voice memos without requiring
+transcription. Archived originals remain available for playback and accuracy
+checks, independently of transcript save or recovery.
+
+Cloud backup is opt-in, private and recording-scoped. Local-only, waiting,
+rejected and verified-backed-up states must remain distinct. Never imply that
+text sync or an audio upload completed merely because a connection exists.
+
 Keep pending saves, verified saves and conflicts distinct. Use a recovery sheet
 only for retained input that needs attention. A conflict keeps the transcript
 selectable; discarding a draft requires confirmation. Use system

@@ -1,9 +1,11 @@
 # chad mobile
 
-A single-user reminders and notes app. Data stays on the phone; it does not sync with chad yet.
+A single-user reminders, notes and voice recording app. Reminder and note records
+stay on the phone; they do not sync with the shared Chad workspace yet.
 
 Cloudflare stores the shared Chad workspace, but phone-to-cloud sync is not wired
-up. It is not yet a backup of this phone's reminders and notes.
+up. It is not yet a backup of this phone's reminders and notes. Original audio
+has a separate opt-in private backup path, described below.
 
 - `src/` is state, rules and what each screen shows, in TypeScript with Effect SwiftUI.
 - `ios/` is what only Swift can do: the screens (modelled on Reminders and Notes), the storage file and the nagging notifications.
@@ -11,15 +13,23 @@ up. It is not yet a backup of this phone's reminders and notes.
 Voice capture uses on-device English transcription through Hex and Parakeet.
 After one-time setup, hold the microphone to speak and release to create a
 reminder on Reminders screens or a note on Notes screens. Normal capture has no
-transcript review or Save step. Recording stops after at most 60 seconds.
+transcript review or Save step. Slide up while holding to lock recording for
+handsfree dictation, then use Stop. Locked recording can continue with the screen
+off until stopped, interrupted by iOS, or limited by available device storage.
+
+Notes also has Record Audio for standalone voice memos. Memos start without a
+speech model and do not require transcription. They use compressed M4A audio and
+have no artificial duration cap.
 
 Voice Settings owns model download, microphone permission and bundled notices.
 The model downloads only after an explicit setup action. Capture never downloads
 a model or silently switches to Apple Speech or cloud transcription.
 
 One pending voice draft and its recording survive interruption or restart.
-Recordings are excluded from system backup and kept until the canonical save and
-capture receipt are verified, or the owner explicitly discards the draft.
+Originals are verified into a separate local recording library before source
+cleanup. Saving or discarding a transcription never deletes the archived original.
+Recordings are excluded from system backup. Removing a recording from this phone
+requires explicit confirmation; existing cloud backups are kept.
 If cleanup fails after a save, the durable receipt permits cleanup to be retried.
 Interrupted or failed input remains recoverable; older manual-review drafts do
 not become automatic submissions after an update.
@@ -35,6 +45,27 @@ that unsaved work.
 
 If a reminder transcript has no title after date interpretation, it is retained
 as a conflict so the transcript can be copied or the draft discarded.
+
+## Private audio backup
+
+Recording Backup connects this phone through an explicit authenticated browser
+approval. A recording-only credential is kept in the device Keychain, never an
+owner or agent-execution credential. Originals upload to a private Cloudflare R2
+bucket with recording metadata in a separate D1 database. Audio is not sent to a
+transcription provider.
+
+The phone keeps its original after upload and marks a recording backed up only
+after verifying a checksum and size receipt. Uploads run while Chad is open and
+retry on return or explicitly. Offline, rejected and over-limit files stay local.
+The current single-upload limit is 64 MiB. This is audio backup, not phone text
+sync, automatic system backup, or an OTA app update mechanism.
+
+Audio access is deliberately separate from existing workspace MCP permissions.
+Recording, locking and stopping require explicit native user actions; no existing
+MCP grant gains access to recordings. The recording-only REST API supplies private
+metadata, original-file reads and uploads for authorized recording clients.
+Phone credentials cannot delete cloud originals; cloud deletion is a separate
+owner-only operation. A native restore interface is not yet implemented.
 
 On a Mac with Xcode, Bun and XcodeGen:
 

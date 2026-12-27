@@ -51,6 +51,7 @@ final class VoiceCapture: ObservableObject {
     var isRecording: Bool { recorder.isRecording }
     var modelCached: Bool { HexVoiceTranscriber.modelIsCached }
     var needsSetup: Bool { !modelCached || !microphoneReady }
+    var memoNeedsSetup: Bool { !microphoneReady }
     var microphoneReady: Bool { AVAudioApplication.shared.recordPermission == .granted }
 
     func open(_ destination: VoiceDestination, target: VoiceNoteTarget? = nil) {
@@ -144,7 +145,7 @@ final class VoiceCapture: ObservableObject {
         let eligible = reconcile()
         let reconcileDuration = ContinuousClock.now - reconcileStarted
         guard eligible, !busy, draft == nil else { return }
-        guard modelCached else {
+        guard destination == .memo || modelCached else {
             error = "Set up the English voice model in Voice Settings first."
             return
         }
@@ -166,6 +167,10 @@ final class VoiceCapture: ObservableObject {
             Telemetry.distribution("voice.hold.durable_preparation.duration", (reconcileDuration + (ContinuousClock.now - creationStarted)) / .milliseconds(1), unit: .millisecond)
             self.error = "The voice draft could not be created. Nothing was overwritten."
         }
+    }
+
+    func startMemo() {
+        beginHold(.memo)
     }
 
     func endHold() {
@@ -209,6 +214,7 @@ final class VoiceCapture: ObservableObject {
                 try store.update(value)
                 draft = value
                 status = "Recording stopped. The draft is kept."
+                _ = try archiveAudio(value)
             } catch {
                 self.error = "The draft could not be updated. It has been kept."
             }
@@ -221,10 +227,15 @@ final class VoiceCapture: ObservableObject {
         guard !(try CaptureInbox.pending()).contains(where: { $0.id == value.id }) else {
             throw VoiceDraftError.mismatch
         }
-        guard try store.audioIsAbsent(value) else { return false }
+        if !(try store.audioIsAbsent(value)) {
+            let source = try store.audioURL(value)
+            let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
+            guard let size = attributes[.size] as? NSNumber, size.int64Value == 0 else { return false }
+        }
         try CaptureInbox.addVoiceDiscardReceipt(value.id)
         try store.clearAfterReceipt(value.id)
         draft = nil
+        try store.removeAudio(value.id, type: value.destination == .memo ? "m4a" : "wav")
         try CaptureInbox.consumeVoiceReceipt(value.id)
         status = ""
         error = ""
@@ -264,7 +275,7 @@ final class VoiceCapture: ObservableObject {
                     if value.submission == .holding, !microphoneReady {
                         throw HexVoiceError.microphonePermissionDenied
                     }
-                    try await recorder.start(at: url, maxDuration: 60)
+                    try await recorder.start(at: url, maxDuration: nil)
                     if let holdStarted {
                         Telemetry.distribution("voice.hold.recorder_start.duration", (ContinuousClock.now - holdStarted) / .milliseconds(1), unit: .millisecond)
                     }
@@ -273,7 +284,7 @@ final class VoiceCapture: ObservableObject {
                     }
                     try store.protectAudio(value)
                     busy = false
-                    status = "Recording, up to 60 seconds."
+                    status = "Recording."
                     objectWillChange.send()
                 } catch {
                     guard generation.accepts(token) else { return }
@@ -288,10 +299,107 @@ final class VoiceCapture: ObservableObject {
     }
 
     func stop() {
+        if draft?.submission == .holding {
+            endHold()
+            return
+        }
         guard recorder.isRecording else { return }
         busy = true
         status = "Finishing recording."
         recorder.stop()
+    }
+
+    func retryMemo() {
+        guard !busy, !isRecording, let value = draft, value.destination == .memo else { return }
+        do {
+            guard try archiveAudio(value) else { throw RecordingStoreError.invalid }
+            finishMemo(value)
+        } catch {
+            self.error = "The recording could not be archived. The original is kept for recovery."
+        }
+    }
+
+    @discardableResult
+    private func archiveAudio(_ value: VoiceDraft) throws -> Bool {
+        if try store.audioIsAbsent(value) { return false }
+        let source = try store.audioURL(value)
+        let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
+        guard let size = attributes[.size] as? NSNumber else { throw RecordingStoreError.invalid }
+        if size.int64Value == 0 { return false }
+        let duration: TimeInterval?
+        if let audio = try? AVAudioFile(forReading: source),
+           audio.length > 0, audio.processingFormat.sampleRate.isFinite,
+           audio.processingFormat.sampleRate > 0 {
+            duration = Double(audio.length) / audio.processingFormat.sampleRate
+        } else {
+            duration = nil
+        }
+        let kind: RecordingKind
+        let linkedID: String?
+        switch value.destination {
+        case .reminder:
+            kind = .reminder
+            linkedID = value.id
+        case .note:
+            kind = .note
+            linkedID = value.id
+        case .appendToNote:
+            kind = .append
+            linkedID = value.target?.id
+        case .memo:
+            kind = .memo
+            linkedID = nil
+        }
+        let type = value.destination == .memo ? "m4a" : "wav"
+        let createdAt: TimeInterval
+        if let stored = value.createdAt {
+            createdAt = stored
+        } else {
+            let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
+            createdAt = (attributes[.creationDate] as? Date)?.timeIntervalSince1970
+                ?? (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        }
+        let recording = Recording(
+            id: value.id, kind: kind, linkedID: linkedID, createdAt: createdAt,
+            filename: "recording-\(value.id).\(type)", type: type,
+            duration: duration,
+            transcript: value.transcript.isEmpty ? nil : value.transcript,
+            cloudState: .notConfigured
+        )
+        try Telemetry.traced("recording.archive") {
+            try RecordingLibrary.shared.archive(recording, from: source)
+        }
+        return true
+    }
+
+    private func finishMemo(_ value: VoiceDraft) {
+        do {
+            try CaptureInbox.addVoiceDiscardReceipt(value.id)
+            try store.clearAfterReceipt(value.id)
+            draft = nil
+            try cleanupArchivedAudio(value.id)
+            try CaptureInbox.consumeVoiceReceipt(value.id)
+            error = ""
+            status = "Saved recording."
+        } catch {
+            self.error = "Recording cleanup needs attention. The original is kept for recovery."
+        }
+    }
+
+    private func cleanupArchivedAudio(_ id: String) throws {
+        let recording = try RecordingLibrary.shared.recording(id: id)
+        for type in ["wav", "m4a"] {
+            guard !(try store.audioIsAbsent(id: id, type: type)) else { continue }
+            let source = try store.audioURL(id: id, type: type)
+            let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
+            if let size = attributes[.size] as? NSNumber, size.int64Value == 0 {
+                try store.removeAudio(id, type: type)
+                continue
+            }
+            guard let recording, recording.type == type else { throw RecordingStoreError.unverified }
+            try RecordingLibrary.shared.verify(recording, source: source)
+            try store.removeAudio(id, type: type)
+        }
     }
 
     private func finishedRecording(_ url: URL, success: Bool, token: Int) {
@@ -304,9 +412,20 @@ final class VoiceCapture: ObservableObject {
                 try store.update(value)
                 draft = value
                 status = "Recording interrupted. The draft is kept."
+                _ = try archiveAudio(value)
             } catch {
                 self.error = "The voice draft could not be updated. It has been kept."
             }
+            return
+        }
+        do {
+            guard try archiveAudio(value) else { throw RecordingStoreError.invalid }
+        } catch {
+            self.error = "The recording could not be archived. The original is kept for recovery."
+            return
+        }
+        if value.destination == .memo {
+            finishMemo(value)
             return
         }
         if value.submission != nil {
@@ -328,6 +447,10 @@ final class VoiceCapture: ObservableObject {
 
     private func resumeReleased() {
         guard !busy, let value = draft, value.shouldResumeAutomatically else { return }
+        if value.destination == .memo {
+            retryMemo()
+            return
+        }
         if value.phase == .review {
             error = ""
             save()
@@ -351,6 +474,7 @@ final class VoiceCapture: ObservableObject {
 
     func transcribe() {
         guard !busy, let value = draft, hasAudio,
+              value.destination != .memo,
               value.phase == .failed || value.phase == .recording else { return }
         guard prepared else {
             guard modelCached else {
@@ -378,6 +502,7 @@ final class VoiceCapture: ObservableObject {
                 current.phase = .review
                 try store.update(current)
                 draft = current
+                _ = try archiveAudio(current)
                 finishWork(token: token, outcome: .succeeded)
                 busy = false
                 if current.submission == .released {
@@ -424,6 +549,9 @@ final class VoiceCapture: ObservableObject {
                     return
                 }
                 try CaptureInbox.addVoice(.voiceAppend(id: value.id, noteId: target.id, expectedTitle: target.title, expectedBody: target.body, text: value.transcript))
+            case .memo:
+                self.error = "A memo is saved to Recordings, not as a transcript."
+                return
             }
             value.phase = .queued
             draft = value
@@ -504,6 +632,7 @@ final class VoiceCapture: ObservableObject {
                     }
                     if draft != nil { return false }
                 } else {
+                    _ = try archiveAudio(value)
                     _ = generation.advance()
                     try store.clearAfterReceipt(value.id)
                     draft = nil
@@ -511,7 +640,7 @@ final class VoiceCapture: ObservableObject {
             }
             if !receipts.isEmpty {
                 for receipt in receipts {
-                    try store.removeAudio(receipt.id)
+                    try cleanupArchivedAudio(receipt.id)
                     try CaptureInbox.consumeVoiceReceipt(receipt.id)
                 }
                 status = receipts.allSatisfy(\.discarded) ? "Draft discarded." : "Saved."
@@ -553,11 +682,17 @@ final class VoiceCapture: ObservableObject {
                 return
             }
             suspend()
-            try CaptureInbox.addVoiceDiscardReceipt(value.id)
-            try store.clearAfterReceipt(value.id)
+            guard let current = try store.read() else {
+                reconcile()
+                return
+            }
+            guard current.id == value.id else { throw VoiceDraftError.mismatch }
+            _ = try archiveAudio(current)
+            try CaptureInbox.addVoiceDiscardReceipt(current.id)
+            try store.clearAfterReceipt(current.id)
             draft = nil
-            try store.removeAudio(value.id)
-            try CaptureInbox.consumeVoiceReceipt(value.id)
+            try cleanupArchivedAudio(current.id)
+            try CaptureInbox.consumeVoiceReceipt(current.id)
             error = ""
             status = ""
         } catch {

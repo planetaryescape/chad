@@ -100,7 +100,14 @@ struct VoiceComposer: View {
                 }
                 Text(voice.status)
                     .foregroundStyle(.secondary)
-                if !voice.modelCached {
+                if draft.destination == .memo {
+                    if voice.hasAudio {
+                        Button("Retry Saving Recording", systemImage: "arrow.clockwise") {
+                            voice.retryMemo()
+                        }
+                        .disabled(voice.busy)
+                    }
+                } else if !voice.modelCached {
                     Button("Open Voice Settings") { openSettings() }
                 } else if voice.hasAudio {
                     Button("Retry Transcription", systemImage: "arrow.clockwise") {
@@ -141,6 +148,9 @@ struct VoiceComposer: View {
     }
 
     private func conflictMessage(_ draft: VoiceDraft) -> String {
+        if draft.destination == .memo {
+            return "The memo recording could not be saved to Recordings. Retry or discard this draft."
+        }
         if draft.destination == .reminder {
             return "The reminder could not be created. Include a title alongside any date. Copy the transcript or discard this draft."
         }
@@ -152,6 +162,7 @@ struct VoiceComposer: View {
         case .reminder: "Save Reminder"
         case .note: "Save Note"
         case .appendToNote: "Append to Note"
+        case .memo: "Save Recording"
         }
     }
 }

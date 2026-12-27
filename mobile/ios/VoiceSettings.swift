@@ -43,6 +43,9 @@ struct VoiceSettings: View {
                             voice.prepare()
                         }
                     }
+                    Text("Voice memos save audio only and do not need the speech model.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("Microphone") {
@@ -61,7 +64,7 @@ struct VoiceSettings: View {
                 }
 
                 Section("Privacy") {
-                    Text("Recordings and transcripts stay on this phone. Audio is never uploaded.")
+                    Text("Recordings and transcripts stay on this phone by default. Cloud backup is not set up.")
                     Text("Microphone access is used only while recording.")
                 }
 

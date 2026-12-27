@@ -8,14 +8,26 @@ extension ShapeStyle where Self == Color {
     static var notesYellow: Color { Color.notesYellow }
 }
 
+enum NotesRoute: Hashable {
+    case note(String)
+    case recording(String)
+}
+
 struct NotesHome: View {
     let data: AppData
     let send: Send
-    @Binding var path: [String]
+    @Binding var path: [NotesRoute]
     @ObservedObject var voice: VoiceCapture
     let voiceActions: VoiceActions
     let voiceHoldOwner: UUID?
+    let voiceLocked: Bool
+    @ObservedObject private var library = RecordingLibrary.shared
     @State private var query = ""
+    @State private var showCloudSettings = false
+
+    private var canStartMemo: Bool {
+        voice.draft == nil && !voice.busy && !voice.isRecording && voiceHoldOwner == nil
+    }
 
     private var matches: [Note] {
         guard !query.isEmpty else { return data.notes }
@@ -37,6 +49,7 @@ struct NotesHome: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                recordingsSection
                 ForEach(groups, id: \.name) { group in
                     Section {
                         ForEach(group.notes) { note in row(note) }
@@ -47,7 +60,9 @@ struct NotesHome: View {
             }
             .listStyle(.insetGrouped)
             .overlay {
-                if data.notes.isEmpty { Text("No Notes").foregroundStyle(.secondary) }
+                if data.notes.isEmpty, library.recordings.isEmpty {
+                    Text("No Notes").foregroundStyle(.secondary)
+                }
             }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
             .navigationTitle("Notes")
@@ -58,29 +73,94 @@ struct NotesHome: View {
                     VoiceSettingsButton(action: voiceActions.openSettings)
                 }
             }
-            .navigationDestination(for: String.self) { id in
-                NoteEditor(
-                    id: id,
-                    data: data,
-                    send: send,
-                    voice: voice,
-                    voiceActions: voiceActions,
-                    voiceHoldOwner: voiceHoldOwner
-                )
+            .navigationDestination(for: NotesRoute.self) { route in
+                switch route {
+                case .note(let id):
+                    NoteEditor(
+                        id: id,
+                        data: data,
+                        send: send,
+                        voice: voice,
+                        voiceActions: voiceActions,
+                        voiceHoldOwner: voiceHoldOwner,
+                        voiceLocked: voiceLocked
+                    )
+                case .recording(let id):
+                    RecordingDetailView(recordingID: id, library: library, voice: voice)
+                }
+            }
+            .onAppear { library.refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: CaptureInbox.changed)) { _ in
+                library.refresh()
+            }
+            .sheet(isPresented: $showCloudSettings) {
+                RecordingCloudSettings()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var recordingsSection: some View {
+        Section {
+            if !library.error.isEmpty {
+                Label(library.error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+            if library.recordings.isEmpty {
+                Text("No Recordings").foregroundStyle(.secondary)
+            } else {
+                ForEach(library.recordings) { recording in
+                    NavigationLink(value: NotesRoute.recording(recording.id)) {
+                        RecordingRow(recording: recording)
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("Recordings")
+                    .font(.title3.bold())
+                    .foregroundStyle(.primary)
+                    .textCase(nil)
+                Spacer()
+                Button {
+                    showCloudSettings = true
+                } label: {
+                    Label("Backup", systemImage: "icloud")
+                        .labelStyle(.titleAndIcon)
+                }
+                .font(.footnote.weight(.medium))
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Recording Backup")
             }
         }
     }
 
     private var bottomBar: some View {
         VStack(alignment: .trailing, spacing: 8) {
-            VoiceInlineFeedback(voice: voice)
-            HStack {
+            VoiceInlineFeedback(voice: voice, isLocked: voiceLocked)
+            HStack(spacing: 8) {
                 Spacer()
-                NoteVoiceHold(voice: voice, actions: voiceActions, activeOwner: voiceHoldOwner)
+                Button {
+                    voiceActions.startMemo()
+                } label: {
+                    Label("Record Audio", systemImage: "record.circle")
+                        .labelStyle(.titleAndIcon)
+                }
+                .font(.subheadline.weight(.medium))
+                .buttonStyle(.glass)
+                .disabled(!canStartMemo)
+                .accessibilityLabel("Record Audio")
+                NoteVoiceHold(
+                    voice: voice,
+                    actions: voiceActions,
+                    activeOwner: voiceHoldOwner,
+                    isLocked: voiceLocked
+                )
                 Button("New Note", systemImage: "square.and.pencil") {
                     let id = newID()
                     send(AppEvent(_tag: "AddNote", id: id))
-                    path = [id]
+                    path = [.note(id)]
                 }
                 .labelStyle(.iconOnly)
                 .font(.title2)
@@ -92,7 +172,7 @@ struct NotesHome: View {
     }
 
     private func row(_ note: Note) -> some View {
-        NavigationLink(value: note.id) {
+        NavigationLink(value: NotesRoute.note(note.id)) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(note.displayTitle).font(.headline).lineLimit(1)
                 HStack(spacing: 8) {
@@ -121,6 +201,7 @@ private struct NoteEditor: View {
     @ObservedObject var voice: VoiceCapture
     let voiceActions: VoiceActions
     let voiceHoldOwner: UUID?
+    let voiceLocked: Bool
     @State private var title = ""
     @State private var text = ""
     @State private var loaded = false
@@ -163,7 +244,7 @@ private struct NoteEditor: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .safeAreaInset(edge: .bottom, alignment: .trailing) {
-            VoiceInlineFeedback(voice: voice)
+            VoiceInlineFeedback(voice: voice, isLocked: voiceLocked)
                 .padding(.trailing, 16)
                 .padding(.bottom, 8)
         }
@@ -173,6 +254,7 @@ private struct NoteEditor: View {
                     voice: voice,
                     actions: voiceActions,
                     activeOwner: voiceHoldOwner,
+                    isLocked: voiceLocked,
                     target: {
                         flush()
                         return VoiceNoteTarget(id: id, title: title, body: text)
@@ -291,18 +373,22 @@ private struct NoteVoiceHold: View {
     @ObservedObject var voice: VoiceCapture
     let actions: VoiceActions
     let activeOwner: UUID?
+    let isLocked: Bool
     @State private var owner = UUID()
 
     private var isHolding: Bool { activeOwner == owner }
+    private var isLockedHold: Bool { isHolding && isLocked }
 
     var body: some View {
         VoiceHoldButton(
             accessibilityLabel: "Hold to record a note",
             canStart: voice.draft == nil && !voice.busy && !isHolding,
             isActive: isHolding,
+            isLocked: isLockedHold,
             begin: { actions.begin(owner, .note, nil) },
             end: { actions.end(owner) },
             cancel: { actions.cancel(owner) },
+            lock: { actions.lock(owner) },
             accessibleToggle: {
                 if isHolding {
                     actions.end(owner)
@@ -318,21 +404,25 @@ private struct NoteAppendVoiceHold: View {
     @ObservedObject var voice: VoiceCapture
     let actions: VoiceActions
     let activeOwner: UUID?
+    let isLocked: Bool
     let target: @MainActor () -> VoiceNoteTarget
     @State private var owner = UUID()
 
     private var isHolding: Bool { activeOwner == owner }
+    private var isLockedHold: Bool { isHolding && isLocked }
 
     var body: some View {
         VoiceHoldButton(
             accessibilityLabel: "Hold to append to this note",
             canStart: voice.draft == nil && !voice.busy && !isHolding,
             isActive: isHolding,
+            isLocked: isLockedHold,
             begin: {
                 actions.begin(owner, .appendToNote, target())
             },
             end: { actions.end(owner) },
             cancel: { actions.cancel(owner) },
+            lock: { actions.lock(owner) },
             accessibleToggle: {
                 if isHolding {
                     actions.end(owner)

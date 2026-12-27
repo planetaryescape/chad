@@ -11,7 +11,7 @@ const scratch = await mkdtemp(join(tmpdir(), "chad-voice-draft-"))
 
 try {
   const binary = join(scratch, "voice-draft-tests")
-  await $`${swiftc} -parse-as-library ${join(root, "ios/CaptureStore.swift")} ${join(root, "ios/VoiceDraftStore.swift")} ${join(root, "ios/VoiceStoreGuard.swift")} ${join(root, "scripts/VoiceDraftTests.swift")} -o ${binary}`.cwd(
+  await $`${swiftc} -parse-as-library ${join(root, "ios/CaptureStore.swift")} ${join(root, "ios/VoiceDraftStore.swift")} ${join(root, "ios/VoiceStoreGuard.swift")} ${join(root, "ios/RecordingStore.swift")} ${join(root, "scripts/VoiceDraftTests.swift")} -o ${binary}`.cwd(
     root,
   )
   await $`${binary}`.cwd(root)

@@ -2,6 +2,11 @@ import Foundation
 
 enum Failure: Error { case assertion }
 
+private struct RecordingFixtureManifest: Encodable {
+    let version = 1
+    let recordings: [Recording]
+}
+
 func check(_ value: @autoclosure () throws -> Bool) throws {
     guard try value() else { throw Failure.assertion }
 }
@@ -146,6 +151,14 @@ struct VoiceDraftTests {
         try store.create(draft)
         try check(!draft.isEmptyAutomaticHold)
         let originalDraft = try Data(contentsOf: url)
+        guard var oldFormat = try JSONSerialization.jsonObject(with: originalDraft) as? [String: Any] else {
+            throw Failure.assertion
+        }
+        oldFormat.removeValue(forKey: "createdAt")
+        let oldBytes = try JSONSerialization.data(withJSONObject: oldFormat)
+        try oldBytes.write(to: url, options: .atomic)
+        try check(try store.read()?.createdAt == nil)
+        try originalDraft.write(to: url, options: .atomic)
         let malformedSubmission = String(String(decoding: originalDraft, as: UTF8.self).dropLast()) + #","submission":null}"#
         try Data(malformedSubmission.utf8).write(to: url, options: .atomic)
         try fails { _ = try store.read() }
@@ -258,6 +271,67 @@ struct VoiceDraftTests {
         try check(try inbox.pending() == [.voiceConflict(id: reminderID)])
         try inbox.addVoiceDiscardReceipt(reminderID)
         try check(try inbox.pending() == [.voiceDiscardReceipt(id: reminderID)])
+        let recordings = root.appendingPathComponent("Recordings")
+        let archive = RecordingStore(directory: recordings)
+        let archiveID = UUID().uuidString.lowercased()
+        let source = root.appendingPathComponent("source.wav")
+        let bytes = Data(repeating: 42, count: 96)
+        try bytes.write(to: source)
+        let entry = Recording(id: archiveID, kind: .note, linkedID: archiveID, createdAt: 1, filename: "recording-\(archiveID).wav", type: "wav", duration: 1, transcript: nil, cloudState: .notConfigured)
+        try archive.archive(entry, from: source)
+        try archive.archive(entry, from: source)
+        try check(try RecordingStore(directory: recordings).list() == [entry])
+        let archived = try archive.playbackURL(for: entry)
+        try check(try Data(contentsOf: archived) == bytes)
+        let withTranscript = Recording(id: archiveID, kind: .note, linkedID: archiveID, createdAt: 1, filename: entry.filename, type: "wav", duration: 1, transcript: "Edited transcript", cloudState: .notConfigured)
+        try archive.archive(withTranscript, from: source)
+        try check(try archive.list() == [withTranscript])
+        try check(try archive.playbackURL(for: entry) == archived)
+        try Data(repeating: 7, count: 96).write(to: source)
+        try fails { try archive.archive(entry, from: source) }
+        try check(try Data(contentsOf: archived) == bytes)
+        let tiny = root.appendingPathComponent("empty.wav")
+        try Data().write(to: tiny)
+        let tinyID = UUID().uuidString.lowercased()
+        let tinyEntry = Recording(id: tinyID, kind: .reminder, linkedID: tinyID, createdAt: 1, filename: "recording-\(tinyID).wav", type: "wav", duration: nil, transcript: nil, cloudState: .notConfigured)
+        try fails { try archive.archive(tinyEntry, from: tiny) }
+        try check(try archive.list() == [withTranscript])
+        let badPath = Recording(id: tinyID, kind: .memo, linkedID: nil, createdAt: 1, filename: "../outside.m4a", type: "m4a", duration: nil, transcript: nil, cloudState: .notConfigured)
+        try fails { try archive.archive(badPath, from: source) }
+        let memoID = UUID().uuidString.lowercased()
+        let memoSource = root.appendingPathComponent("source.m4a")
+        try bytes.write(to: memoSource)
+        let memoEntry = Recording(id: memoID, kind: .memo, linkedID: nil, createdAt: 2, filename: "recording-\(memoID).m4a", type: "m4a", duration: 2, transcript: nil, cloudState: .notConfigured)
+        try archive.archive(memoEntry, from: memoSource)
+        try check(try RecordingStore(directory: recordings).list() == [withTranscript, memoEntry])
+        try check(try Data(contentsOf: archive.playbackURL(for: memoEntry)) == bytes)
+        let manifest = recordings.appendingPathComponent("manifest.json")
+        let backup = RecordingBackup(sha256: String(repeating: "a", count: 64), bytes: 96, backedUpAt: 2_000)
+        try archive.markBackedUp(id: archiveID, backup: backup)
+        try bytes.write(to: source)
+        let checkedTranscript = Recording(id: archiveID, kind: .note, linkedID: archiveID, createdAt: 1, filename: entry.filename, type: "wav", duration: 1, transcript: "Checked transcript", cloudState: .notConfigured)
+        try archive.archive(checkedTranscript, from: source)
+        guard let kept = try RecordingStore(directory: recordings).list().first else { throw Failure.assertion }
+        try check(kept.backup == backup && kept.cloudState == .backedUp)
+        try check(kept.transcript == "Checked transcript")
+        try check(try Data(contentsOf: archive.playbackURL(for: kept)) == bytes)
+        var pendingDelete = memoEntry
+        pendingDelete.deleted = true
+        try JSONEncoder().encode(RecordingFixtureManifest(recordings: [kept, pendingDelete])).write(to: manifest, options: .atomic)
+        try check(try RecordingStore(directory: recordings).list() == [kept])
+        try check(!FileManager.default.fileExists(atPath: recordings.appendingPathComponent(memoEntry.filename).path))
+        try archive.delete(memoEntry)
+        try fails { try archive.archive(memoEntry, from: memoSource) }
+        try check(try Data(contentsOf: memoSource) == bytes)
+        let corruptManifest = Data(#"{"version":1,"recordings":[],"unknown":true}"#.utf8)
+        try corruptManifest.write(to: manifest)
+        try fails { _ = try archive.list() }
+        try fails { try archive.archive(entry, from: source) }
+        try check(try Data(contentsOf: manifest) == corruptManifest)
+        try check(try Data(contentsOf: archived) == bytes)
+        try check(FileManager.default.fileExists(atPath: source.path))
+        let memo = VoiceDraft.make(id: UUID().uuidString.lowercased(), destination: .memo, automatic: true)
+        try check(memo.audioFilename == "voice-\(memo.id).m4a")
         print("voice draft tests passed")
     }
 }
