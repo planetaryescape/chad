@@ -149,6 +149,11 @@ uploads, not workspace or execution access. It can revoke itself but cannot
 delete cloud originals. Cloud deletion requires a separate owner-only operation.
 No existing MCP permission gains recording access.
 
+The approval HTML uses `Referrer-Policy: same-origin` so browser form submissions
+retain their Origin for CSRF validation without sending referrers off-site.
+`no-referrer` makes navigation-mode form POSTs send `Origin: null`; null and
+foreign origins remain rejected rather than bypassing the approval checks.
+
 Uploads stream at most 64 MiB into immutable, checksum-verified R2 objects.
 Verified D1 receipts distinguish committed backups from interrupted reservations;
 matching retries return the existing receipt, and differing inputs cannot replace

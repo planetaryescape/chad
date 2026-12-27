@@ -63,7 +63,7 @@ const page = (body: string, status = 200) =>
         "cache-control": "private, no-store",
         "content-security-policy":
           "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-        "referrer-policy": "no-referrer",
+        "referrer-policy": "same-origin",
         "x-content-type-options": "nosniff",
       },
     },

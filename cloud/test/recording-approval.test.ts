@@ -86,6 +86,7 @@ it("requires authenticated, same-origin, explicit approval and keeps credentials
   const view = await run(new Request(url, { headers }))
   expect(view?.status).toBe(200)
   expect(view?.headers.get("cache-control")).toContain("no-store")
+  expect(view?.headers.get("referrer-policy")).toBe("same-origin")
   expect(view?.headers.get("content-security-policy")).toContain(
     "frame-ancestors 'none'",
   )
@@ -121,6 +122,7 @@ it("requires authenticated, same-origin, explicit approval and keeps credentials
       }),
     )
   expect((await approve("https://attacker.example"))?.status).toBe(403)
+  expect((await approve("null"))?.status).toBe(403)
   expect(await (await status()).json()).toEqual({ state: "pending" })
   const approved = await approve("https://chad.example")
   expect(approved?.status).toBe(200)
