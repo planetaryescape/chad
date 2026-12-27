@@ -27,6 +27,69 @@ instead of reporting success. This does not enable cloud sync.
 
 Run `bun run check` for the TypeScript state tests and `bun run test:ios` on a Mac
 for capture-inbox persistence, acknowledgement failure and legacy migration tests.
+`bun run test:ios:local-store` runs only the local store core tests.
+
+## Local store core, not wired yet
+
+The Foundation-only core is split across `ios/LocalTypes.swift` (JSON and value
+types), `ios/LocalEnvelope.swift` (codec and validation),
+`ios/LocalEnvelopeFile.swift` (atomic replacement) and `ios/LocalStore.swift`
+(transaction authority). It is groundwork for the next slice. The app does not
+use it yet: `App.swift`, `StoreBridge`, `src/app.ts`, `Notes.swift` and
+`Capture.swift` still read and write `store.json` through the existing paths. Do
+not wire only some of those writers. The eventual cutover must move every writer
+in one change so there is one local authority.
+
+The core owns one envelope file containing the canonical store, per-record
+versions, committed mutation receipts, sync acknowledgements and unresolved
+conflicts. Opening with an existing envelope never reads `store.json`, including
+when the envelope is corrupt. On first open it reads the legacy store, validates
+the known item and note fields while retaining unknown fields, preserves record
+IDs, fields and values, and atomically writes the envelope. The legacy file is
+not written or removed.
+
+`LocalStore.commit(storeId:operationId:timestamp:changes:)` first requires the
+store generation to match. Each change carries an expected record version and
+`before` value. Both must match the current record, so a value that changed away
+and back still conflicts. Matching multi-record changes commit all records and
+advance their versions and the store revision together. An overlapping change
+writes a durable conflict with the proposal, current records and their versions,
+leaves canonical data unchanged and does not advance revision. Unrelated record
+changes can both commit. Reusing an operation ID with the same changes returns
+the original receipt or conflict; a different payload is rejected.
+
+`LocalStore.acknowledge(storeId:operationId:remoteReceipt:timestamp:)` updates only
+the named committed operation and only for the matching store ID. The remote
+receipt is an opaque string supplied by the future transport, not a cloud schema
+and not a secret. `LocalStore.state()` and `LocalStore.conflicts()` expose durable
+state, including record versions, after a restart. There is no remote transport.
+
+`LocalStore` uses an in-process lock on one instance. There is no file lock or
+cross-process coordination: two instances or processes opening the same envelope
+can interleave and lose a write. Runtime integration must keep one long-lived
+owner instance, never construct one per action, and route every writer through it.
+
+The envelope currently retains every committed operation with full `before` and
+`after` records. A note edit of size B adds roughly `2B` plus identifier and
+metadata bytes. Ack also rewrites the whole envelope. Until retention changes,
+envelope size grows with history and the total bytes written grow quadratically
+for repeated edits of a large note. No pending operation or replay receipt may
+be capped, dropped or pruned. Bounded retention and compaction require a durable
+attempt state and an agreed acknowledgement contract; they are prerequisites
+before runtime cutover, not something this core guesses.
+
+The core preserves unknown JSON fields when migrating or rewriting records. A
+future TypeScript delta adapter must start from the loaded raw record and carry
+its unknown fields into `after` rather than rebuilding records from known fields
+only. That adapter is also a prerequisite for cutover and is not implemented yet.
+
+Envelope replacement writes a temporary file in the same directory, synchronizes
+it, renames it over the envelope, synchronizes the directory and reads the file
+back. Failures before the rename leave the previous envelope authoritative.
+Failure or process death after the rename can leave the new envelope committed
+without a reply from the method; replaying the same operation ID resolves that.
+The core documents these filesystem guarantees and does not promise survival of
+storage or hardware failure.
 
 `run.ts` builds, installs and launches on the booted `iPhone 18 Pro` simulator. The import takes a personal export and writes it into the app's container. Never commit that export.
 

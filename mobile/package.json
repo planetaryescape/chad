@@ -6,7 +6,8 @@
   "scripts": {
     "check": "tsc --noEmit && bun test",
     "test": "bun test",
-    "test:ios": "bun scripts/test-capture-store.ts"
+    "test:ios": "bun scripts/test-capture-store.ts && bun scripts/test-local-store.ts",
+    "test:ios:local-store": "bun scripts/test-local-store.ts"
   },
   "dependencies": {
     "effect": "4.2.0",
