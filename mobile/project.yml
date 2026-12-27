@@ -2,7 +2,7 @@ name: Chad
 options:
   bundleIdPrefix: dev.planetaryescape
   deploymentTarget:
-    iOS: "18.0"
+    iOS: "26.0"
 packages:
   EffectSwiftUI:
     url: https://github.com/tanvesh01/effect-swiftui.git

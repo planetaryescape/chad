@@ -5,26 +5,11 @@ import * as Schema from "effect/Schema"
 import * as Command from "effect/ui/Command"
 import * as UiSchema from "effect/ui/UiSchema"
 import { component, start } from "effect-swiftui"
-import {
-  itemFromNote,
-  link,
-  newId,
-  noteFromItem,
-  parseCapture,
-  remove,
-  rename,
-  reschedule,
-  Slot,
-  slots,
-  slotTime,
-  slotTitles,
-  Store,
-  toggleDone,
-} from "./domain"
-import { ReminderList, saveStore, StoreBridge } from "./native"
-import { doneRows, noteRows, openRows } from "./rows"
+import * as Domain from "./domain"
+import { Root, saveStore, StoreBridge } from "./native"
+import { completedReminders, noteRows, openReminders } from "./view"
 
-const StoreJson = Schema.fromJsonString(Store)
+const StoreJson = Schema.fromJsonString(Domain.Store)
 const decodeStore = Schema.decodeUnknownOption(StoreJson)
 const encodeStore = Schema.encodeSync(StoreJson)
 
@@ -41,86 +26,46 @@ const Save = Command.make(
 )
 
 const Model = Schema.Struct({
-  store: Store,
+  store: Domain.Store,
   loaded: Schema.Boolean,
   now: Schema.Number,
-  tab: Schema.String,
-  draft: Schema.String,
-  slot: Slot,
-  query: Schema.String,
-  editing: Schema.NullOr(Schema.String),
-  noteId: Schema.NullOr(Schema.String),
   error: Schema.String,
 })
+type Model = typeof Model.Type
+
+const Snooze = Schema.Literals(["hour", "tonight", "tomorrow"])
 
 const Message = UiSchema.TaggedEnum({
   Loaded: { json: Schema.String },
   Saved: {},
   SaveFailed: { reason: Schema.String },
-  PickedTab: { tab: Schema.String },
-  Typed: { draft: Schema.String },
-  PickedSlot: { slot: Slot },
-  Captured: {},
-  Listed: { action: Schema.String, id: Schema.String },
-  Searched: { query: Schema.String },
-  ClosedEditor: {},
-  Renamed: { title: Schema.String },
-  Rescheduled: { slot: Slot },
-  OpenedNote: { itemId: Schema.String },
-  Deleted: {},
-  NewNote: {},
-  ClosedNote: {},
-  EditedNoteTitle: { title: Schema.String },
-  EditedNoteBody: { body: Schema.String },
-  RemindedFromNote: { slot: Slot },
-  Linked: { itemId: Schema.String },
-  Unlinked: { itemId: Schema.String },
-  Toggled: { itemId: Schema.String },
+  Add: { id: Schema.String, title: Schema.String, slot: Domain.Slot },
+  Toggle: { id: Schema.String },
+  Delete: { id: Schema.String },
+  Snooze: { id: Schema.String, until: Snooze },
+  Rename: { id: Schema.String, title: Schema.String },
+  Update: {
+    id: Schema.String,
+    title: Schema.String,
+    due: Schema.optionalKey(Schema.Number),
+    repeat: Schema.optionalKey(Domain.Repeat),
+  },
+  NoteFromReminder: { id: Schema.String, noteId: Schema.String },
+  AddNote: { id: Schema.String },
+  EditNote: { id: Schema.String, title: Schema.String, body: Schema.String },
+  DeleteNote: { id: Schema.String },
+  RemindFromNote: {
+    id: Schema.String,
+    noteId: Schema.String,
+    slot: Domain.Slot,
+  },
+  Link: { id: Schema.String, noteId: Schema.optionalKey(Schema.String) },
 })
 
-type Model = typeof Model.Type
-
-const persisted = (
-  store: Store,
-  patch: Partial<Model> = {},
-): Partial<Model> => ({
-  ...patch,
-  store,
-  now: Date.now(),
-  error: "",
+const changed = (model: Model, store: Domain.Store) => ({
+  next: { ...model, store, now: Date.now(), error: "" },
+  save: Save.make({ json: encodeStore(store) }),
 })
-
-const save = (store: Store) => Save.make({ json: encodeStore(store) })
-
-const touchNote = (
-  store: Store,
-  noteId: string,
-  patch: { title?: string; body?: string },
-): Store => ({
-  ...store,
-  notes: store.notes.map((note) =>
-    note.id === noteId ? { ...note, ...patch, updatedAt: Date.now() } : note,
-  ),
-})
-
-const listAction = (
-  store: Store,
-  action: string,
-  id: string,
-  now: number,
-): Store => {
-  switch (action) {
-    case "done":
-      return toggleDone(store, id, now)
-    case "hour":
-      return reschedule(store, id, now + 3_600_000)
-    case "tonight":
-    case "tomorrow":
-      return reschedule(store, id, slotTime(action, now))
-    default:
-      return store
-  }
-}
 
 const ChadMobile = component({
   name: "ChadMobile",
@@ -131,12 +76,6 @@ const ChadMobile = component({
     store: { items: [], notes: [] },
     loaded: false,
     now: Date.now(),
-    tab: "open",
-    draft: "",
-    slot: "next",
-    query: "",
-    editing: null,
-    noteId: null,
     error: "",
   }),
   update: {
@@ -147,304 +86,113 @@ const ChadMobile = component({
             error:
               "The saved data could not be read. Nothing will be overwritten.",
           }),
-        onSome: (store) => $.evolve({ store, loaded: true, now: Date.now() }),
+        onSome: (store) =>
+          $.evolve({ store, loaded: true, now: Date.now(), error: "" }),
       }),
     Saved: ($) => $.model,
     SaveFailed: ($, { reason }) => $.evolve({ error: `Not saved: ${reason}` }),
-    PickedTab: ($, { tab }) => $.evolve({ tab, noteId: null, now: Date.now() }),
-    Typed: ($, { draft }) => $.evolve({ draft }),
-    PickedSlot: ($, { slot }) => $.evolve({ slot }),
-    Captured: ($) => {
-      const now = Date.now()
-      const parsed = parseCapture($.model.draft, now)
-      if (!$.model.loaded || !parsed.title) return $.model
-      const item = {
-        id: newId(now),
-        title: parsed.title,
-        due:
-          parsed.due === undefined ? slotTime($.model.slot, now) : parsed.due,
-        repeat: parsed.repeat,
-        doneAt: null,
-        createdAt: now,
-        noteId: null,
-      }
-      const next = { ...$.model.store, items: [...$.model.store.items, item] }
-      return $.evolve(persisted(next, { draft: "", slot: "next" })).run(
-        save(next),
-      )
-    },
-    Listed: ($, { action, id }) => {
-      const now = Date.now()
-      const { store } = $.model
-      if (action === "open")
-        return $.model.tab === "notes"
-          ? $.evolve({ noteId: id })
-          : $.evolve({ editing: id, now })
-      if (action === "note") {
-        const made = noteFromItem(store, id, now)
-        if (!made) return $.model
-        return $.evolve(
-          persisted(made.store, { tab: "notes", noteId: made.noteId }),
-        ).run(save(made.store))
-      }
-      const next = listAction(store, action, id, now)
-      return $.evolve(persisted(next)).run(save(next))
-    },
-    Searched: ($, { query }) => $.evolve({ query }),
-    ClosedEditor: ($) => $.evolve({ editing: null }),
-    Renamed: ($, { title }) => {
-      if ($.model.editing === null) return $.model
-      const next = rename($.model.store, $.model.editing, title)
-      return $.evolve(persisted(next)).run(save(next))
-    },
-    Rescheduled: ($, { slot }) => {
-      if ($.model.editing === null) return $.model
-      const next = reschedule(
-        $.model.store,
-        $.model.editing,
-        slotTime(slot, Date.now()),
-      )
-      return $.evolve(persisted(next, { editing: null })).run(save(next))
-    },
-    OpenedNote: ($, { itemId }) => {
-      const made = noteFromItem($.model.store, itemId, Date.now())
-      if (!made) return $.model
-      return $.evolve(
-        persisted(made.store, {
-          tab: "notes",
-          noteId: made.noteId,
-          editing: null,
-        }),
-      ).run(save(made.store))
-    },
-    Deleted: ($) => {
-      if ($.model.editing === null) return $.model
-      const next = remove($.model.store, $.model.editing)
-      return $.evolve(persisted(next, { editing: null })).run(save(next))
-    },
-    NewNote: ($) => {
+    Add: ($, { id, title, slot }) => {
       if (!$.model.loaded) return $.model
-      const id = newId(Date.now())
-      const next = {
-        ...$.model.store,
-        notes: [
-          { id, title: "", body: "", updatedAt: Date.now() },
-          ...$.model.store.notes,
-        ],
-      }
-      return $.evolve(persisted(next, { noteId: id })).run(save(next))
-    },
-    ClosedNote: ($) => $.evolve({ noteId: null }),
-    EditedNoteTitle: ($, { title }) => {
-      if ($.model.noteId === null) return $.model
-      const next = touchNote($.model.store, $.model.noteId, { title })
-      return $.evolve(persisted(next)).run(save(next))
-    },
-    EditedNoteBody: ($, { body }) => {
-      if ($.model.noteId === null) return $.model
-      const next = touchNote($.model.store, $.model.noteId, { body })
-      return $.evolve(persisted(next)).run(save(next))
-    },
-    RemindedFromNote: ($, { slot }) => {
-      if ($.model.noteId === null) return $.model
-      const next = itemFromNote(
-        $.model.store,
-        $.model.noteId,
-        slotTime(slot, Date.now()),
-        Date.now(),
+      const { next, save } = changed(
+        $.model,
+        Domain.add($.model.store, id, title, slot, Date.now()),
       )
-      return $.evolve(persisted(next)).run(save(next))
+      return $.evolve(next).run(save)
     },
-    Linked: ($, { itemId }) => {
-      if ($.model.noteId === null) return $.model
-      const next = link($.model.store, itemId, $.model.noteId)
-      return $.evolve(persisted(next)).run(save(next))
+    Toggle: ($, { id }) => {
+      const { next, save } = changed(
+        $.model,
+        Domain.toggleDone($.model.store, id, Date.now()),
+      )
+      return $.evolve(next).run(save)
     },
-    Unlinked: ($, { itemId }) => {
-      const next = link($.model.store, itemId, null)
-      return $.evolve(persisted(next)).run(save(next))
+    Delete: ($, { id }) => {
+      const { next, save } = changed($.model, Domain.remove($.model.store, id))
+      return $.evolve(next).run(save)
     },
-    Toggled: ($, { itemId }) => {
-      const next = toggleDone($.model.store, itemId, Date.now())
-      return $.evolve(persisted(next)).run(save(next))
+    Snooze: ($, { id, until }) => {
+      const now = Date.now()
+      const due =
+        until === "hour" ? now + 3_600_000 : Domain.slotTime(until, now)
+      const { next, save } = changed(
+        $.model,
+        Domain.reschedule($.model.store, id, due),
+      )
+      return $.evolve(next).run(save)
+    },
+    Rename: ($, { id, title }) => {
+      const { next, save } = changed(
+        $.model,
+        Domain.rename($.model.store, id, title),
+      )
+      return $.evolve(next).run(save)
+    },
+    Update: ($, { id, title, due, repeat }) => {
+      const store = Domain.update($.model.store, id, {
+        title,
+        due: due ?? null,
+        repeat: repeat ?? null,
+      })
+      const { next, save } = changed($.model, store)
+      return $.evolve(next).run(save)
+    },
+    NoteFromReminder: ($, { id, noteId }) => {
+      const { next, save } = changed(
+        $.model,
+        Domain.noteFromItem($.model.store, id, noteId, Date.now()),
+      )
+      return $.evolve(next).run(save)
+    },
+    AddNote: ($, { id }) => {
+      if (!$.model.loaded) return $.model
+      const { next, save } = changed(
+        $.model,
+        Domain.addNote($.model.store, id, Date.now()),
+      )
+      return $.evolve(next).run(save)
+    },
+    EditNote: ($, { id, title, body }) => {
+      const { next, save } = changed(
+        $.model,
+        Domain.editNote($.model.store, id, title, body, Date.now()),
+      )
+      return $.evolve(next).run(save)
+    },
+    DeleteNote: ($, { id }) => {
+      const { next, save } = changed(
+        $.model,
+        Domain.removeNote($.model.store, id),
+      )
+      return $.evolve(next).run(save)
+    },
+    RemindFromNote: ($, { id, noteId, slot }) => {
+      const { next, save } = changed(
+        $.model,
+        Domain.itemFromNote($.model.store, noteId, id, slot, Date.now()),
+      )
+      return $.evolve(next).run(save)
+    },
+    Link: ($, { id, noteId }) => {
+      const { next, save } = changed(
+        $.model,
+        Domain.link($.model.store, id, noteId ?? null),
+      )
+      return $.evolve(next).run(save)
     },
   },
-  view: (h, model) => {
-    const { store, tab, now } = model
-    const editing = store.items.find((item) => item.id === model.editing)
-    const note = store.notes.find((candidate) => candidate.id === model.noteId)
-
-    const chips = (
-      selected: Slot | null,
-      choose: (slot: Slot) => typeof Message.Type,
-    ) =>
-      h.scroll
-        .prop("axis", "horizontal")
-        .prop("scrollIndicators", "never")
-        .children(
-          h.row.children(
-            slots.map((slot) =>
-              h.button
-                .key(slot)
-                .prop("title", slotTitles[slot])
-                .prop(
-                  "buttonStyle",
-                  slot === selected ? "borderedProminent" : "bordered",
-                )
-                .prop("buttonBorderShape", "capsule")
-                .on("press", choose(slot)),
-            ),
-          ),
-        )
-
-    const openPage = h.stack.key("open").children(
-      ReminderList({ kind: "open", rows: openRows(store, now) }, (event) =>
-        Message.Listed(event),
-      ),
-      h.stack.prop("style", { padding: 12 }).children(
-        chips(model.slot, (slot) => Message.PickedSlot({ slot })),
-        h.textField
-          .prop("placeholder", "call mom fri 6pm")
-          .prop("value", model.draft)
-          .prop("textFieldStyle", "roundedBorder")
-          .prop("submitLabel", "done")
-          .prop("accessibilityLabel", "New reminder")
-          .on("change", (draft) => Message.Typed({ draft }))
-          .on("submit", () => Message.Captured()),
-      ),
-    )
-
-    const donePage = h.stack.key("done").children(
-      h.stack.prop("style", { padding: 12 }).children(
-        h.textField
-          .prop("placeholder", "Search what you've done")
-          .prop("value", model.query)
-          .prop("textFieldStyle", "roundedBorder")
-          .on("change", (query) => Message.Searched({ query })),
-      ),
-      ReminderList(
-        {
-          kind: "done",
-          rows: tab === "done" ? doneRows(store, model.query, now) : [],
-        },
-        (event) => Message.Listed(event),
-      ),
-    )
-
-    const notesList = h.stack.key("notes-list").children(
-      ReminderList({ kind: "notes", rows: noteRows(store) }, (event) =>
-        Message.Listed(event),
-      ),
-      h.stack
-        .prop("style", { padding: 12 })
-        .children(
-          h.button
-            .prop("title", "New note")
-            .prop("buttonStyle", "borderedProminent")
-            .on("press", Message.NewNote()),
-        ),
-    )
-
-    const noteEditor =
-      note &&
-      h.scroll.key("note-editor").children(
-        h.stack.prop("style", { padding: 16 }).children(
-          h.row.children(
-            h.button.prop("title", "‹ Notes").on("press", Message.ClosedNote()),
-            h.spacer,
-          ),
-          h.textField
-            .prop("placeholder", "Title")
-            .prop("value", note.title)
-            .prop("textFieldStyle", "roundedBorder")
-            .on("change", (title) => Message.EditedNoteTitle({ title })),
-          h.untitledGroupBox.children(
-            h.textEditor
-              .prop("value", note.body)
-              .prop("placeholder", "Write it down")
-              .prop("accessibilityLabel", "Note body")
-              .prop("style", { height: 220 })
-              .on("change", (body) => Message.EditedNoteBody({ body })),
-          ),
-          h.label.prop("value", "Linked reminders").prop("bold", true),
-          store.items
-            .filter((item) => item.noteId === note.id)
-            .map((item) =>
-              h.row.key(item.id).children(
-                h.button
-                  .prop(
-                    "title",
-                    `${item.doneAt === null ? "○" : "✓"}  ${item.title}`,
-                  )
-                  .prop("buttonStyle", "plain")
-                  .on("press", Message.Toggled({ itemId: item.id })),
-                h.spacer,
-                h.button
-                  .prop("title", "Unlink")
-                  .on("press", Message.Unlinked({ itemId: item.id })),
-              ),
-            ),
-          h.label.prop("value", "Remind me about this"),
-          chips(null, (slot) => Message.RemindedFromNote({ slot })),
-          store.items.some(
-            (item) => item.noteId === null && item.doneAt === null,
-          ) && h.label.prop("value", "Link an open reminder"),
-          store.items
-            .filter((item) => item.noteId === null && item.doneAt === null)
-            .slice(0, 10)
-            .map((item) =>
-              h.button
-                .key(`link:${item.id}`)
-                .prop("title", `+ ${item.title}`)
-                .on("press", Message.Linked({ itemId: item.id })),
-            ),
-        ),
-      )
-
-    return h.zStack.children(
+  view: (h, { store, now, error }) =>
+    h.zStack.children(
       StoreBridge({}, (event) => Message.Loaded(event)),
-      h.stack.children(
-        model.error !== "" && h.label.prop("value", model.error),
-        h.tabView
-          .prop("tabs", [
-            { id: "open", title: "Now", systemImage: "bell.badge" },
-            { id: "notes", title: "Notes", systemImage: "note.text" },
-            { id: "done", title: "Done", systemImage: "checkmark.circle" },
-          ])
-          .prop("selection", tab)
-          .on("select", (selected) => Message.PickedTab({ tab: selected }))
-          .children(openPage, noteEditor || notesList, donePage),
+      Root<typeof Message.Type>()(
+        {
+          reminders: openReminders(store, now),
+          completed: completedReminders(store, now),
+          notes: noteRows(store, now),
+          error,
+        },
+        (message) => message,
       ),
-      h.sheet
-        .prop("isPresented", editing !== undefined)
-        .prop("presentationDetents", ["medium"])
-        .on("dismissed", Message.ClosedEditor())
-        .children(
-          editing &&
-            h.stack.prop("style", { padding: 20 }).children(
-              h.textField
-                .prop("value", editing.title)
-                .prop("textFieldStyle", "roundedBorder")
-                .prop("accessibilityLabel", "Title")
-                .on("change", (title) => Message.Renamed({ title })),
-              chips(null, (slot) => Message.Rescheduled({ slot })),
-              h.button
-                .prop(
-                  "title",
-                  editing.noteId === null
-                    ? "Turn into note"
-                    : "Open linked note",
-                )
-                .prop("buttonStyle", "bordered")
-                .on("press", Message.OpenedNote({ itemId: editing.id })),
-              h.button
-                .prop("title", "Delete")
-                .prop("role", "destructive")
-                .on("press", Message.Deleted()),
-            ),
-        ),
-    )
-  },
+    ),
 })
 
 start(ChadMobile, {})

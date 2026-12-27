@@ -1,13 +1,17 @@
 import { defineNativeView } from "effect-swiftui"
 import { defineNativeService } from "effect-swiftui/service"
-import type { Row } from "./rows"
+import type { NoteRow, Reminder } from "./view"
 
-export type ListKind = "open" | "done" | "notes"
-
-export const ReminderList = defineNativeView<
-  { kind: ListKind; rows: ReadonlyArray<Row> },
-  { action: string; id: string }
->("ReminderList")
+export const Root = <Event>() =>
+  defineNativeView<
+    {
+      reminders: ReadonlyArray<Reminder>
+      completed: ReadonlyArray<Reminder>
+      notes: ReadonlyArray<NoteRow>
+      error: string
+    },
+    Event
+  >("Root")
 
 export const StoreBridge = defineNativeView<
   Record<string, never>,

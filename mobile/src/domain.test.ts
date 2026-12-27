@@ -44,11 +44,14 @@ test("repeats roll forward, and notes and reminders link both ways", () => {
     true,
     false,
   ])
-  const made = noteFromItem(rolled, "a", now)!
-  const again = itemFromNote(made.store, made.noteId, null, now)
+  const again = itemFromNote(
+    noteFromItem(rolled, "a", "n", now),
+    "n",
+    "b",
+    "whenever",
+    now,
+  )
   expect(
-    again.items
-      .filter((item) => item.noteId === made.noteId)
-      .map((item) => item.title),
+    again.items.filter((item) => item.noteId === "n").map((item) => item.title),
   ).toEqual(["rent", "rent"])
 })

@@ -208,6 +208,33 @@ export const reschedule = (
 export const rename = (store: Store, id: string, title: string): Store =>
   updateItem(store, id, (item) => ({ ...item, title }))
 
+export const update = (
+  store: Store,
+  id: string,
+  patch: Pick<Item, "title" | "due" | "repeat">,
+): Store => updateItem(store, id, (item) => ({ ...item, ...patch }))
+
+export const add = (
+  store: Store,
+  id: string,
+  text: string,
+  slot: Slot,
+  now: number,
+): Store => {
+  const parsed = parseCapture(text, now)
+  if (!parsed.title) return store
+  const item: Item = {
+    id,
+    title: parsed.title,
+    due: parsed.due === undefined ? slotTime(slot, now) : parsed.due,
+    repeat: parsed.repeat,
+    doneAt: null,
+    createdAt: now,
+    noteId: null,
+  }
+  return { ...store, items: [...store.items, item] }
+}
+
 export const remove = (store: Store, id: string): Store => ({
   ...store,
   items: store.items.filter((item) => item.id !== id),
@@ -219,34 +246,59 @@ export const link = (
   noteId: string | null,
 ): Store => updateItem(store, itemId, (item) => ({ ...item, noteId }))
 
+export const addNote = (store: Store, id: string, now: number): Store => ({
+  ...store,
+  notes: [{ id, title: "", body: "", updatedAt: now }, ...store.notes],
+})
+
+export const editNote = (
+  store: Store,
+  id: string,
+  title: string,
+  body: string,
+  now: number,
+): Store => ({
+  ...store,
+  notes: store.notes.map((note) =>
+    note.id === id ? { id, title, body, updatedAt: now } : note,
+  ),
+})
+
+export const removeNote = (store: Store, id: string): Store => ({
+  items: store.items.map((item) =>
+    item.noteId === id ? { ...item, noteId: null } : item,
+  ),
+  notes: store.notes.filter((note) => note.id !== id),
+})
+
 export const noteFromItem = (
   store: Store,
   itemId: string,
+  noteId: string,
   now: number,
-): { store: Store; noteId: string } | undefined => {
+): Store => {
   const item = store.items.find((candidate) => candidate.id === itemId)
-  if (!item) return undefined
-  if (item.noteId !== null) return { store, noteId: item.noteId }
-  const noteId = newId(now)
+  if (!item || item.noteId !== null) return store
   const notes = [
     { id: noteId, title: item.title, body: "", updatedAt: now },
     ...store.notes,
   ]
-  return { store: link({ ...store, notes }, itemId, noteId), noteId }
+  return link({ ...store, notes }, itemId, noteId)
 }
 
 export const itemFromNote = (
   store: Store,
   noteId: string,
-  due: number | null,
+  id: string,
+  slot: Slot,
   now: number,
 ): Store => {
   const note = store.notes.find((candidate) => candidate.id === noteId)
   if (!note) return store
   const item: Item = {
-    id: newId(now),
+    id,
     title: note.title || note.body.split("\n")[0] || "Untitled",
-    due,
+    due: slotTime(slot, now),
     repeat: null,
     doneAt: null,
     createdAt: now,

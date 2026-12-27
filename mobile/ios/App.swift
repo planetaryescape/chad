@@ -13,7 +13,7 @@ struct ChadApp: App {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
-    @MainActor private static let registrations = [ReminderList.registration, StoreBridge.registration]
+    @MainActor private static let registrations = [Root.registration, StoreBridge.registration]
     @MainActor private static let services = [StoreBridge.saveService]
 
     var body: some Scene {

@@ -2,8 +2,8 @@
 
 A single-user reminders and notes app. Data stays on the phone; it does not sync with chad yet.
 
-- `src/` is the app: screens, rules and state in TypeScript with Effect SwiftUI.
-- `ios/` is what only Swift can do: the storage file, the swipeable list and the nagging notifications.
+- `src/` is state, rules and what each screen shows, in TypeScript with Effect SwiftUI.
+- `ios/` is what only Swift can do: the screens (modelled on Reminders and Notes), the storage file and the nagging notifications.
 
 On a Mac with Xcode, Bun and XcodeGen:
 
