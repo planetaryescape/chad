@@ -1,4 +1,5 @@
 import Foundation
+import Sentry
 import UserNotifications
 
 enum Nags {
@@ -52,7 +53,16 @@ enum Nags {
     }
 
     private static func replace(with json: String) async {
-        guard let store = try? JSONDecoder().decode(Store.self, from: Data(json.utf8)) else { return }
+        let store: Store
+        do {
+            store = try JSONDecoder().decode(Store.self, from: Data(json.utf8))
+        } catch {
+            // Decoding errors can quote the data, so the cause is not passed on.
+            Telemetry.failure("nags.decode")
+            return
+        }
+        let transaction = SentrySDK.startTransaction(name: "nags.schedule", operation: "nags.schedule")
+        defer { transaction.finish() }
         let now = Date.now
         let open = store.items.filter { $0.doneAt == nil && $0.due != nil }
         let pings = open.flatMap { item -> [Ping] in
@@ -80,8 +90,16 @@ enum Nags {
             content.threadIdentifier = ping.item.id
             content.userInfo = ["id": ping.item.id]
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, ping.date.timeIntervalSinceNow), repeats: false)
-            try? await center.add(UNNotificationRequest(identifier: "\(ping.item.id)#\(ping.step)", content: content, trigger: trigger))
+            do {
+                try await center.add(UNNotificationRequest(identifier: "\(ping.item.id)#\(ping.step)", content: content, trigger: trigger))
+            } catch {
+                Telemetry.failure("nags.add", error)
+            }
         }
+        let status = await center.notificationSettings().authorizationStatus
+        Telemetry.count("nags.scheduled", ["authorized": status == .authorized])
+        Telemetry.gauge("nags.pending", chosen.count)
+        Telemetry.gauge("nags.dropped", pings.count - chosen.count)
 
         let delivered = await center.deliveredNotifications()
         let openIDs = Set(open.filter { $0.due! / 1000 <= now.timeIntervalSince1970 }.map(\.id))

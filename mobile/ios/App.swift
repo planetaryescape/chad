@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        Telemetry.start()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.setNotificationCategories([Nags.category])
@@ -46,14 +47,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+        Telemetry.count("nag.shown_in_app")
+        return [.banner, .sound, .list]
     }
 
     @MainActor
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let id = response.notification.request.content.userInfo["id"] as? String,
-              let action = Nags.Action(rawValue: response.actionIdentifier)
-        else { return }
+        guard let id = response.notification.request.content.userInfo["id"] as? String else { return }
+        guard let action = Nags.Action(rawValue: response.actionIdentifier) else {
+            Telemetry.count("nag.action", ["action": "opened"])
+            return
+        }
+        Telemetry.count("nag.action", ["action": action.rawValue])
         StoreFile.apply(action, to: id)
         await Nags.scheduleAndWait(StoreFile.read())
         NotificationCenter.default.post(name: StoreFile.changed, object: nil)

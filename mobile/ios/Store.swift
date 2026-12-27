@@ -12,7 +12,12 @@ enum StoreFile {
 
     static func read() -> String {
         guard FileManager.default.fileExists(atPath: url.path) else { return empty }
-        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        do {
+            return try String(contentsOf: url, encoding: .utf8)
+        } catch {
+            Telemetry.failure("store.read", error)
+            return ""
+        }
     }
 
     static func write(_ json: String) throws {
@@ -30,6 +35,9 @@ enum StoreFile {
         else { return }
         let millis = (now.timeIntervalSince1970 * 1000).rounded()
         var item = items[index]
+        if let due = item["due"] as? Double {
+            Telemetry.distribution("nag.minutes_late", (millis - due) / 60_000, unit: .minute)
+        }
         switch action {
         case .done:
             if let repeats = item["repeat"] as? String, let due = item["due"] as? Double {
@@ -61,8 +69,12 @@ enum StoreFile {
         }
         items[index] = item
         store["items"] = items
-        guard let data = try? JSONSerialization.data(withJSONObject: store) else { return }
-        try? write(String(decoding: data, as: UTF8.self))
+        do {
+            let data = try JSONSerialization.data(withJSONObject: store)
+            try write(String(decoding: data, as: UTF8.self))
+        } catch {
+            Telemetry.failure("store.apply", error)
+        }
     }
 }
 
@@ -97,7 +109,8 @@ enum StoreBridge {
     }
 
     @MainActor static let saveService = NativeServiceRegistration(name: "SaveStore") { (input: SaveInput) in
-        try StoreFile.write(input.json)
+        try Telemetry.traced("store.save") { try StoreFile.write(input.json) }
+        Telemetry.distribution("store.size", Double(input.json.utf8.count), unit: .byte)
         Nags.schedule(input.json)
         return SaveOutput(saved: true)
     }

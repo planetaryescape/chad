@@ -96,6 +96,13 @@ private struct RootView: View {
                     .tint(.notesYellow)
             }
         }
+        .onChange(of: data.error, initial: true) { _, error in
+            if !error.isEmpty { Telemetry.failure(error.hasPrefix("Not saved") ? "app.save" : "app.load") }
+        }
+        .onChange(of: data.reminders.count) {
+            Telemetry.gauge("reminders.open", data.reminders.count)
+            Telemetry.gauge("reminders.overdue", data.reminders.filter(\.late).count)
+        }
         .overlay(alignment: .top) {
             if !data.error.isEmpty {
                 Text(data.error).font(.footnote).padding(8).background(.red.opacity(0.9), in: .capsule)
@@ -112,6 +119,10 @@ private struct RootView: View {
 enum Root {
     @MainActor static let registration = NativeViewRegistration(name: "Root") {
         (data: AppData, emit: @escaping Send) in
-        RootView(data: data, send: emit)
+        RootView(data: data) { event in
+            let late = data.reminders.first { $0.id == event.id }?.late ?? false
+            Telemetry.count("app.event", ["event": event._tag, "late": late])
+            emit(event)
+        }
     }
 }

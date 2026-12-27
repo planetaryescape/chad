@@ -1,4 +1,5 @@
 import { $ } from "bun"
+import { simulator } from "./simulator"
 import * as Schema from "effect/Schema"
 
 const Flag = Schema.Number
@@ -61,7 +62,7 @@ const notes = live.flatMap((r) =>
 )
 
 const container = (
-  await $`xcrun simctl get_app_container booted dev.planetaryescape.chad data`.text()
+  await $`xcrun simctl get_app_container ${await simulator()} dev.planetaryescape.chad data`.text()
 ).trim()
 const target = `${container}/Library/Application Support/store.json`
 if (await Bun.file(target).exists())

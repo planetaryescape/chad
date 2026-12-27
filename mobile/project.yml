@@ -7,6 +7,9 @@ packages:
   EffectSwiftUI:
     url: https://github.com/tanvesh01/effect-swiftui.git
     exactVersion: 0.8.5
+  Sentry:
+    url: https://github.com/getsentry/sentry-cocoa.git
+    exactVersion: 9.38.0
 targets:
   Chad:
     type: application
@@ -18,13 +21,17 @@ targets:
     dependencies:
       - package: EffectSwiftUI
         product: EffectSwiftUI
+      - package: Sentry
+        product: Sentry
     info:
       path: build/Info.plist
       properties:
         CFBundleDisplayName: chad
         UILaunchScreen: {}
+        SentryDSN: ${CHAD_MOBILE_SENTRY_DSN}
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.planetaryescape.chad
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

@@ -14,4 +14,6 @@ bun scripts/import-reminders.ts ~/reminders.json
 
 `run.ts` builds, installs and launches on the booted `iPhone 18 Pro` simulator. The import takes a personal export and writes it into the app's container. Never commit that export.
 
+Errors, traces, logs and metrics go to the Sentry project `chad-mobile` when `CHAD_MOBILE_SENTRY_DSN` is set in the untracked `.env.local`. Without it nothing is sent. Reminder titles and note text are never sent.
+
 A reminder pings at its due time, then again at 2, 5, 10, 15, 25, 40, 60, 90, 120, 180 and 240 minutes until it is done or moved. iOS keeps 64 pending notifications per app, so every reminder gets its first ping before any gets a repeat.
