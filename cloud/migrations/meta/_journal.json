@@ -64,6 +64,13 @@
       "when": 1798360797566,
       "tag": "0008_yummy_silver_centurion",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798463277624,
+      "tag": "0009_client_credentials",
+      "breakpoints": true
     }
   ]
 }

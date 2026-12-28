@@ -69,6 +69,34 @@ the deployment configuration supplies no GitHub PR credential.
 This release does not connect the iPhone to cloud storage or activate its local
 journal. Phone installation and data preservation checks remain separate.
 
+### Client credential storage, 28 December 2026
+
+The owner-approved database-only release applied
+`0009_client_credentials.sql` to the existing `chad-prod-workspace` database.
+The migration only creates the independent `client_credentials` table, with
+credential hashes, capability grants, expiry, revocation, revisions and
+timestamps. It does not seed credentials or modify existing application rows.
+
+Before applying, a metadata-only inspection verified all nine existing Alchemy
+migration hashes and found only this migration pending. Both plan and apply used
+`--include WorkspaceDatabase`; only `DatabaseMigrations` and
+`WorkspaceDatabase` changed. No Worker, Cluster pool, recording resource,
+Access policy or native responder was deployed or restarted.
+
+Post-apply metadata verifies ten matching migration hashes, the expected table
+and its primary-key index, and no pending migration. Existing local Amp MCP
+discovery still returns the same 33 workspace tools. The upgrade test applies
+the migration over existing task/note fixtures and verifies their complete rows
+are unchanged.
+
+The credential services are not wired to HTTP or MCP, and no active client
+credential or executor/admin grant was issued. Amp cloud access, capability
+enforcement and the Cloudflare-account isolation boundary remain separate work.
+See `cloud/src/auth/README.md`. Run the metadata-only inspector from `cloud/`
+through the repo flake with `ALCHEMY_PROFILE=default` and
+`bun scripts/inspect-workspace-schema.ts`; never print deployment state or
+credential values to inspect migration status.
+
 ## Discord turn feedback
 
 Ordinary cloud-backed Discord messages first show a best-effort receipt in parallel with

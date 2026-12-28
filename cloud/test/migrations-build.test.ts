@@ -63,6 +63,22 @@ it("adds metadata defaults without changing existing task and note content", () 
       authored_by: "unknown",
       handoff: "none",
     })
+    const tasks = database.prepare("SELECT * FROM workspace_tasks").all()
+    const notes = database.prepare("SELECT * FROM workspace_notes").all()
+    const credentials = "0009_client_credentials.sql"
+    expect(files).toContain(credentials)
+    database.exec(readFileSync(join(directory, credentials), "utf8"))
+    expect(database.prepare("SELECT * FROM workspace_tasks").all()).toEqual(
+      tasks,
+    )
+    expect(database.prepare("SELECT * FROM workspace_notes").all()).toEqual(
+      notes,
+    )
+    expect(
+      database
+        .prepare("SELECT COUNT(*) AS count FROM client_credentials")
+        .get(),
+    ).toEqual({ count: 0 })
   } finally {
     database.close()
   }

@@ -1,0 +1,38 @@
+import { Match } from "effect"
+import { MachineId } from "../execution/Protocol.ts"
+import type { ClientPrincipal } from "./ClientCredentials.ts"
+
+export type ClientCapability =
+  | { readonly _tag: "Workspace" }
+  | { readonly _tag: "Executor"; readonly machineId: MachineId }
+  | { readonly _tag: "Admin"; readonly machineId: MachineId }
+
+const includesMachine = (
+  machineIds: ReadonlyArray<MachineId>,
+  machineId: MachineId,
+) => machineIds.some((candidate) => candidate === machineId)
+
+export const allows = (
+  principal: ClientPrincipal,
+  capability: ClientCapability,
+): boolean =>
+  Match.value(capability).pipe(
+    Match.when({ _tag: "Workspace" }, () =>
+      principal.grants.some((grant) => grant._tag === "Workspace"),
+    ),
+    Match.when({ _tag: "Executor" }, ({ machineId }) =>
+      principal.grants.some(
+        (grant) =>
+          grant._tag === "Executor" &&
+          includesMachine(grant.machineIds, machineId),
+      ),
+    ),
+    Match.when({ _tag: "Admin" }, ({ machineId }) =>
+      principal.grants.some(
+        (grant) =>
+          grant._tag === "Admin" &&
+          includesMachine(grant.machineIds, machineId),
+      ),
+    ),
+    Match.exhaustive,
+  )
