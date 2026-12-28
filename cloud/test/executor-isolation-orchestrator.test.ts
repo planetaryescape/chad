@@ -30,6 +30,7 @@ const original: ContainerSnapshot = {
   autoRemove: false,
   restartPolicy: "no",
   privileged: false,
+  createCommand: ["podman", "create", "--name", "chad-desktop-20261129"],
   env: [
     { key: "CHAD_CLOUD_MACHINE_TOKEN", value: secret },
     { key: "CHAD_CLOUD_URL", value: "https://chad.local.pxp.sh" },
@@ -64,6 +65,33 @@ it("builds secret-free candidate args with fixed immutable image, read-only gate
   expect(envFile).toContain("CHAD_CLOUD_URL=https://chad.local.pxp.sh:18443\n")
   expect(envFile).toContain(`CHAD_CLOUD_MACHINE_TOKEN=${secret}\n`)
 
+  const normalizedDropAll = [
+    "CAP_CHOWN",
+    "CAP_DAC_OVERRIDE",
+    "CAP_FOWNER",
+    "CAP_FSETID",
+    "CAP_KILL",
+    "CAP_NET_BIND_SERVICE",
+    "CAP_SETFCAP",
+    "CAP_SETGID",
+    "CAP_SETPCAP",
+    "CAP_SETUID",
+    "CAP_SYS_CHROOT",
+  ]
+  const candidateCommand = [
+    "podman",
+    "create",
+    "--name",
+    "chad-desktop-20261129",
+    "--security-opt",
+    "no-new-privileges:true",
+    "--cap-drop",
+    "ALL",
+    "--env-file",
+    "/dev/stdin",
+    "--hostname",
+    "28d792329d5a",
+  ]
   const candidate: ContainerSnapshot = {
     ...original,
     id: "candidate-id",
@@ -71,8 +99,9 @@ it("builds secret-free candidate args with fixed immutable image, read-only gate
       ...original.binds,
       "/home/guidefari/.local/state/chad-isolation:/run/chad-isolation:ro",
     ],
-    capDrop: ["ALL"],
-    securityOpt: ["no-new-privileges:true"],
+    capDrop: normalizedDropAll,
+    securityOpt: ["no-new-privileges"],
+    createCommand: candidateCommand,
   }
   expect(() =>
     verifyCandidate(
@@ -122,4 +151,119 @@ it("builds secret-free candidate args with fixed immutable image, read-only gate
       "/home/guidefari/.local/state/chad-isolation",
     ),
   ).toThrow()
+})
+
+it("accepts captured Podman normalization for capability drop, no-new-privileges and env-file stdin while rejecting weakened metadata", () => {
+  const hostDir = "/home/guidefari/.local/state/chad-isolation"
+  const normalizedDropAll = [
+    "CAP_CHOWN",
+    "CAP_DAC_OVERRIDE",
+    "CAP_FOWNER",
+    "CAP_FSETID",
+    "CAP_KILL",
+    "CAP_NET_BIND_SERVICE",
+    "CAP_SETFCAP",
+    "CAP_SETGID",
+    "CAP_SETPCAP",
+    "CAP_SETUID",
+    "CAP_SYS_CHROOT",
+  ]
+  const baseCommand = [
+    "podman",
+    "create",
+    "--name",
+    "chad-desktop-20261129",
+    "--security-opt",
+    "no-new-privileges:true",
+    "--cap-drop",
+    "ALL",
+    "--env-file",
+    "/dev/stdin",
+  ]
+  const candidate: ContainerSnapshot = {
+    ...original,
+    id: "candidate-id",
+    binds: [...original.binds, `${hostDir}:/run/chad-isolation:ro`],
+    capDrop: normalizedDropAll,
+    securityOpt: ["no-new-privileges"],
+    createCommand: baseCommand,
+  }
+  expect(() => verifyCandidate(original, candidate, hostDir)).not.toThrow()
+  expect(() =>
+    verifyCandidate(
+      original,
+      {
+        ...candidate,
+        binds: [
+          ...original.binds,
+          `${hostDir}:/run/chad-isolation:ro,rprivate,rbind`,
+        ],
+      },
+      hostDir,
+    ),
+  ).not.toThrow()
+  expect(() =>
+    verifyCandidate(
+      original,
+      { ...candidate, securityOpt: ["no-new-privileges:true"] },
+      hostDir,
+    ),
+  ).not.toThrow()
+  for (const weakened of [
+    {
+      ...candidate,
+      binds: [
+        ...original.binds,
+        `${hostDir}:/run/chad-isolation:rw,rprivate,rbind`,
+      ],
+    },
+    {
+      ...candidate,
+      binds: [...original.binds, `${hostDir}:/run/other:ro,rprivate,rbind`],
+    },
+    { ...candidate, securityOpt: ["no-new-privileges:false"] },
+    { ...candidate, capDrop: normalizedDropAll.slice(1) },
+    { ...candidate, capAdd: ["CAP_NET_ADMIN"] },
+    {
+      ...candidate,
+      createCommand: baseCommand.filter((token) => token !== "ALL"),
+    },
+    {
+      ...candidate,
+      createCommand: [...baseCommand, "--cap-add", "NET_ADMIN"],
+    },
+    {
+      ...candidate,
+      createCommand: [
+        ...baseCommand,
+        "--env",
+        `CHAD_CLOUD_MACHINE_TOKEN=${secret}`,
+      ],
+    },
+    {
+      ...candidate,
+      createCommand: ["podman", "create", "--env-file", "/tmp/not-stdin"],
+    },
+  ]) {
+    expect(() => verifyCandidate(original, weakened, hostDir)).toThrow()
+  }
+  let leaked: unknown
+  try {
+    verifyCandidate(
+      original,
+      {
+        ...candidate,
+        createCommand: [
+          ...baseCommand,
+          "--env",
+          `CHAD_CLOUD_MACHINE_TOKEN=${secret}`,
+        ],
+      },
+      hostDir,
+    )
+  } catch (error) {
+    leaked = error
+  }
+  expect(leaked).toBeInstanceOf(Error)
+  expect(String(leaked)).not.toContain(secret)
 })

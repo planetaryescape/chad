@@ -46,6 +46,7 @@ export interface ContainerSnapshot {
   readonly autoRemove: boolean
   readonly restartPolicy: string
   readonly privileged: boolean
+  readonly createCommand: ReadonlyArray<string>
   readonly env: ReadonlyArray<EnvEntry>
 }
 
@@ -84,6 +85,20 @@ const inspect = (containerId: string) => {
     "{{json .HostConfig.SecurityOpt}}",
     containerId,
   )
+  const createCommandRaw = inspectField(
+    "{{json .Config.CreateCommand}}",
+    containerId,
+  )
+  const createCommandValue = parseJson(
+    createCommandRaw,
+    "create command unavailable",
+  )
+  if (
+    !Array.isArray(createCommandValue) ||
+    !createCommandValue.every((value) => typeof value === "string")
+  ) {
+    throw new Error("create command malformed")
+  }
   const envValues = parseJson(envRaw, "environment unavailable")
   if (
     !Array.isArray(envValues) ||
@@ -180,6 +195,7 @@ const inspect = (containerId: string) => {
     autoRemove: autoRemove === "true",
     restartPolicy,
     privileged: privileged === "true",
+    createCommand: createCommandValue,
     env: parseInspectEnv(envValues),
   } satisfies ContainerSnapshot
 }
@@ -278,12 +294,112 @@ export const createCandidateArgs = (options: {
   return { args, envFile }
 }
 
+const normalizedDropAllCapabilities = [
+  "CAP_CHOWN",
+  "CAP_DAC_OVERRIDE",
+  "CAP_FOWNER",
+  "CAP_FSETID",
+  "CAP_KILL",
+  "CAP_NET_BIND_SERVICE",
+  "CAP_SETFCAP",
+  "CAP_SETGID",
+  "CAP_SETPCAP",
+  "CAP_SETUID",
+  "CAP_SYS_CHROOT",
+]
+
+const flagValues = (
+  command: ReadonlyArray<string>,
+  flag: string,
+): ReadonlyArray<string> => {
+  const values: Array<string> = []
+  for (let index = 0; index < command.length; index++) {
+    const token = command[index]
+    if (token === flag) {
+      const value = command[index + 1]
+      if (value !== undefined && !value.startsWith("-")) values.push(value)
+    } else if (token !== undefined && token.startsWith(`${flag}=`)) {
+      const value = token.slice(flag.length + 1)
+      if (value.length > 0) values.push(value)
+    }
+  }
+  return values
+}
+
+const acceptedNoNewPrivileges = (value: string) =>
+  value === "no-new-privileges" || value === "no-new-privileges:true"
+
+const hasForbiddenFlag = (command: ReadonlyArray<string>, flag: string) =>
+  command.some((token) => token === flag || token.startsWith(`${flag}=`))
+
+const verifyRecordedSecurity = (command: ReadonlyArray<string>) => {
+  if (hasForbiddenFlag(command, "--cap-add")) {
+    throw new Error("candidate recorded an unexpected capability override")
+  }
+  if (hasForbiddenFlag(command, "--privileged")) {
+    throw new Error("candidate recorded privileged mode")
+  }
+  if (
+    hasForbiddenFlag(command, "--env") ||
+    command.some((token) => token === "-e")
+  ) {
+    throw new Error("candidate recorded inline environment values")
+  }
+  const capDrops = flagValues(command, "--cap-drop")
+  if (capDrops.length !== 1 || capDrops[0] !== "ALL") {
+    throw new Error("candidate recorded capability drop-all is missing")
+  }
+  const envFiles = flagValues(command, "--env-file")
+  if (envFiles.length !== 1 || envFiles[0] !== "/dev/stdin") {
+    throw new Error("candidate recorded env-file stdin is missing")
+  }
+  const securityOptions = flagValues(command, "--security-opt")
+  if (
+    securityOptions.length !== 1 ||
+    securityOptions[0] === undefined ||
+    !acceptedNoNewPrivileges(securityOptions[0])
+  ) {
+    throw new Error(
+      "candidate recorded security option is not no-new-privileges",
+    )
+  }
+}
+
+const verifyNormalizedDropAll = (capDrop: ReadonlyArray<string>) => {
+  const unique = new Set(capDrop)
+  if (
+    capDrop.length === 0 ||
+    unique.size !== capDrop.length ||
+    !capDrop.every((cap) => /^CAP_[A-Z0-9_]+$/.test(cap))
+  ) {
+    throw new Error(
+      "candidate normalized capability drop metadata is ambiguous",
+    )
+  }
+  if (!normalizedDropAllCapabilities.every((cap) => unique.has(cap))) {
+    throw new Error(
+      "candidate normalized capability drop metadata is incomplete",
+    )
+  }
+}
+
+const matchesIsolationBind = (bind: string, hostDir: string) => {
+  const parts = bind.split(":")
+  if (parts.length !== 3) return false
+  const [source, destination, options] = parts
+  if (source !== hostDir || destination !== "/run/chad-isolation") return false
+  const values = options?.split(",") ?? []
+  return values.includes("ro") && !values.includes("rw")
+}
+
 export const verifyCandidate = (
   original: ContainerSnapshot,
   candidate: ContainerSnapshot,
   hostDir: string,
 ) => {
-  const expectedBinds = [...original.binds, `${hostDir}:/run/chad-isolation:ro`]
+  const isolationBinds = candidate.binds.filter((bind) =>
+    matchesIsolationBind(bind, hostDir),
+  )
   if (
     candidate.id === original.id ||
     candidate.image !== original.image ||
@@ -297,16 +413,73 @@ export const verifyCandidate = (
     candidate.autoRemove ||
     candidate.restartPolicy !== original.restartPolicy ||
     candidate.privileged ||
-    candidate.binds.length !== expectedBinds.length ||
-    expectedBinds.some((bind) => !candidate.binds.includes(bind)) ||
+    original.privileged ||
+    candidate.binds.length !== original.binds.length + 1 ||
+    original.binds.some((bind) => !candidate.binds.includes(bind)) ||
+    isolationBinds.length !== 1 ||
     JSON.stringify(candidate.ports) !== JSON.stringify(original.ports) ||
     JSON.stringify(candidate.idMappings) !==
       JSON.stringify(original.idMappings) ||
-    JSON.stringify(candidate.capAdd) !== JSON.stringify(original.capAdd) ||
-    !candidate.capDrop.includes("ALL") ||
-    !candidate.securityOpt.includes("no-new-privileges:true")
+    candidate.capAdd.length !== 0 ||
+    original.capAdd.length !== 0 ||
+    !candidate.capDrop.includes("CAP_CHOWN") ||
+    candidate.securityOpt.length !== 1 ||
+    candidate.securityOpt[0] === undefined ||
+    !acceptedNoNewPrivileges(candidate.securityOpt[0])
   ) {
     throw new Error("candidate identity or security verification failed")
+  }
+  verifyNormalizedDropAll(candidate.capDrop)
+  verifyRecordedSecurity(candidate.createCommand)
+}
+
+export const verifyExistingCandidate = (options: {
+  readonly originalId: string
+  readonly candidateId: string
+  readonly originalName: string
+  readonly candidateName: string
+  readonly hostDir: string
+}) => {
+  const original = inspect(options.originalId)
+  if (original.name !== options.originalName) {
+    throw new Error("original container name mismatch")
+  }
+  const candidate = inspect(options.candidateId)
+  if (candidate.name !== options.candidateName) {
+    throw new Error("candidate container name mismatch")
+  }
+  verifyCandidate(original, candidate, options.hostDir)
+  return {
+    verified: true,
+    originalId: original.id,
+    originalName: original.name,
+    candidateId: candidate.id,
+    candidateName: candidate.name,
+    markerPath: join(options.hostDir, "ready.json"),
+    gateMount: `${options.hostDir}:/run/chad-isolation:ro`,
+    image: candidate.image,
+    hostname: candidate.hostname,
+    user: candidate.user,
+    workdir: candidate.workdir,
+    networkMode: candidate.networkMode,
+    ipcMode: candidate.ipcMode,
+    pidMode: candidate.pidMode,
+    binds: candidate.binds,
+    ports: candidate.ports,
+    ulimits: candidate.ulimits,
+    idMappings: candidate.idMappings,
+    capAdd: candidate.capAdd,
+    capDrop: candidate.capDrop,
+    securityOpt: candidate.securityOpt,
+    autoRemove: candidate.autoRemove,
+    restartPolicy: candidate.restartPolicy,
+    privileged: candidate.privileged,
+    recorded: {
+      capDropAll: true,
+      envFileStdin: true,
+      noNewPrivileges: true,
+      capAddAbsent: true,
+    },
   }
 }
 
@@ -429,12 +602,8 @@ if (invokedDirectly) {
     const index = args.indexOf(name)
     return index === -1 ? undefined : args[index + 1]
   }
-  if (args[0] !== "handover") {
-    console.error(
-      "usage: executor-isolation-orchestrator.ts handover --original-id <id> --backup-name <name> --host-dir <path>",
-    )
-    process.exitCode = 2
-  } else {
+  const action = args[0]
+  if (action === "handover") {
     const originalId = option("--original-id")
     const backupName = option("--backup-name")
     const hostDir = option("--host-dir")
@@ -454,5 +623,42 @@ if (invokedDirectly) {
         },
       )
     }
+  } else if (action === "verify-existing") {
+    const originalId = option("--original-id")
+    const candidateId = option("--candidate-id")
+    const originalName = option("--original-name")
+    const candidateName = option("--candidate-name")
+    const hostDir = option("--host-dir")
+    if (
+      originalId === undefined ||
+      candidateId === undefined ||
+      originalName === undefined ||
+      candidateName === undefined ||
+      hostDir === undefined
+    ) {
+      console.error(
+        "usage: executor-isolation-orchestrator.ts verify-existing --original-id <id> --candidate-id <id> --original-name <name> --candidate-name <name> --host-dir <path>",
+      )
+      process.exitCode = 2
+    } else {
+      try {
+        const result = verifyExistingCandidate({
+          originalId,
+          candidateId,
+          originalName,
+          candidateName,
+          hostDir,
+        })
+        console.log(JSON.stringify(result))
+      } catch {
+        console.error("executor isolation verification failed")
+        process.exitCode = 1
+      }
+    }
+  } else {
+    console.error(
+      "usage: executor-isolation-orchestrator.ts <handover|verify-existing> ...",
+    )
+    process.exitCode = 2
   }
 }
