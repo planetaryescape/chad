@@ -19,6 +19,10 @@ import {
   desktopRuntimePath,
   withDesktopLock,
 } from "../../scripts/desktop-start.ts"
+import {
+  guardGatedContainer,
+  IsolationGuardError,
+} from "../../scripts/desktop-runtime.ts"
 
 const id = "a".repeat(64)
 const Attempt = Schema.Struct({
@@ -84,6 +88,8 @@ if (args[0] !== "--remote=false" || denied.some((key) => process.env[key] !== un
 const running = path("running")
 if (args[1] === "info") {
   console.log(JSON.stringify({ version: "5.8.9", rootless: true }))
+} else if (args[1] === "inspect" && args.includes("{{json .Mounts}}") && args.at(-1) === id) {
+  console.log("[]")
 } else if (args[1] === "inspect" && args.at(-1) === ${JSON.stringify(containerName)}) {
   console.log(JSON.stringify({
     Id: id, Name: ${JSON.stringify(containerName)},
@@ -296,3 +302,117 @@ it("honors an external stop after announcing backoff, without launching another 
   expect(engine.count()).toBe(1)
   expect(await engine.unlocked()).toBe("released")
 }, 20_000)
+
+const guardBase = {
+  containerId: id,
+  markerPath: "/tmp/chad-isolation-marker.json",
+  signal: new AbortController().signal,
+  timeoutMs: 1_000,
+  now: () => 0,
+  sleep: async () => undefined,
+}
+
+it("arms a started gated candidate once and stops it without retrying a failed arm", async () => {
+  const calls: Array<string> = []
+  await guardGatedContainer({
+    ...guardBase,
+    waitForPid: () => 4242,
+    arm: ({ containerId }) => {
+      calls.push(`arm:${containerId}`)
+    },
+    inspect: () => {
+      calls.push("inspect")
+    },
+    stop: () => {
+      calls.push("stop")
+    },
+  })
+  expect(calls).toEqual([`arm:${id}`])
+
+  const failed: Array<string> = []
+  let caught: unknown
+  try {
+    await guardGatedContainer({
+      ...guardBase,
+      waitForPid: () => 4242,
+      arm: () => {
+        failed.push("arm")
+        throw new Error("firewall verification failed")
+      },
+      inspect: () => {
+        failed.push("inspect")
+      },
+      stop: () => {
+        failed.push("stop")
+      },
+    })
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBeInstanceOf(IsolationGuardError)
+  if (caught instanceof IsolationGuardError) {
+    expect(caught.reason).toBe("failed")
+  }
+  expect(failed).toEqual(["arm", "inspect", "stop"])
+})
+
+it("bounds waiting for a gated start, stops once on timeout, and honors abort before arming", async () => {
+  const timedOut: Array<string> = []
+  let timeoutError: unknown
+  try {
+    await guardGatedContainer({
+      ...guardBase,
+      timeoutMs: 0,
+      waitForPid: () => undefined,
+      arm: () => {
+        timedOut.push("arm")
+      },
+      inspect: () => {
+        timedOut.push("inspect")
+      },
+      stop: () => {
+        timedOut.push("stop")
+      },
+    })
+  } catch (error) {
+    timeoutError = error
+  }
+  expect(timeoutError).toBeInstanceOf(IsolationGuardError)
+  if (timeoutError instanceof IsolationGuardError) {
+    expect(timeoutError.reason).toBe("not_started")
+  }
+  expect(timedOut).toEqual(["stop"])
+
+  const abort = new AbortController()
+  const aborted: Array<string> = []
+  let abortError: unknown
+  try {
+    await guardGatedContainer({
+      ...guardBase,
+      signal: abort.signal,
+      timeoutMs: 5_000,
+      now: () => 0,
+      waitForPid: () => undefined,
+      sleep: async () => {
+        abort.abort()
+        throw new Error("aborted")
+      },
+      arm: () => {
+        aborted.push("arm")
+      },
+      inspect: () => {
+        aborted.push("inspect")
+      },
+      stop: () => {
+        aborted.push("stop")
+      },
+    })
+  } catch (error) {
+    abortError = error
+  }
+  expect(abortError).toBeInstanceOf(IsolationGuardError)
+  if (abortError instanceof IsolationGuardError) {
+    expect(abortError.reason).toBe("aborted")
+  }
+  expect(aborted).toEqual([])
+})

@@ -290,6 +290,8 @@ if (program === "docker") {
   if (args[0] !== "--remote=false") process.exit(2)
   if (args[1] === "info") {
     console.log(JSON.stringify({ version: "5.8.9", rootless: true }))
+  } else if (args[1] === "inspect" && args.includes("{{json .Mounts}}")) {
+    console.log("[]")
   } else if (args[1] === "inspect") {
     console.log(JSON.stringify({
       Id: ${JSON.stringify(id)}, Name: ${JSON.stringify(containerName)},
