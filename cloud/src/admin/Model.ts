@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { MachineId } from "../execution/Protocol.ts"
 import { Identifier } from "../persistence/Model.ts"
 
 const Count = Schema.Int.check(
@@ -14,6 +15,19 @@ export const ForgetInput = Schema.Struct({
   ...selector,
   connection: Identifier,
 })
+export const MachineStatusInput = Schema.Struct({
+  ...StatusInput.fields,
+  machineId: MachineId,
+})
+export const MachinePluginInput = Schema.Struct({
+  ...PluginInput.fields,
+  machineId: MachineId,
+})
+export const MachineForgetInput = Schema.Struct({
+  ...ForgetInput.fields,
+  machineId: MachineId,
+})
+export const MachineRevokeInput = Schema.Struct({ machineId: MachineId })
 export const Recent = Schema.Struct({
   failed: Schema.Array(Schema.Struct({ reason: Schema.String, count: Count })),
   last: Schema.Array(

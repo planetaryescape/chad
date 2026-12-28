@@ -89,10 +89,12 @@ discovery still returns the same 33 workspace tools. The upgrade test applies
 the migration over existing task/note fixtures and verifies their complete rows
 are unchanged.
 
-The credential services are not wired to HTTP or MCP, and no active client
-credential or executor/admin grant was issued. Amp cloud access, capability
+At that release, the credential services were not wired to HTTP or MCP, and no
+active client credential or executor/admin grant was issued. Runtime
+authentication and the expanded MCP surface are now implemented locally but
+remain undeployed; see `cloud/src/auth/README.md`. Amp cloud access, capability
 enforcement and the Cloudflare-account isolation boundary remain separate work.
-See `cloud/src/auth/README.md`. Run the metadata-only inspector from `cloud/`
+Run the metadata-only inspector from `cloud/`
 through the repo flake with `ALCHEMY_PROFILE=default` and
 `bun scripts/inspect-workspace-schema.ts`; never print deployment state or
 credential values to inspect migration status.

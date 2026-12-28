@@ -360,7 +360,24 @@ it("serves authenticated workspace and fenced execution without exposing or acce
     machineId: "desktop",
     execution: claimed.execution,
   }
-  expect((await rpc("tools/list", {}, machineContext)).status).toBe(200)
+  const machineDiscovery = await decoded(
+    await rpc("tools/list", {}, machineContext),
+    Schema.Struct({
+      result: Schema.Struct({
+        tools: Schema.Array(Schema.Struct({ name: Schema.String })),
+      }),
+    }),
+  )
+  const machineToolNames = machineDiscovery.result.tools.map(
+    (tool) => tool.name,
+  )
+  expect(machineToolNames).toContain("todosCapture")
+  expect(machineToolNames).toContain("catalog_get")
+  expect(machineToolNames).toHaveLength(33)
+  expect(machineToolNames).not.toContain("memorySnapshot")
+  expect(machineToolNames).not.toContain("pullRequestsList")
+  expect(machineToolNames).not.toContain("session_create")
+  expect(machineToolNames).not.toContain("admin_status")
   const workAfterCapture = await env.DB.prepare(
     "SELECT count(*) AS total FROM execution_requests",
   ).first()
@@ -543,6 +560,7 @@ it("requires a permitted origin for dashboard REST and MCP mutations", async () 
       ).toBe(403)
       expect((yield* handler(request("/api/todos", origin))).status).toBe(200)
       expect((yield* handler(request("/mcp"))).status).toBe(403)
+      expect((yield* handler(request("/mcp", origin))).status).toBe(403)
       expect(
         (yield* handler(request("/api/machines/register", origin))).status,
       ).toBe(401)
@@ -561,7 +579,7 @@ it("requires a permitted origin for dashboard REST and MCP mutations", async () 
   )
 })
 
-it("serves stateless MCP discovery and task calls without exposing execution tools", async () => {
+it("serves stateless MCP discovery and task calls without exposing worker-only protocols or credential issuance", async () => {
   const discovery = await rpc("tools/list")
   expect(discovery.status, await discovery.clone().text()).toBe(200)
   const listed = await decoded(
@@ -578,9 +596,24 @@ it("serves stateless MCP discovery and task calls without exposing execution too
   expect(names).toContain("catalog_get")
   expect(names).toContain("metadata_get")
   expect(names).toContain("metadata_set_handoff")
-  expect(names).toHaveLength(33)
+  expect(names).toContain("memorySnapshot")
+  expect(names).toContain("memoryNoteSync")
+  expect(names).toContain("activityRecent")
+  expect(names).toContain("hostStatus")
+  expect(names).toContain("sentryAlertsList")
+  expect(names).toContain("pullRequestsList")
+  expect(names).toContain("pullRequestsDetail")
   expect(
-    names.some((name) => /execution|claim|admit|machine/i.test(name)),
+    names.some((name) =>
+      /(^|_)(claim|checkpoint|interrupt|reconcile|heartbeat|capabilities|snapshot|ingest|events|work)(_|$)/i.test(
+        name,
+      ),
+    ),
+  ).toBe(false)
+  expect(
+    names.some((name) =>
+      /client|credential|secret|rotate|token|issue/i.test(name),
+    ),
   ).toBe(false)
   const capture = await rpc("tools/call", {
     name: "todosCapture",

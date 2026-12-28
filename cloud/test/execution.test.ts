@@ -1123,3 +1123,140 @@ it("hydrates native context and atomically projects appended/replaced history an
       expect(nextSnapshot.promptHeld).toBe(false)
     }),
   ))
+
+it("rejects stale expected machine guards after deterministic reassignment and guards replays", () =>
+  run(
+    Effect.gen(function* () {
+      const { sessions, execution } = yield* fixture
+      const pending = yield* sessions.admit({
+        ...admission(sessionA, "stale-cancel"),
+        expectedMachineId: machineA,
+      })
+      const beforeMove = yield* sessions.get(sessionA)
+      const moved = yield* sessions.reassign({
+        sessionId: sessionA,
+        expectedMachineId: machineA,
+        machineId: machineB,
+        expectedRevision: beforeMove.revision,
+      })
+      expect(moved.machineId).toBe(machineB)
+      for (const failure of [
+        yield* Effect.flip(
+          sessions.admit({
+            ...admission(sessionA, "stale-admit"),
+            expectedMachineId: machineA,
+          }),
+        ),
+        yield* Effect.flip(
+          sessions.control({
+            sessionId: sessionA,
+            expectedMachineId: machineA,
+            operationId: P.OperationId.make("stale-control"),
+            control: { _tag: "Stop", reason: "stale authority" },
+          }),
+        ),
+        yield* Effect.flip(
+          sessions.reset({
+            sessionId: sessionA,
+            expectedMachineId: machineA,
+            successorId: P.SessionId.make("stale-successor"),
+            expectedRevision: moved.revision,
+            operationId: P.OperationId.make("stale-reset"),
+          }),
+        ),
+        yield* Effect.flip(
+          sessions.reassign({
+            sessionId: sessionA,
+            expectedMachineId: machineA,
+            machineId: machineA,
+            expectedRevision: moved.revision,
+          }),
+        ),
+        yield* Effect.flip(
+          sessions.cancelPending(pending.requestKey, machineA),
+        ),
+        yield* Effect.flip(sessions.active(sessionA, machineA)),
+        yield* Effect.flip(sessions.get(sessionA, machineA)),
+      ]) {
+        expect(failure).toMatchObject({ reason: "WrongMachine" })
+      }
+      expect(
+        (yield* execution.listWork(machineB, {
+          incarnationId: incarnationB,
+          after: null,
+          limit: 10,
+        })).requests.map((request) => request.requestKey),
+      ).toContain(pending.requestKey)
+      expect((yield* sessions.get(sessionA)).machineId).toBe(machineB)
+      yield* sessions.cancelPending(pending.requestKey, machineB)
+      expect(
+        (yield* execution.listWork(machineB, {
+          incarnationId: incarnationB,
+          after: null,
+          limit: 10,
+        })).requests.map((request) => request.requestKey),
+      ).not.toContain(pending.requestKey)
+      const afterCancel = yield* sessions.get(sessionA)
+      const returned = yield* sessions.reassign({
+        sessionId: sessionA,
+        expectedMachineId: machineB,
+        machineId: machineA,
+        expectedRevision: afterCancel.revision,
+      })
+      expect(returned.machineId).toBe(machineA)
+      expect(
+        yield* Effect.flip(
+          sessions.cancelPending(pending.requestKey, machineB),
+        ),
+      ).toMatchObject({ reason: "WrongMachine" })
+      yield* sessions.cancelPending(pending.requestKey, machineA)
+
+      const admitted = yield* sessions.admit({
+        ...admission(sessionB, "replay-control"),
+        expectedMachineId: machineB,
+      })
+      const claimed = yield* execution.claim(machineB, {
+        requestKey: admitted.requestKey,
+        incarnationId: incarnationB,
+        operationId: P.OperationId.make("claim-replay"),
+      })
+      if (claimed._tag !== "Granted")
+        return yield* Effect.fail("Expected granted claim")
+      const controlInput = P.ControlInput.make({
+        sessionId: sessionB,
+        expectedMachineId: machineB,
+        operationId: P.OperationId.make("replay-steer"),
+        control: { _tag: "Steer", text: "Steer once" },
+      })
+      const applied = yield* sessions.control(controlInput)
+      expect(yield* sessions.control(controlInput)).toEqual(applied)
+      const resolveInput = P.ResolveStoppedInput.make({
+        execution: claimed.execution,
+        expectedMachineId: machineB,
+        operationId: P.OperationId.make("replay-resolve"),
+        reason: "Fixture confirmed stop",
+      })
+      const resolved = yield* sessions.resolveStopped(resolveInput)
+      expect(yield* sessions.resolveStopped(resolveInput)).toEqual(resolved)
+      const current = yield* sessions.get(sessionB)
+      const back = yield* sessions.reassign({
+        sessionId: sessionB,
+        expectedMachineId: machineB,
+        machineId: machineA,
+        expectedRevision: current.revision,
+      })
+      expect(back.machineId).toBe(machineA)
+      expect(
+        yield* sessions.admit({
+          ...admission(sessionB, "replay-control"),
+          expectedMachineId: machineB,
+        }),
+      ).toEqual(admitted)
+      for (const failure of [
+        yield* Effect.flip(sessions.control(controlInput)),
+        yield* Effect.flip(sessions.resolveStopped(resolveInput)),
+      ]) {
+        expect(failure).toMatchObject({ reason: "WrongMachine" })
+      }
+    }),
+  ))

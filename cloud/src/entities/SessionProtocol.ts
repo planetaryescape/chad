@@ -34,6 +34,9 @@ export class Admit extends Schema.Class<Admit>("cloud/Session/Admit")(
       turnId: this.turnId,
       payload: this.payload,
       ...(this.prompt === undefined ? {} : { prompt: this.prompt }),
+      ...(this.expectedMachineId === undefined
+        ? {}
+        : { expectedMachineId: this.expectedMachineId }),
     })
   }
 }

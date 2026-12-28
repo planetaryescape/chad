@@ -1,9 +1,10 @@
-import { Effect, Option, Schema } from "effect"
+import { Effect, Match, Option, Schema } from "effect"
 import {
   Authentication,
   AuthenticationError,
   type Principal,
 } from "../auth/Authentication.ts"
+import type { AccessPrincipal } from "../auth/ClientAccess.ts"
 import { credentialsFromRequest } from "../auth/Http.ts"
 import * as P from "../execution/Protocol.ts"
 import { BackgroundScope, TimerAuthority } from "./TimerAuthority.ts"
@@ -27,7 +28,7 @@ export const authorize = <Requirements>(
   request: Request,
   interactive: (
     request: Request,
-  ) => Effect.Effect<Principal, AuthenticationError, Requirements>,
+  ) => Effect.Effect<AccessPrincipal, AuthenticationError, Requirements>,
 ) =>
   Effect.gen(function* () {
     const credentials = yield* credentialsFromRequest(request)
@@ -35,9 +36,22 @@ export const authorize = <Requirements>(
       credentials.machineId === undefined ||
       request.headers.has("x-chad-execution")
     ) {
+      const principal = yield* Match.value(yield* interactive(request)).pipe(
+        Match.when({ _tag: "Client" }, () =>
+          Effect.fail(new AuthenticationError({ reason: "forbidden" })),
+        ),
+        Match.when({ _tag: "Owner" }, (principal) => Effect.succeed(principal)),
+        Match.when({ _tag: "Dashboard" }, (principal) =>
+          Effect.succeed(principal),
+        ),
+        Match.when({ _tag: "Machine" }, (principal) =>
+          Effect.succeed(principal),
+        ),
+        Match.exhaustive,
+      )
       return {
         _tag: "Interactive",
-        principal: yield* interactive(request),
+        principal,
       } satisfies Permission
     }
     const header = request.headers.get("x-chad-timer-scope")

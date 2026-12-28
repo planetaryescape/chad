@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import * as P from "../execution/Protocol.ts"
 import type { Failure } from "../execution/Errors.ts"
 import { ConnectionStore } from "../persistence/ConnectionStore.ts"
@@ -12,12 +12,24 @@ import * as PluginTurns from "./PluginTurns.ts"
 import { Admission, Receive, type Receipt } from "./Admission.ts"
 import * as ImportedReceipts from "./ImportedReceipts.ts"
 
+export const PolicyReadInput = Schema.Struct({
+  workspaceId: M.Identifier,
+  connectorId: P.MachineId,
+  connectionId: M.Identifier,
+})
+export interface PolicyReadInput extends Schema.Schema.Type<
+  typeof PolicyReadInput
+> {}
+
 export class Connections extends Context.Service<
   Connections,
   {
     readonly configure: (
       input: typeof C.Configure.Type,
     ) => Effect.Effect<typeof C.Policy.Type, M.PersistenceError>
+    readonly policy: (
+      input: typeof PolicyReadInput.Type,
+    ) => Effect.Effect<typeof C.Policy.Type | null, M.PersistenceError>
     readonly ingest: (
       machineId: P.MachineId,
       input: typeof C.Incoming.Type,
@@ -83,6 +95,37 @@ export const layer = Layer.effect(
       if (rows[0] === undefined)
         return yield* new M.PersistenceError({ reason: "conflict" })
       return yield* M.decode(C.Policy, { ...values, actorIds: input.actorIds })
+    })
+    const policy = Effect.fn("Connections.policy")(function* (
+      raw: typeof PolicyReadInput.Type,
+    ) {
+      const input = yield* M.decode(PolicyReadInput, raw)
+      yield* store.authorize(
+        { workspaceId: input.workspaceId, connectorId: input.connectorId },
+        input.connectionId,
+      )
+      const rows = yield* M.query(() =>
+        db
+          .select()
+          .from(connectionPolicies)
+          .where(
+            and(
+              eq(connectionPolicies.workspaceId, input.workspaceId),
+              eq(connectionPolicies.connectionId, input.connectionId),
+            ),
+          )
+          .limit(1),
+      )
+      const row = rows[0]
+      if (row === undefined) return null
+      return yield* M.decode(
+        C.Policy,
+        {
+          ...row,
+          actorIds: yield* M.readJson(C.Policy.fields.actorIds, row.actorIds),
+        },
+        "corrupt_store",
+      )
     })
     const ingest = Effect.fn("Connections.ingest")(function* (
       machineId: P.MachineId,
@@ -159,6 +202,6 @@ export const layer = Layer.effect(
         }),
       )
     })
-    return Connections.of({ configure, ingest })
+    return Connections.of({ configure, policy, ingest })
   }),
 ).pipe(Layer.provide(PluginTurns.layer))

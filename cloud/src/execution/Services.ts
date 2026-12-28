@@ -57,6 +57,7 @@ export class Sessions extends Context.Service<
   {
     readonly active: (
       sessionId: P.SessionId,
+      expectedMachineId?: P.MachineId,
     ) => Effect.Effect<P.Attempt | null, Failure>
     readonly resolveStopped: (
       input: P.ResolveStoppedInput,
@@ -64,7 +65,10 @@ export class Sessions extends Context.Service<
     readonly create: (
       input: P.CreateSessionInput,
     ) => Effect.Effect<P.Session, Failure>
-    readonly get: (sessionId: P.SessionId) => Effect.Effect<P.Session, Failure>
+    readonly get: (
+      sessionId: P.SessionId,
+      expectedMachineId?: P.MachineId,
+    ) => Effect.Effect<P.Session, Failure>
     readonly admit: (
       input: P.AdmitInput,
     ) => Effect.Effect<P.WorkRequest, Failure>
@@ -76,7 +80,11 @@ export class Sessions extends Context.Service<
     ) => Effect.Effect<P.Control, Failure>
     readonly cancelPending: (
       requestKey: P.RequestKey,
+      expectedMachineId?: P.MachineId,
     ) => Effect.Effect<void, Failure>
+    readonly requestMachine: (
+      requestKey: P.RequestKey,
+    ) => Effect.Effect<P.MachineId, Failure>
     readonly reset: (input: P.ResetInput) => Effect.Effect<P.Session, Failure>
   }
 >()("chad/cloud/execution/Sessions") {}

@@ -1,5 +1,6 @@
 import { Effect, Option, Schema } from "effect"
-import { type Principal, AuthenticationError } from "../auth/Authentication.ts"
+import { AuthenticationError } from "../auth/Authentication.ts"
+import type { AccessPrincipal } from "../auth/ClientAccess.ts"
 import { jsonInput } from "../http/Input.ts"
 import {
   ForwardCancel,
@@ -58,7 +59,7 @@ const respond = <A, E>(effect: Effect.Effect<A, E>) =>
 export const makeHandler = <Requirements>(
   authorize: (
     request: Request,
-  ) => Effect.Effect<Principal, AuthenticationError, Requirements>,
+  ) => Effect.Effect<AccessPrincipal, AuthenticationError, Requirements>,
 ) =>
   Effect.succeed(
     Effect.fn("Timers.http")(function* (request: Request) {
@@ -66,6 +67,13 @@ export const makeHandler = <Requirements>(
       if (!path.startsWith("/api/timers/")) return undefined
       const permission = yield* Permission.authorize(request, authorize)
       const principal = permission.principal
+      if (
+        principal._tag !== "Owner" &&
+        principal._tag !== "Dashboard" &&
+        principal._tag !== "Machine"
+      ) {
+        return failure("forbidden", 403)
+      }
       const machine =
         principal._tag === "Machine"
           ? { authorizedMachineId: principal.machineId }

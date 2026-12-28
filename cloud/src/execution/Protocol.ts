@@ -260,12 +260,14 @@ export const CompleteResult = Schema.Struct({
 export type CompleteResult = typeof CompleteResult.Type
 export const ReassignInput = Schema.Struct({
   sessionId: SessionId,
+  expectedMachineId: Schema.optionalKey(MachineId),
   machineId: MachineId,
   expectedRevision: Sequence,
 })
 export type ReassignInput = typeof ReassignInput.Type
 export const ControlInput = Schema.Struct({
   sessionId: SessionId,
+  expectedMachineId: Schema.optionalKey(MachineId),
   operationId: OperationId,
   control: Schema.TaggedUnion({
     Steer: {
@@ -301,6 +303,7 @@ export const AcknowledgeControlInput = Schema.Struct({
 export type AcknowledgeControlInput = typeof AcknowledgeControlInput.Type
 export const ResetInput = Schema.Struct({
   sessionId: SessionId,
+  expectedMachineId: Schema.optionalKey(MachineId),
   successorId: SessionId,
   expectedRevision: Sequence,
   operationId: OperationId,
@@ -314,12 +317,14 @@ export const InterruptInput = Schema.Struct({
 export type InterruptInput = typeof InterruptInput.Type
 export const ResolveStoppedInput = Schema.Struct({
   execution: ExecutionRef,
+  expectedMachineId: Schema.optionalKey(MachineId),
   operationId: OperationId,
   reason: Text,
 })
 export type ResolveStoppedInput = typeof ResolveStoppedInput.Type
 export const ReconcileInput = Schema.Struct({
   execution: ExecutionRef,
+  expectedMachineId: Schema.optionalKey(MachineId),
   incarnationId: IncarnationId,
   operationId: OperationId,
   authorization: Schema.TaggedUnion({

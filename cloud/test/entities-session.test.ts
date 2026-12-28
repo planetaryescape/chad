@@ -3,7 +3,12 @@ import { env } from "cloudflare:workers"
 import { Effect, Redacted } from "effect"
 import { expect, test } from "vitest"
 import { make } from "../src/entities/PoolClients.ts"
-import { Admit, Receive } from "../src/entities/SessionProtocol.ts"
+import {
+  Admit,
+  Control,
+  Receive,
+  Reset,
+} from "../src/entities/SessionProtocol.ts"
 import { layerD1 } from "../src/execution/D1.ts"
 import * as P from "../src/execution/Protocol.ts"
 import { executionRuntimeLive } from "../src/execution/Runtime.ts"
@@ -21,6 +26,112 @@ const withD1 = <A, E>(
       Effect.provideService(D1Binding, env.DB),
     ),
   )
+
+test("propagates expected machine guards through session RPC and entity handlers", async () => {
+  const machineA = P.MachineId.make("pool-guard-a")
+  const machineB = P.MachineId.make("pool-guard-b")
+  const sessionId = P.SessionId.make("pool-guard-session")
+  await withD1(
+    Effect.gen(function* () {
+      const machines = yield* Machines
+      const sessions = yield* Sessions
+      for (const machineId of [machineA, machineB]) {
+        yield* machines.register({
+          machineId,
+          name: machineId,
+          capabilities: [],
+          credentialHash: "fixture",
+        })
+      }
+      yield* sessions.create({
+        sessionId,
+        threadId: P.ThreadId.make("pool-guard-thread"),
+        machineId: machineA,
+      })
+      const reassigned = yield* sessions.reassign({
+        sessionId,
+        expectedMachineId: machineA,
+        machineId: machineB,
+        expectedRevision: 0,
+      })
+      expect(reassigned.machineId).toBe(machineB)
+    }),
+  )
+  const client = make(SELF, Redacted.make("entities-proof")).sessions(sessionId)
+  const reason = <E extends { readonly _tag: string }>(
+    effect: Effect.Effect<unknown, E>,
+  ) =>
+    Effect.runPromise(
+      effect.pipe(
+        Effect.match({
+          onFailure: (error) =>
+            error instanceof ExecutionError ? error.reason : error._tag,
+          onSuccess: () => "UnexpectedSuccess",
+        }),
+      ),
+    )
+  const payload: P.AdmitInput = {
+    sessionId,
+    expectedMachineId: machineA,
+    requestKey: P.RequestKey.make("pool-guard-stale"),
+    turnId: P.TurnId.make("pool-guard-turn"),
+    payload: {
+      _tag: "Message",
+      text: "Stale authority",
+      source: "fixture",
+    },
+  }
+  expect(await reason(client.admit(new Admit(payload)))).toBe("WrongMachine")
+  expect(
+    await reason(
+      client.control(
+        new Control({
+          sessionId,
+          expectedMachineId: machineA,
+          operationId: P.OperationId.make("pool-guard-control"),
+          control: { _tag: "Stop", reason: "stale authority" },
+        }),
+      ),
+    ),
+  ).toBe("WrongMachine")
+  expect(
+    await reason(
+      client.reset(
+        new Reset({
+          sessionId,
+          expectedMachineId: machineA,
+          successorId: P.SessionId.make("pool-guard-successor"),
+          expectedRevision: 1,
+          operationId: P.OperationId.make("pool-guard-reset"),
+        }),
+      ),
+    ),
+  ).toBe("WrongMachine")
+  expect(
+    await reason(
+      client.reassign({
+        sessionId,
+        expectedMachineId: machineA,
+        machineId: machineA,
+        expectedRevision: 1,
+      }),
+    ),
+  ).toBe("WrongMachine")
+  const accepted = await Effect.runPromise(
+    client.admit(new Admit({ ...payload, expectedMachineId: machineB })),
+  )
+  expect(accepted.sessionId).toBe(sessionId)
+  const moved = await Effect.runPromise(
+    client.reassign({
+      sessionId,
+      expectedMachineId: machineB,
+      machineId: machineA,
+      expectedRevision: 2,
+    }),
+  )
+  expect(moved.machineId).toBe(machineA)
+  expect(moved.revision).toBe(3)
+}, 15000)
 
 test("session mailbox admission survives eviction and replays one D1 work request", async () => {
   const machineId = P.MachineId.make("session-proof-machine")

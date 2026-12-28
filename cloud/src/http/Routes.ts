@@ -1,10 +1,21 @@
-import { Effect, Redacted, Schema } from "effect"
+import { Effect, Option, Redacted, Schema } from "effect"
 import {
   Authentication,
   AuthenticationError,
   CredentialCrypto,
 } from "../auth/Authentication.ts"
+import { authenticateClient, requireCapability } from "../auth/ClientAccess.ts"
+import {
+  ClientCredentialError,
+  ClientCredentialIssueInput,
+  ClientCredentialListInput,
+  ClientCredentialRevisionInput,
+  ClientCredentialStore,
+  ClientCredentialUpdateInput,
+  type ClientPrincipal,
+} from "../auth/ClientCredentials.ts"
 import { credentialsFromRequest, sameOriginMutation } from "../auth/Http.ts"
+import { ExecutionError } from "../execution/Errors.ts"
 import * as P from "../execution/Protocol.ts"
 import { Execution, Machines, Sessions } from "../execution/Services.ts"
 import { makePersistenceHandler } from "../persistence/Http.ts"
@@ -50,6 +61,8 @@ export const errorResponse = (error: {
       return failureResponse("unauthenticated", 401)
     return failureResponse("unavailable", 503)
   }
+  if (reason === "unavailable") return failureResponse("unavailable", 503)
+  if (reason === "conflict") return failureResponse("conflict", 409)
   if (reason === "body_too_large") return failureResponse(reason, 413)
   if (reason === "unsupported_media_type") return failureResponse(reason, 415)
   if (reason === "not_found" || reason === "NotFound")
@@ -79,6 +92,14 @@ export const authorizeWorkspace = Effect.fnUntraced(function* (
 ) {
   const auth = yield* Authentication
   const credentials = yield* credentialsFromRequest(request)
+  if (credentials.clientId !== undefined) {
+    const client = yield* authenticateClient(request)
+    if (client === undefined) {
+      return yield* new AuthenticationError({ reason: "unauthenticated" })
+    }
+    yield* requireCapability(client, { _tag: "Workspace" })
+    return client
+  }
   if (credentials.machineId !== undefined) {
     const principal = yield* auth.machine(credentials)
     if (principal._tag !== "Machine")
@@ -160,6 +181,13 @@ const make = Effect.fnUntraced(function* (options: Options) {
   const machines = yield* Machines
   const sessions = yield* Sessions
   const execution = yield* Execution
+  const clientStore = yield* Effect.serviceOption(ClientCredentialStore)
+  const requireClientStore = Effect.gen(function* () {
+    if (Option.isNone(clientStore)) {
+      return yield* new ClientCredentialError({ reason: "unavailable" })
+    }
+    return clientStore.value
+  })
 
   const command =
     <A, B, E>(
@@ -292,6 +320,241 @@ const make = Effect.fnUntraced(function* (options: Options) {
         )
       }),
     ),
+    "/api/clients/issue": command(
+      ClientCredentialIssueInput,
+      Effect.fnUntraced(function* (input) {
+        const store = yield* requireClientStore
+        const issued = yield* store.issue(input)
+        return {
+          credential: Redacted.value(issued.credential),
+          metadata: issued.metadata,
+        }
+      }),
+    ),
+    "/api/clients/list": command(
+      ClientCredentialListInput,
+      Effect.fnUntraced(function* (input) {
+        const store = yield* requireClientStore
+        return yield* store.list(input)
+      }),
+    ),
+    "/api/clients/update": command(
+      ClientCredentialUpdateInput,
+      Effect.fnUntraced(function* (input) {
+        const store = yield* requireClientStore
+        return yield* store.update(input)
+      }),
+    ),
+    "/api/clients/rotate": command(
+      ClientCredentialRevisionInput,
+      Effect.fnUntraced(function* (input) {
+        const store = yield* requireClientStore
+        const rotated = yield* store.rotate(input)
+        return {
+          credential: Redacted.value(rotated.credential),
+          metadata: rotated.metadata,
+        }
+      }),
+    ),
+    "/api/clients/revoke": command(
+      ClientCredentialRevisionInput,
+      Effect.fnUntraced(function* (input) {
+        const store = yield* requireClientStore
+        return yield* store.revoke(input)
+      }),
+    ),
+  }
+  const clientCommand =
+    <A, B, E>(
+      schema: Schema.ConstraintDecoder<A>,
+      run: (input: A, client: ClientPrincipal) => Effect.Effect<B, E>,
+      maximum?: number,
+    ) =>
+    (request: Request, client: ClientPrincipal) =>
+      jsonInput(request, schema, maximum).pipe(
+        Effect.flatMap((input) => run(input, client)),
+        Effect.map((value) => jsonResponse(value ?? null)),
+      )
+  const sessionForClient = Effect.fnUntraced(function* (
+    sessionId: P.SessionId,
+    client: ClientPrincipal,
+  ) {
+    const session = yield* sessions.get(sessionId)
+    yield* requireCapability(client, {
+      _tag: "Executor",
+      machineId: session.machineId,
+    })
+    return session
+  })
+  const listClientMachines = Effect.fnUntraced(function* (
+    input: Schema.Schema.Type<typeof MachinePage>,
+    client: ClientPrincipal,
+  ) {
+    const allowed = new Set<P.MachineId>()
+    for (const grant of client.grants) {
+      if (grant._tag !== "Admin") continue
+      for (const machineId of grant.machineIds) allowed.add(machineId)
+    }
+    if (allowed.size === 0) {
+      return yield* new AuthenticationError({ reason: "forbidden" })
+    }
+    const collected: Array<P.Machine> = []
+    let cursor = input.after
+    const seen = new Set<P.MachineId>()
+    while (collected.length <= input.limit) {
+      const page = yield* machines.list({ after: cursor, limit: 100 })
+      for (const machine of page.machines) {
+        if (allowed.has(machine.machineId)) collected.push(machine)
+      }
+      if (page.next === null) break
+      if (seen.has(page.next)) {
+        return yield* new AuthenticationError({ reason: "unavailable" })
+      }
+      seen.add(page.next)
+      cursor = page.next
+    }
+    const returned = collected.slice(0, input.limit)
+    const last = returned.at(-1)
+    return {
+      machines: returned,
+      next:
+        collected.length > input.limit && last !== undefined
+          ? last.machineId
+          : null,
+    }
+  })
+  const clientRoutes = {
+    "/api/machines/list": clientCommand(MachinePage, listClientMachines),
+    "/api/machines/revoke": clientCommand(
+      MachineTarget,
+      Effect.fnUntraced(function* ({ machineId }, client) {
+        yield* requireCapability(client, { _tag: "Admin", machineId })
+        return yield* machines.revoke(machineId)
+      }),
+    ),
+    "/api/sessions/create": clientCommand(
+      P.CreateSessionInput,
+      Effect.fnUntraced(function* (input, client) {
+        yield* requireCapability(client, {
+          _tag: "Executor",
+          machineId: input.machineId,
+        })
+        return yield* sessions.create(input)
+      }),
+      2 * 1024 * 1024,
+    ),
+    "/api/sessions/get": clientCommand(
+      SessionTarget,
+      Effect.fnUntraced(function* ({ sessionId }, client) {
+        return yield* sessionForClient(sessionId, client)
+      }),
+    ),
+    "/api/sessions/active": clientCommand(
+      SessionTarget,
+      Effect.fnUntraced(function* ({ sessionId }, client) {
+        const session = yield* sessionForClient(sessionId, client)
+        return yield* sessions.active(sessionId, session.machineId)
+      }),
+    ),
+    "/api/sessions/resolve-stopped": clientCommand(
+      P.ResolveStoppedInput,
+      Effect.fnUntraced(function* (input, client) {
+        const session = yield* sessionForClient(
+          input.execution.sessionId,
+          client,
+        )
+        if (session.machineId !== input.execution.machine.machineId) {
+          return yield* new AuthenticationError({ reason: "forbidden" })
+        }
+        return yield* sessions.resolveStopped({
+          ...input,
+          expectedMachineId: session.machineId,
+        })
+      }),
+    ),
+    "/api/sessions/admit": clientCommand(
+      P.AdmitInput,
+      Effect.fnUntraced(function* (input, client) {
+        const session = yield* sessionForClient(input.sessionId, client)
+        return yield* sessions.admit({
+          ...input,
+          expectedMachineId: session.machineId,
+        })
+      }),
+      2 * 1024 * 1024,
+    ),
+    "/api/sessions/reassign": clientCommand(
+      P.ReassignInput,
+      Effect.fnUntraced(function* (input, client) {
+        const session = yield* sessionForClient(input.sessionId, client)
+        if (input.expectedRevision !== session.revision) {
+          return yield* new ExecutionError({ reason: "RevisionConflict" })
+        }
+        if (input.machineId !== session.machineId) {
+          yield* requireCapability(client, {
+            _tag: "Executor",
+            machineId: input.machineId,
+          })
+        }
+        return yield* sessions.reassign({
+          ...input,
+          expectedMachineId: session.machineId,
+        })
+      }),
+    ),
+    "/api/sessions/control": clientCommand(
+      P.ControlInput,
+      Effect.fnUntraced(function* (input, client) {
+        const session = yield* sessionForClient(input.sessionId, client)
+        return yield* sessions.control({
+          ...input,
+          expectedMachineId: session.machineId,
+        })
+      }),
+    ),
+    "/api/sessions/cancel-pending": clientCommand(
+      RequestTarget,
+      Effect.fnUntraced(function* ({ requestKey }, client) {
+        const machineId = yield* sessions.requestMachine(requestKey)
+        yield* requireCapability(client, {
+          _tag: "Executor",
+          machineId,
+        })
+        return yield* sessions.cancelPending(requestKey, machineId)
+      }),
+    ),
+    "/api/sessions/reset": clientCommand(
+      P.ResetInput,
+      Effect.fnUntraced(function* (input, client) {
+        const session = yield* sessionForClient(input.sessionId, client)
+        if (input.expectedRevision !== session.revision) {
+          return yield* new ExecutionError({ reason: "RevisionConflict" })
+        }
+        return yield* sessions.reset({
+          ...input,
+          expectedMachineId: session.machineId,
+        })
+      }),
+    ),
+    "/api/sessions/reconcile": clientCommand(
+      P.ReconcileInput,
+      Effect.fnUntraced(function* (input, client) {
+        if (input.authorization._tag !== "OwnerConfirmedStopped") {
+          return yield* new AuthenticationError({ reason: "forbidden" })
+        }
+        const session = yield* sessionForClient(
+          input.execution.sessionId,
+          client,
+        )
+        if (session.machineId !== input.execution.machine.machineId) {
+          return yield* new AuthenticationError({ reason: "forbidden" })
+        }
+        return yield* execution.reconcile(input.execution.machine.machineId, {
+          ...input,
+          expectedMachineId: session.machineId,
+        })
+      }),
+    ),
   }
   const machineRoutes = (principal: P.MachineId) => ({
     "/api/machines/connect": command(P.ConnectInput, (input) =>
@@ -415,7 +678,21 @@ const make = Effect.fnUntraced(function* (options: Options) {
       return failureResponse("not_found", 404)
     }
     if (Object.hasOwn(owner, path)) {
-      yield* auth.owner(yield* credentialsFromRequest(request))
+      const credentials = yield* credentialsFromRequest(request)
+      if (credentials.clientId !== undefined) {
+        const client = yield* authenticateClient(request)
+        if (client === undefined)
+          return yield* new AuthenticationError({ reason: "unauthenticated" })
+        if (request.method !== "POST")
+          return failureResponse("method_not_allowed", 405)
+        const clientEntry = Object.entries(clientRoutes).find(
+          ([key]) => key === path,
+        )
+        if (clientEntry === undefined)
+          return yield* new AuthenticationError({ reason: "forbidden" })
+        return yield* clientEntry[1](request, client)
+      }
+      yield* auth.owner(credentials)
       if (request.method !== "POST")
         return failureResponse("method_not_allowed", 405)
       const entry = Object.entries(owner).find(([key]) => key === path)

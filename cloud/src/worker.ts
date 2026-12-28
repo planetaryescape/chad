@@ -2,6 +2,11 @@ import { Effect, Layer, Redacted } from "effect"
 import { FetchHttpClient, HttpEffect, HttpServerResponse } from "effect/http"
 import { AccessTokensLive } from "./auth/Access.ts"
 import { Authentication, AuthenticationError } from "./auth/Authentication.ts"
+import { ClientAuthentication } from "./auth/ClientCredentials.ts"
+import {
+  ClientCredentialStoreLive,
+  ClientCredentialsLive,
+} from "./auth/ClientCredentialsD1.ts"
 import { parseConfiguration } from "./auth/Configuration.ts"
 import { CredentialCryptoLive } from "./auth/Crypto.ts"
 import { MachineCredentialsLive } from "./auth/Machines.ts"
@@ -152,6 +157,13 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
       ),
     ),
   )
+  const clientCredentials = ClientCredentialsLive.pipe(Layer.provide(database))
+  const clientAuthentication = ClientAuthentication.layer.pipe(
+    Layer.provide(Layer.merge(CredentialCryptoLive, clientCredentials)),
+  )
+  const clientCredentialStore = ClientCredentialStoreLive.pipe(
+    Layer.provide(Layer.merge(database, CredentialCryptoLive)),
+  )
   const persistence = Persistence.layer.pipe(Layer.provide(database))
   const workspace = Workspace.layer.pipe(Layer.provide(database))
   const gate = gateLayer.pipe(Layer.provide(Layer.merge(database, persistence)))
@@ -230,6 +242,10 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
     database,
     auth,
     CredentialCryptoLive,
+    clientCredentials,
+    clientAuthentication,
+    clientCredentialStore,
+    github,
     workspace,
     persistence,
     gate,
@@ -320,10 +336,7 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
           const pullRequest = yield* Effect.flatMap(
             makePullRequestHandler,
             (handler) => handler(request),
-          ).pipe(
-            Effect.provide(github),
-            Effect.provide(Layer.fresh(cloudflareTracing)),
-          )
+          ).pipe(Effect.provide(Layer.fresh(cloudflareTracing)))
           if (pullRequest !== undefined) return pullRequest
         }
         const adminHandler = yield* makeAdminHandler({

@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, Redacted, Schema } from "effect"
+import type { ClientId } from "./ClientCredentials.ts"
 
 export class AuthenticationError extends Schema.TaggedError<AuthenticationError>()(
   "AuthenticationError",
@@ -54,6 +55,7 @@ export interface Credentials {
   readonly bearer: Redacted.Redacted<string> | undefined
   readonly access: Redacted.Redacted<string> | undefined
   readonly machineId: string | undefined
+  readonly clientId?: ClientId
 }
 
 export type Principal =
@@ -94,6 +96,11 @@ export class Authentication extends Context.Service<
         const owner = Effect.fn("Authentication.owner")(function* (
           credentials: Credentials,
         ) {
+          if (credentials.clientId !== undefined) {
+            return yield* new AuthenticationError({
+              reason: "unauthenticated",
+            })
+          }
           if (credentials.bearer === undefined) {
             return yield* new AuthenticationError({
               reason: "unauthenticated",
@@ -111,6 +118,7 @@ export class Authentication extends Context.Service<
           owner,
           machine: Effect.fn("Authentication.machine")(function* (credentials) {
             if (
+              credentials.clientId !== undefined ||
               credentials.bearer === undefined ||
               credentials.machineId === undefined
             ) {
@@ -137,6 +145,11 @@ export class Authentication extends Context.Service<
           }),
           dashboard: Effect.fn("Authentication.dashboard")(
             function* (credentials) {
+              if (credentials.clientId !== undefined) {
+                return yield* new AuthenticationError({
+                  reason: "unauthenticated",
+                })
+              }
               if (credentials.bearer !== undefined) {
                 return yield* owner(credentials)
               }

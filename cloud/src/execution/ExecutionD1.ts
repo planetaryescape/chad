@@ -640,6 +640,7 @@ export const executionD1Layer = Layer.effect(
       principal: P.MachineId,
       input: P.ReconcileInput,
     ) {
+      const expectedMachineId = input.expectedMachineId
       const identity = P.MachineIdentity.make({
         machineId: principal,
         incarnationId: input.incarnationId,
@@ -647,6 +648,15 @@ export const executionD1Layer = Layer.effect(
       yield* store.authorize(principal, identity)
       if (principal !== input.execution.machine.machineId)
         return yield* new ExecutionError({ reason: "WrongMachine" })
+      if (expectedMachineId !== undefined && expectedMachineId !== principal) {
+        return yield* new ExecutionError({ reason: "WrongMachine" })
+      }
+      if (expectedMachineId !== undefined) {
+        yield* assertAssignment(
+          principal,
+          yield* store.session(input.execution.sessionId),
+        )
+      }
       const replayed = yield* store.replay(
         input.execution.sessionId,
         input.operationId,
@@ -654,7 +664,15 @@ export const executionD1Layer = Layer.effect(
         input,
         P.ReconcileResult,
       )
-      if (replayed !== null) return replayed
+      if (replayed !== null) {
+        if (expectedMachineId !== undefined) {
+          yield* assertAssignment(
+            principal,
+            yield* store.session(input.execution.sessionId),
+          )
+        }
+        return replayed
+      }
       const previous = yield* store.attempt(input.execution)
       if (previous.state !== "Running" && previous.state !== "Interrupted") {
         return yield* new ExecutionError({ reason: "InvalidTransition" })
@@ -664,6 +682,13 @@ export const executionD1Layer = Layer.effect(
       }
       const current = yield* store.session(input.execution.sessionId)
       yield* assertAssignment(principal, current)
+      const expectedSessionGuard =
+        expectedMachineId === undefined
+          ? sql`1`
+          : sql`EXISTS (
+            SELECT 1 FROM execution_sessions WHERE session_id = ${current.sessionId}
+              AND machine_id = ${expectedMachineId}
+          )`
       if (current.ended) {
         const outcome = P.TurnOutcome.cases.Stopped.make({
           reason: "Session reset; predecessor confirmed stopped",
@@ -688,6 +713,7 @@ export const executionD1Layer = Layer.effect(
             ),
           ],
           identity,
+          expectedSessionGuard,
         )
         return result
       }
@@ -744,6 +770,7 @@ export const executionD1Layer = Layer.effect(
           ),
         ],
         identity,
+        expectedSessionGuard,
       )
       return result
     }, retryConflict)

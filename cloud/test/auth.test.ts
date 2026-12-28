@@ -8,6 +8,7 @@ import {
   MachineCredentials,
   type Credentials,
 } from "../src/auth/Authentication.ts"
+import { ClientId } from "../src/auth/ClientCredentials.ts"
 import { CredentialCryptoLive } from "../src/auth/Crypto.ts"
 import { credentialsFromRequest, sameOriginMutation } from "../src/auth/Http.ts"
 
@@ -95,6 +96,30 @@ it("separates owner, machine and dashboard identities and rejects revoked creden
           auth.dashboard({ ...dashboard, bearer: machineToken }),
         )).reason,
       ).toBe("unauthenticated")
+      const clientId = ClientId.make("amp-test")
+      expect(
+        (yield* Effect.flip(
+          auth.owner({
+            bearer: ownerToken,
+            access: undefined,
+            machineId: undefined,
+            clientId,
+          }),
+        )).reason,
+      ).toBe("unauthenticated")
+      expect(
+        (yield* Effect.flip(auth.dashboard({ ...dashboard, clientId }))).reason,
+      ).toBe("unauthenticated")
+      expect(
+        (yield* Effect.flip(
+          auth.machine({
+            bearer: machineToken,
+            access: undefined,
+            machineId: "desktop",
+            clientId,
+          }),
+        )).reason,
+      ).toBe("unauthenticated")
     }).pipe(Effect.provide(authenticated)),
   )
 })
@@ -138,4 +163,37 @@ it("rejects malformed credentials and requires same-origin dashboard mutations",
   expect(
     sameOriginMutation(post("https://chad.example"), ["https://chad.example"]),
   ).toBe(true)
+  const ambiguous = new Request("https://chad.example/api/todos", {
+    headers: {
+      authorization: "Bearer client-token",
+      "x-chad-client-id": "amp-test",
+      "x-chad-machine-id": "desktop",
+    },
+  })
+  expect(
+    (await Effect.runPromise(Effect.flip(credentialsFromRequest(ambiguous))))
+      .reason,
+  ).toBe("unauthenticated")
+  const missingBearer = new Request("https://chad.example/api/todos", {
+    headers: { "x-chad-client-id": "amp-test" },
+  })
+  expect(
+    (
+      await Effect.runPromise(
+        Effect.flip(credentialsFromRequest(missingBearer)),
+      )
+    ).reason,
+  ).toBe("unauthenticated")
+  const clientWithAccess = new Request("https://chad.example/api/todos", {
+    headers: {
+      authorization: "Bearer client-token",
+      "x-chad-client-id": "amp-test",
+      "cf-access-jwt-assertion": "supplementary-edge-assertion",
+    },
+  })
+  const parsed = await Effect.runPromise(
+    credentialsFromRequest(clientWithAccess),
+  )
+  expect(parsed.clientId).toBe("amp-test")
+  expect(parsed.access).toBeDefined()
 })

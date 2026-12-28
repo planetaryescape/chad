@@ -1,9 +1,6 @@
 import { Effect, Schema } from "effect"
-import {
-  Authentication,
-  AuthenticationError,
-  type Principal,
-} from "../auth/Authentication.ts"
+import { Authentication, AuthenticationError } from "../auth/Authentication.ts"
+import type { AccessPrincipal } from "../auth/ClientAccess.ts"
 import { credentialsFromRequest } from "../auth/Http.ts"
 import { BackgroundScope } from "../entities/TimerAuthority.ts"
 import * as P from "../execution/Protocol.ts"
@@ -64,7 +61,7 @@ const parsedHeader = Effect.fnUntraced(function* <A>(
 export const makeCronHandler = <Requirements>(
   authorizeWorkspace: (
     request: Request,
-  ) => Effect.Effect<Principal, AuthenticationError, Requirements>,
+  ) => Effect.Effect<AccessPrincipal, AuthenticationError, Requirements>,
 ) =>
   Effect.gen(function* () {
     const auth = yield* Authentication
@@ -99,22 +96,36 @@ export const makeCronHandler = <Requirements>(
         return { actor, workspaceId: scope.workspaceId }
       }
       const principal = yield* authorizeWorkspace(request)
-      if (principal._tag !== "Machine") {
-        return { actor: C.Actor.make({ _tag: "Owner" }), workspaceId: null }
+      switch (principal._tag) {
+        case "Owner":
+        case "Dashboard":
+          return { actor: C.Actor.make({ _tag: "Owner" }), workspaceId: null }
+        case "Client":
+          return yield* new AuthenticationError({ reason: "forbidden" })
+        case "Machine": {
+          const execution = yield* parsedHeader(
+            request,
+            "x-chad-execution",
+            P.ExecutionRef,
+          )
+          const machineId = yield* Schema.decodeUnknownEffect(P.MachineId)(
+            principal.machineId,
+          ).pipe(
+            Effect.mapError(
+              () => new AuthenticationError({ reason: "forbidden" }),
+            ),
+          )
+          const actor = C.Actor.make({
+            _tag: "Interactive",
+            machineId,
+            execution,
+          })
+          yield* store.authorize(actor)
+          return { actor, workspaceId: null }
+        }
+        default:
+          return yield* new AuthenticationError({ reason: "forbidden" })
       }
-      const execution = yield* parsedHeader(
-        request,
-        "x-chad-execution",
-        P.ExecutionRef,
-      )
-      const machineId = yield* Schema.decodeUnknownEffect(P.MachineId)(
-        principal.machineId,
-      ).pipe(
-        Effect.mapError(() => new AuthenticationError({ reason: "forbidden" })),
-      )
-      const actor = C.Actor.make({ _tag: "Interactive", machineId, execution })
-      yield* store.authorize(actor)
-      return { actor, workspaceId: null }
     })
     const known = new Set([
       "get",

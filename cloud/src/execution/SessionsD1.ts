@@ -22,10 +22,66 @@ export const sessionsD1Layer = Layer.effect(
         return yield* new ExecutionError({ reason: "Forbidden" })
       return machine
     })
+    const expectedMachineGuard = (
+      sessionId: P.SessionId,
+      expectedMachineId: P.MachineId | undefined,
+    ) =>
+      expectedMachineId === undefined
+        ? sql`1`
+        : sql`EXISTS (
+          SELECT 1 FROM execution_sessions WHERE session_id = ${sessionId}
+            AND machine_id = ${expectedMachineId}
+        )`
+    const requireExpectedMachine = Effect.fnUntraced(function* (
+      session: P.Session,
+      expectedMachineId: P.MachineId | undefined,
+    ) {
+      if (
+        expectedMachineId !== undefined &&
+        session.machineId !== expectedMachineId
+      ) {
+        return yield* new ExecutionError({ reason: "WrongMachine" })
+      }
+    })
+
+    const get = Effect.fn("Sessions.get")(function* (
+      sessionId: P.SessionId,
+      expectedMachineId?: P.MachineId,
+    ) {
+      const session = yield* store.session(sessionId)
+      yield* requireExpectedMachine(session, expectedMachineId)
+      return session
+    })
+
+    const active = Effect.fn("Sessions.active")(function* (
+      sessionId: P.SessionId,
+      expectedMachineId?: P.MachineId,
+    ) {
+      const attempt = yield* store.unresolved(sessionId)
+      if (expectedMachineId !== undefined) {
+        const session = yield* store.session(sessionId)
+        yield* requireExpectedMachine(session, expectedMachineId)
+        if (
+          attempt !== null &&
+          attempt.execution.machine.machineId !== expectedMachineId
+        ) {
+          return yield* new ExecutionError({ reason: "WrongMachine" })
+        }
+      }
+      return attempt
+    })
 
     const resolveStopped = Effect.fn("Sessions.resolveStopped")(function* (
       input: P.ResolveStoppedInput,
     ) {
+      const expectedMachineId = input.expectedMachineId
+      if (expectedMachineId !== undefined) {
+        if (input.execution.machine.machineId !== expectedMachineId) {
+          return yield* new ExecutionError({ reason: "WrongMachine" })
+        }
+        const initial = yield* store.session(input.execution.sessionId)
+        yield* requireExpectedMachine(initial, expectedMachineId)
+      }
       const replayed = yield* store.replay(
         input.execution.sessionId,
         input.operationId,
@@ -33,26 +89,38 @@ export const sessionsD1Layer = Layer.effect(
         input,
         P.Attempt,
       )
-      if (replayed !== null) return replayed
+      if (replayed !== null) {
+        if (expectedMachineId !== undefined) {
+          const current = yield* store.session(input.execution.sessionId)
+          yield* requireExpectedMachine(current, expectedMachineId)
+        }
+        return replayed
+      }
       const active = yield* store.attempt(input.execution)
       if (active.state !== "Running" && active.state !== "Interrupted") {
         return yield* new ExecutionError({ reason: "InvalidTransition" })
       }
       const current = yield* store.session(input.execution.sessionId)
+      yield* requireExpectedMachine(current, expectedMachineId)
       const outcome = P.TurnOutcome.cases.Stopped.make({ reason: input.reason })
       const result = P.Attempt.make({ ...active, state: "Finished", outcome })
-      yield* store.commit(current, [
-        sql`UPDATE execution_attempts SET state = 'Finished', outcome = ${canonical(outcome)}
+      yield* store.commit(
+        current,
+        [
+          sql`UPDATE execution_attempts SET state = 'Finished', outcome = ${canonical(outcome)}
         WHERE attempt_id = ${input.execution.attemptId}`,
-        sql`UPDATE execution_requests SET state = 'Finished' WHERE request_key = ${input.execution.requestKey}`,
-        store.record(
-          current.sessionId,
-          input.operationId,
-          "resolveStopped",
-          input,
-          result,
-        ),
-      ])
+          sql`UPDATE execution_requests SET state = 'Finished' WHERE request_key = ${input.execution.requestKey}`,
+          store.record(
+            current.sessionId,
+            input.operationId,
+            "resolveStopped",
+            input,
+            result,
+          ),
+        ],
+        undefined,
+        expectedMachineGuard(current.sessionId, expectedMachineId),
+      )
       return result
     }, retryConflict)
 
@@ -115,11 +183,7 @@ export const sessionsD1Layer = Layer.effect(
       const current = yield* store.session(input.sessionId)
       if (current.ended)
         return yield* new ExecutionError({ reason: "SessionEnded" })
-      if (
-        input.expectedMachineId !== undefined &&
-        current.machineId !== input.expectedMachineId
-      )
-        return yield* new ExecutionError({ reason: "WrongMachine" })
+      yield* requireExpectedMachine(current, input.expectedMachineId)
       const cronGuard = yield* cronAdmissionGuard(current, input.payload)
       const assigned =
         input.expectedMachineId === undefined
@@ -162,6 +226,7 @@ export const sessionsD1Layer = Layer.effect(
       input: P.ReassignInput,
     ) {
       const current = yield* store.session(input.sessionId)
+      yield* requireExpectedMachine(current, input.expectedMachineId)
       if (current.revision !== input.expectedRevision)
         return yield* new ExecutionError({ reason: "RevisionConflict" })
       if (current.ended)
@@ -190,7 +255,8 @@ export const sessionsD1Layer = Layer.effect(
         ],
         undefined,
         sql`EXISTS (SELECT 1 FROM execution_machines WHERE machine_id = ${input.machineId} AND revoked = 0)
-          AND ${settledCron}`,
+          AND ${settledCron}
+          AND ${expectedMachineGuard(current.sessionId, input.expectedMachineId)}`,
       )
       return P.Session.make({
         ...current,
@@ -202,6 +268,14 @@ export const sessionsD1Layer = Layer.effect(
     const control = Effect.fn("Sessions.control")(function* (
       input: P.ControlInput,
     ) {
+      const expectedMachineId = input.expectedMachineId
+      const initial =
+        expectedMachineId === undefined
+          ? undefined
+          : yield* store.session(input.sessionId)
+      if (initial !== undefined) {
+        yield* requireExpectedMachine(initial, expectedMachineId)
+      }
       const replayed = yield* store.replay(
         input.sessionId,
         input.operationId,
@@ -209,8 +283,15 @@ export const sessionsD1Layer = Layer.effect(
         input,
         P.Control,
       )
-      if (replayed !== null) return replayed
-      const current = yield* store.session(input.sessionId)
+      if (replayed !== null) {
+        if (expectedMachineId !== undefined) {
+          const current = yield* store.session(input.sessionId)
+          yield* requireExpectedMachine(current, expectedMachineId)
+        }
+        return replayed
+      }
+      const current = initial ?? (yield* store.session(input.sessionId))
+      yield* requireExpectedMachine(current, expectedMachineId)
       const active = yield* store.unresolved(input.sessionId)
       if (active === null)
         return yield* new ExecutionError({ reason: "InvalidTransition" })
@@ -220,35 +301,68 @@ export const sessionsD1Layer = Layer.effect(
         control: input.control,
         acknowledged: false,
       })
-      yield* store.commit(current, [
-        sql`INSERT INTO execution_controls (session_id,operation_id,attempt_id,control,admission_sequence)
+      yield* store.commit(
+        current,
+        [
+          sql`INSERT INTO execution_controls (session_id,operation_id,attempt_id,control,admission_sequence)
         VALUES (${input.sessionId},${input.operationId},${active.execution.attemptId},
         ${canonical(input.control)},${current.revision + 1})`,
-        store.record(
-          input.sessionId,
-          input.operationId,
-          "control",
-          input,
-          result,
-        ),
-      ])
+          store.record(
+            input.sessionId,
+            input.operationId,
+            "control",
+            input,
+            result,
+          ),
+        ],
+        undefined,
+        expectedMachineGuard(current.sessionId, expectedMachineId),
+      )
       return result
     }, retryConflict)
 
-    const cancelPending = Effect.fn("Sessions.cancelPending")(function* (
+    const requestMachine = Effect.fn("Sessions.requestMachine")(function* (
       requestKey: P.RequestKey,
     ) {
       const request = yield* store.request(requestKey)
+      const session = yield* store.session(request.work.sessionId)
+      return session.machineId
+    })
+
+    const cancelPending = Effect.fn("Sessions.cancelPending")(function* (
+      requestKey: P.RequestKey,
+      expectedMachineId?: P.MachineId,
+    ) {
+      const request = yield* store.request(requestKey)
+      let guarded: P.Session | undefined
+      if (expectedMachineId !== undefined) {
+        guarded = yield* store.session(request.work.sessionId)
+        yield* requireExpectedMachine(guarded, expectedMachineId)
+      }
       if (request.state === "Cancelled") return
       if (request.state !== "Pending")
         return yield* new ExecutionError({ reason: "InvalidTransition" })
-      const current = yield* store.session(request.work.sessionId)
-      yield* store.commit(current, [
-        sql`UPDATE execution_requests SET state = 'Cancelled' WHERE request_key = ${requestKey}`,
-      ])
+      const current = guarded ?? (yield* store.session(request.work.sessionId))
+      yield* requireExpectedMachine(current, expectedMachineId)
+      yield* store.commit(
+        current,
+        [
+          sql`UPDATE execution_requests SET state = 'Cancelled' WHERE request_key = ${requestKey}`,
+        ],
+        undefined,
+        expectedMachineGuard(current.sessionId, expectedMachineId),
+      )
     })
 
     const reset = Effect.fn("Sessions.reset")(function* (input: P.ResetInput) {
+      const expectedMachineId = input.expectedMachineId
+      const initial =
+        expectedMachineId === undefined
+          ? undefined
+          : yield* store.session(input.sessionId)
+      if (initial !== undefined) {
+        yield* requireExpectedMachine(initial, expectedMachineId)
+      }
       const replayed = yield* store.replay(
         input.sessionId,
         input.operationId,
@@ -256,8 +370,15 @@ export const sessionsD1Layer = Layer.effect(
         input,
         P.Session,
       )
-      if (replayed !== null) return replayed
-      const current = yield* store.session(input.sessionId)
+      if (replayed !== null) {
+        if (expectedMachineId !== undefined) {
+          const current = yield* store.session(input.sessionId)
+          yield* requireExpectedMachine(current, expectedMachineId)
+        }
+        return replayed
+      }
+      const current = initial ?? (yield* store.session(input.sessionId))
+      yield* requireExpectedMachine(current, expectedMachineId)
       if (current.revision !== input.expectedRevision)
         return yield* new ExecutionError({ reason: "RevisionConflict" })
       if (current.ended)
@@ -292,19 +413,25 @@ export const sessionsD1Layer = Layer.effect(
         VALUES (${input.sessionId},${input.operationId},${active.execution.attemptId},
         ${canonical({ _tag: "Stop", reason: "Session reset" })},${current.revision + 1})`)
       }
-      yield* store.commit(current, writes)
+      yield* store.commit(
+        current,
+        writes,
+        undefined,
+        expectedMachineGuard(current.sessionId, expectedMachineId),
+      )
       return next
     })
 
     return Sessions.of({
-      active: store.unresolved,
+      active,
       resolveStopped,
       create,
-      get: store.session,
+      get,
       admit,
       reassign,
       control,
       cancelPending,
+      requestMachine,
       reset,
     })
   }),

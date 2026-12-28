@@ -1,5 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Authentication, AuthenticationError } from "../auth/Authentication.ts"
+import { authenticateClient, requireCapability } from "../auth/ClientAccess.ts"
+import type { ClientPrincipal } from "../auth/ClientCredentials.ts"
 import { credentialsFromRequest } from "../auth/Http.ts"
 import * as P from "../execution/Protocol.ts"
 import { jsonInput } from "../http/Input.ts"
@@ -24,12 +26,31 @@ export const makeConnectionsHandler = Effect.gen(function* () {
           { status: 405 },
         )
       if (path === "/api/connections/configure") {
-        yield* auth.owner(credentials)
-        return Response.json(
-          yield* connections.configure(
-            yield* jsonInput(request, C.Configure, 128 * 1024),
-          ),
-        )
+        let client: ClientPrincipal | undefined
+        if (credentials.clientId !== undefined) {
+          client = yield* authenticateClient(request)
+          if (client === undefined)
+            return yield* new AuthenticationError({
+              reason: "unauthenticated",
+            })
+        } else {
+          yield* auth.owner(credentials)
+        }
+        const input = yield* jsonInput(request, C.Configure, 128 * 1024)
+        if (client !== undefined) {
+          const connectorId = yield* Schema.decodeUnknownEffect(P.MachineId)(
+            input.connectorId,
+          ).pipe(
+            Effect.mapError(
+              () => new AuthenticationError({ reason: "forbidden" }),
+            ),
+          )
+          yield* requireCapability(client, {
+            _tag: "Admin",
+            machineId: connectorId,
+          })
+        }
+        return Response.json(yield* connections.configure(input))
       }
       const principal = yield* auth.machine(credentials)
       if (principal._tag !== "Machine")
@@ -67,7 +88,9 @@ export const makeConnectionsHandler = Effect.gen(function* () {
         else if (
           error._tag === "ExecutionStorageError" ||
           error.reason === "storage" ||
-          error.reason === "corrupt_store"
+          error.reason === "corrupt_store" ||
+          error.reason === "unavailable" ||
+          error.reason === "invalid_configuration"
         )
           status = 503
         return Effect.succeed(
