@@ -18,24 +18,29 @@ private Cluster pool owns coordination. The separate Asphodel service is
 unchanged.
 
 The Nix desktop retains the systemd user service, Nix, visible Rex and Podman
-launch path. `chad-desktop.service` supervises image
-`localhost/chad-desktop:discord-wake-27a9391` in the Rex tab
-`Chad · desktop runtime`.
-The live container is `chad-desktop-20261129`, with the separate
-`chad-cloud-data-20261220` volume and a machine-only cloud credential.
+launch path. `chad-desktop.service` supervises the gated candidate in the Rex tab
+`Chad · desktop runtime`. The live container is `chad-desktop-20261129`, now
+gated candidate `b079ad3b97317715d6b365f7dfdd523cf01749b9c9a6c5e033ae2941797c0c2a`
+from the same immutable image `fc92b...`, with the separate
+`chad-cloud-data-20261220` volume and a machine-only cloud credential. It keeps
+hostname `28d792329d5a`, the same volume and mounts, and the same environment
+except the cloud URL relay and guard configuration. Machine ID `nix-desktop`,
+workspace `personal` and model credentials are retained.
 
-The original stopped container, `chad-desktop-local-rollback-20261220`, and its
-`chad-desktop-data-20261129` volume are retained. Do not start that responder
-alongside the live one. After release, rollback requires reconciliation of new
-cloud work, not merely a service restart.
-The stopped cloud executor before the feedback fix is also retained as
+The original stopped container is preserved as
+`chad-desktop-20261129-pre-isolation-20261228`; old state, unit and helper
+backups are preserved. `chad-desktop-local-rollback-20261220` and its
+`chad-desktop-data-20261129` volume are also retained. Do not start either
+stopped responder alongside the live one. After release, rollback requires
+reconciliation of new cloud work, not merely a service restart.
+The stopped cloud executor before the feedback fix is retained as
 `chad-desktop-cloud-pre-progress-20261220`. It shares the live cloud volume and
 must not run alongside the replacement.
 
 OpenCode and Claude Code retain their existing `chad` connection names and now
 use the cloud `/mcp`. OpenCode discovery and an actual task read passed; Claude
-Code connection health passed. Browser dashboard sign-in is still disabled
-pending Cloudflare Access configuration.
+Code connection health passed. Browser dashboard sign-in remains disabled
+separately.
 
 The stock local `chad status` has a two-second deadline and can show `silent`
 while the cloud-backed report is still running. The extended socket diagnostic
@@ -89,15 +94,123 @@ discovery still returns the same 33 workspace tools. The upgrade test applies
 the migration over existing task/note fixtures and verifies their complete rows
 are unchanged.
 
-At that release, the credential services were not wired to HTTP or MCP, and no
-active client credential or executor/admin grant was issued. Runtime
-authentication and the expanded MCP surface are now implemented locally but
-remain undeployed; see `cloud/src/auth/README.md`. Amp cloud access, capability
-enforcement and the Cloudflare-account isolation boundary remain separate work.
-Run the metadata-only inspector from `cloud/`
+At that database release, the credential services were not yet wired to HTTP
+or MCP, and no active client credential or executor/admin grant was issued.
+Runtime authentication and the expanded MCP surface are now deployed through
+the scoped release below; see `cloud/src/auth/README.md`. Hosted Amp discovery
+is verified, client `amp-cloud-personal` is issued, capability enforcement is
+active, and executor isolation is live. Run the metadata-only inspector from `cloud/`
 through the repo flake with `ALCHEMY_PROFILE=default` and
 `bun scripts/inspect-workspace-schema.ts`; never print deployment state or
 credential values to inspect migration status.
+
+### Scoped client release and executor isolation, 28 December 2026
+
+- **Deployment:** The scoped release through `cloud/alchemy.client.run.ts`
+  applied exactly three updates under the approved plan/apply guard:
+  `DashboardBuild`, `ChadCloudPool` (17:40:23 local, 15:40 UTC) and `PublicApi`
+  (17:40:38 local, 15:40 UTC). There were no database, migration, recording,
+  create, delete or replacement changes, and no CI wait was required.
+  Post-release endpoint verification used the actual MCP protocol `2026-07-28`
+  and an owner-authenticated `POST /mcp` through the existing private gateway.
+  `tools/list` returned status 200 with 71 tools, including Workspace
+  `memorySnapshot`, Executor `session_create` and Admin `machine_status`. A
+  read-only `tools/call` for `machine_status` on `nix-desktop` returned 200
+  success. Tools for secret client issue, rotate and revoke and native
+  execution claim were absent. This is deployed owner-endpoint evidence, not
+  the final application call through Amp. Evidence log:
+  `chad-deployed-mcp-2026-check-v2-20261228.log`.
+- **Policy:** A separate Cloudflare Access service token
+  `d5dc610b-58f2-492b-9470-84f1a7a39613` and policy
+  `a2ec4aa1-ddc8-43c0-8229-be0a467c51de` were created and verified under the
+  existing application; the old gateway policy is unchanged. Post-release
+  Access metadata inspection succeeded: both policies contain service-token
+  includes only, with no exclude or require rules. Worker bindings contain no
+  Cloudflare API credential; `ALCHEMY_CLOUDFLARE_ACCOUNT_ID` is plaintext
+  account-ID metadata only, and current secret bindings are limited to the
+  cluster gateway, owner API and GitHub token. The new identity does not
+  bypass policy or reuse the owner key.
+- **Credentials:** Guarded Resume V2 completed with exit 0 using the existing
+  service token and policy IDs. It rotated only the new unused service identity
+  secret once, succeeded at public readiness, issued `amp-cloud-personal` once,
+  streamed secrets only over SSH stdin or the browser, and saved the Connect
+  configuration. No new token or policy was created, and the old gateway
+  policy remained unchanged. An earlier local resume attempt aborted before any
+  Cloudflare call because its browser tab was closed, so it made no rotation;
+  recovery reused the same identity and bounds. Independent owner API metadata
+  after issuance returned `200` for client `amp-cloud-personal` with exactly
+  three grants: `Workspace`, `Executor` and `Admin`. Executor and Admin are
+  bound only to machine ID `[nix-desktop]`; expiry is within 364 to 366 days,
+  `revoked` is false, and metadata contains no credential, hash, secret or
+  token fields. The public `/mcp` URL, client name and one-year expiry are
+  unchanged, as is machine ID `nix-desktop`.
+- **Discovery:** Hosted Amp Manage Chad shows Chad with 71 tools loaded and
+  enabled, heading `Chad` not in Multiplayer, and the switch unchecked. Hosted
+  Amp cloud supports the deployed `2026-07-28` profile. The earlier CLI legacy
+  inference about cloud support is resolved, no legacy MCP adapter is needed,
+  and the deployed server is unchanged. Legacy root SDK 1.32.2 direct
+  `initialize` still returns 400 because that direct client uses the legacy
+  profile; this is a separate installed-CLI limitation, not a hosted cloud
+  limitation. Discovery is complete and proves the authenticated client
+  bundle. `amp mcp remote check chad --personal --json` independently returned
+  `ok` with 71 tools, and remote tool metadata includes read-only
+  `machine_status`. A private local Amp verification turn could not discover
+  the hosted tool and returned `unavailable`; no application call through Amp
+  is claimed. The eight local MCP configurations remain unchanged. Evidence:
+  `chad-amp-readonly-turn-20261228.jsonl`.
+
+Executor egress isolation is applied and verified live, not local only. The
+unit uses `XDG_STATE_HOME=/home/guidefari/.local/state/chad-isolation-runtime-20261228`;
+the host read-only gate control directory is
+`/home/guidefari/.local/state/chad-isolation`. The host rootless helper verified
+the candidate network namespace differs from host and exact iptables and
+ip6tables rules before atomically writing marker V2 with boot ID, network
+namespace inode and PID1 ticks. The container has `CapEff=0`, `CapBnd=0` and
+`NoNewPrivs=1`. The gated controller owns the TLS relay on port `18443` in the
+foreground Rex tab `Chad · desktop runtime` with scoped cleanup; there is no
+standalone legacy relay. The only network exceptions are private
+`100.110.29.82:18443`, DNS `169.254.1.1:53` and loopback; CGNAT, RFC1918,
+link-local, ULA and host control are denied. The relay forces machine identity
+and rejects client, Cloudflare Access, browser and forwarded-host traffic.
+
+Before-and-after controlled restart checks denied Rex desktop
+`100.125.158.72` IPv4 and Mac `100.77.12.83` TCP 443, previously reachable;
+denied host `100.110.29.82` TCP 443 and 9447; denied port 49374; and denied IPv6
+Rex TCP with strict ip6 rules. Public `api.openai.com`, `api.anthropic.com`,
+Discord and `executor.sh` TCP 443 remained reachable. Asphodel at
+`127.0.0.1:7720` remained reachable through the bridge auto-attached to the new
+namespace. Machine-authenticated activity and current-incarnation attempt
+metadata returned `200`. Exact firewall and marker checks passed again after
+restart with fresh PID1 ticks; the prior ready marker stayed stale while
+starting, and the Node gate released only after the new rules marker. The
+marker boot ID stayed unchanged for the current boot. Published host loopback
+ports 4101 and 8788 remained reachable. Browse CLI 0.1.5 status matched baseline
+(`relay: false`, `setup: false`, no active browser); no Chromium executable was
+on PATH, so fresh Chromium sandbox execution was not tested or claimed. No
+sandbox flags were weakened, and no Rex, global tailnet or Moor policy changed.
+The existing model, Discord and Executor connections and legitimate runtime
+credentials were retained. The earlier empty Cloudflare catalog result for the
+same preserved volume is unchanged; future app linking is not guaranteed.
+
+The initial guard handover caught a real Podman normalization that caused
+verification refusal. The old container was restored temporarily, then the
+normalization was fixed and tested. The initial gated app never started because
+the mounted `gate.js` name-check failed; that exit 0 was not a security bypass.
+The source and bundle fix has a Node-subprocess regression showing the old build
+0 and the new refusal 1. The healthy guard currently reports 2 network tests and
+0 failures.
+
+Validation evidence at handover: the final full cloud check passed typecheck,
+lint and format with 59 files and 196 tests; log:
+`chad-final-cloud-verification-v2-20261228.log`. Root validation passed 2 files
+and 10 tests, and root full typecheck passed. These are executed results, not
+inferred counts.
+
+For operations, the existing launcher refuses an exited canonical Rex pane.
+Explicit stop and start requires fresh inspection and closing only your own
+inactive pane before starting. Do not use Rex restart or a global reset as a
+workaround. See [the auth boundary](../cloud/src/auth/README.md) for the full
+credential and isolation contract.
 
 ## Discord turn feedback
 
