@@ -46,6 +46,8 @@ export const targetFields = {
 export const Todo = Schema.Struct({
   id: Schema.String,
   ...editableFields,
+  due: Schema.NullOr(Schema.Number),
+  repeat: Schema.NullOr(Schema.Literals(["daily", "weekly", "monthly"])),
   status: Status,
   revision: Schema.Natural,
   createdAt: Schema.Number,

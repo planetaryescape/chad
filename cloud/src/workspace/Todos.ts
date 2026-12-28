@@ -14,6 +14,7 @@ export class Todos extends Context.Service<
     ) => Effect.Effect<T.Todo, T.TodoError>
     readonly complete: (input: T.Target) => Effect.Effect<T.Todo, T.TodoError>
     readonly cancel: (input: T.Target) => Effect.Effect<T.Todo, T.TodoError>
+    readonly reopen: (input: T.Target) => Effect.Effect<T.Todo, T.TodoError>
     readonly triage: (
       input: T.Triage,
     ) => Effect.Effect<ReadonlyArray<T.Todo>, T.TodoError>
@@ -47,7 +48,9 @@ export class Todos extends Context.Service<
                 return yield* new T.TodoError({ reason: "not_found" })
               if (task.revision !== change.expectedRevision)
                 return yield* new T.TodoError({ reason: "conflict" })
-              if (task.status === "done" || task.status === "cancelled")
+              const closed =
+                task.status === "done" || task.status === "cancelled"
+              if (closed !== (change._tag === "Reopen"))
                 return yield* new T.TodoError({ reason: "invalid_transition" })
               if (task.revision === Number.MAX_SAFE_INTEGER)
                 return yield* new T.TodoError({ reason: "capacity" })
@@ -64,6 +67,9 @@ export class Todos extends Context.Service<
                     description: change.description,
                     project: change.project,
                     priority: change.priority,
+                    due: change.due === undefined ? task.due : change.due,
+                    repeat:
+                      change.repeat === undefined ? task.repeat : change.repeat,
                   })
                   break
                 case "SetStatus":
@@ -74,6 +80,9 @@ export class Todos extends Context.Service<
                   break
                 case "Cancel":
                   updated.set(task.id, { ...base, status: "cancelled" })
+                  break
+                case "Reopen":
+                  updated.set(task.id, { ...base, status: "todo" })
                   break
               }
             }
@@ -111,6 +120,8 @@ export class Todos extends Context.Service<
               const now = DateTime.toEpochMillis(yield* DateTime.now)
               const task: T.Todo = {
                 ...content,
+                due: content.due ?? null,
+                repeat: content.repeat ?? null,
                 sources: parsed.sources ?? [],
                 status: "todo",
                 revision: 1,
@@ -208,6 +219,7 @@ export class Todos extends Context.Service<
         setStatus: (input) => one({ ...input, _tag: "SetStatus" }),
         complete: (input) => one({ ...input, _tag: "Complete" }),
         cancel: (input) => one({ ...input, _tag: "Cancel" }),
+        reopen: (input) => one({ ...input, _tag: "Reopen" }),
         triage,
       })
     }),

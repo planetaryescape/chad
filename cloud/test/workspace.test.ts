@@ -42,6 +42,50 @@ const source = {
 }
 
 describe("cloud workspace", () => {
+  it("keeps reminder schedules and reopens closed tasks", async () => {
+    await run(
+      Effect.gen(function* () {
+        const todos = yield* Todos
+        const reminder = yield* todos.capture({
+          ...capture("sync-reminder"),
+          due: 1_000,
+          repeat: "weekly",
+        })
+        expect([reminder.due, reminder.repeat]).toEqual([1_000, "weekly"])
+        const plain = yield* todos.capture(capture("sync-plain"))
+        expect([plain.due, plain.repeat]).toEqual([null, null])
+        const renamed = yield* todos.edit({
+          ...capture("sync-reminder"),
+          title: "Renamed",
+          expectedRevision: 1,
+        })
+        expect([renamed.due, renamed.repeat]).toEqual([1_000, "weekly"])
+        const cleared = yield* todos.edit({
+          ...capture("sync-reminder"),
+          expectedRevision: 2,
+          due: null,
+        })
+        expect([cleared.due, cleared.repeat]).toEqual([null, "weekly"])
+        expect(
+          (yield* todos
+            .reopen({ id: "sync-plain", expectedRevision: 1 })
+            .pipe(Effect.flip)).reason,
+        ).toBe("invalid_transition")
+        yield* todos.triage({
+          changes: [
+            { _tag: "Complete", id: "sync-plain", expectedRevision: 1 },
+            { _tag: "Complete", id: "sync-reminder", expectedRevision: 3 },
+          ],
+        })
+        const reopened = yield* todos.reopen({
+          id: "sync-plain",
+          expectedRevision: 2,
+        })
+        expect([reopened.status, reopened.revision]).toEqual(["todo", 3])
+      }),
+    )
+  })
+
   it("preserves legacy projections and guards immutable capture metadata", async () => {
     await run(
       Effect.gen(function* () {
@@ -690,6 +734,8 @@ describe("cloud workspace", () => {
               ...before.tasks,
               {
                 ...capture("must-not-exist"),
+                due: null,
+                repeat: null,
                 status: "todo",
                 sources: [],
                 revision: 1,
@@ -858,6 +904,8 @@ describe("cloud workspace", () => {
         const before = yield* store.read
         const tasks: Todo[] = Array.from({ length: 500 }, (_, index) => ({
           ...capture(`task-${String(index).padStart(3, "0")}`),
+          due: null,
+          repeat: null,
           sources: [source],
           status: "done",
           revision: 7,

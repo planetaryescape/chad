@@ -79,6 +79,15 @@ it("adds metadata defaults without changing existing task and note content", () 
         .prepare("SELECT COUNT(*) AS count FROM client_credentials")
         .get(),
     ).toEqual({ count: 0 })
+    const sync = "0010_task_schedule.sql"
+    expect(files).toContain(sync)
+    database.exec(readFileSync(join(directory, sync), "utf8"))
+    expect(database.prepare("SELECT * FROM workspace_tasks").all()).toEqual(
+      tasks.map((row) => ({ ...row, due_at: null, repeat: null })),
+    )
+    expect(database.prepare("SELECT * FROM workspace_notes").all()).toEqual(
+      notes,
+    )
   } finally {
     database.close()
   }

@@ -43,6 +43,8 @@ export const tasks = sqliteTable(
     status: text("status").notNull(),
     revision: integer("revision").notNull(),
     sources: text("sources").notNull(),
+    due: integer("due_at"),
+    repeat: text("repeat"),
     authoredBy: text("authored_by").notNull().default("unknown"),
     handoff: text("handoff").notNull().default("none"),
     ...timestamps,

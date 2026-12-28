@@ -6,6 +6,8 @@ export const firstTask = Todo.make({
   description: "Read the saved evidence.",
   project: "chad",
   priority: 2,
+  due: null,
+  repeat: null,
   status: "todo",
   revision: 7,
   createdAt: 100,

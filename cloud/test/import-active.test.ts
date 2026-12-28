@@ -656,7 +656,9 @@ it("requires source-bound authorization, stages restartable private chunks, then
         authored_by: "agent",
         handoff: "needs_human",
       })
-      expect((yield* store.read).tasks).toEqual(tasks)
+      expect((yield* store.read).tasks).toEqual(
+        tasks.map((task) => ({ ...task, due: null, repeat: null })),
+      )
       yield* activateImport(input)
       expect(
         yield* Effect.promise(() =>

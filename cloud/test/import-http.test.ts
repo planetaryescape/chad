@@ -271,7 +271,7 @@ it("requires purpose-bound explicit approval before owner HTTP staging and activ
       return yield* (yield* WorkspaceStore).read
     }).pipe(Effect.provide(persistence)),
   )
-  expect(stored.tasks).toEqual([task])
+  expect(stored.tasks).toEqual([{ ...task, due: null, repeat: null }])
   const activated = await Effect.runPromise(
     Schema.decodeUnknownEffect(
       Schema.Struct({

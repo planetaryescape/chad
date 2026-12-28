@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import * as Metadata from "./MetadataModel.ts"
 
 export const Identifier = Schema.String.check(
@@ -14,6 +14,11 @@ export const Status = Schema.Literals([
   "done",
   "cancelled",
 ])
+export const Repeat = Schema.Literals(["daily", "weekly", "monthly"])
+const schedule = {
+  due: Schema.optionalKey(Schema.NullOr(Timestamp)),
+  repeat: Schema.optionalKey(Schema.NullOr(Repeat)),
+}
 export const Source = Schema.Struct({
   kind: Identifier,
   externalId: Schema.String.check(Schema.isBetweenLength(1, 512)),
@@ -33,6 +38,12 @@ const content = {
 export const Todo = Schema.Struct({
   id: Identifier,
   ...content,
+  due: Schema.NullOr(Timestamp).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+  repeat: Schema.NullOr(Repeat).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
   status: Status,
   revision: Revision,
   createdAt: Timestamp,
@@ -43,6 +54,7 @@ export type Todo = typeof Todo.Type
 export const Capture = Schema.Struct({
   id: Identifier,
   ...content,
+  ...schedule,
   sources: Schema.optionalKey(Todo.fields.sources),
   ...Metadata.Capture.fields,
 })
@@ -50,15 +62,16 @@ export type Capture = typeof Capture.Type
 const target = { id: Identifier, expectedRevision: Revision }
 export const Target = Schema.Struct(target)
 export type Target = typeof Target.Type
-export const Edit = Schema.Struct({ ...target, ...content })
+export const Edit = Schema.Struct({ ...target, ...content, ...schedule })
 export type Edit = typeof Edit.Type
 export const SetStatus = Schema.Struct({ ...target, status: OpenStatus })
 export type SetStatus = typeof SetStatus.Type
 export const Change = Schema.TaggedUnion({
-  Edit: { ...target, ...content },
+  Edit: { ...target, ...content, ...schedule },
   SetStatus: { ...target, status: OpenStatus },
   Complete: target,
   Cancel: target,
+  Reopen: target,
 })
 export type Change = typeof Change.Type
 export const Triage = Schema.Struct({

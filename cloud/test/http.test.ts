@@ -373,7 +373,7 @@ it("serves authenticated workspace and fenced execution without exposing or acce
   )
   expect(machineToolNames).toContain("todosCapture")
   expect(machineToolNames).toContain("catalog_get")
-  expect(machineToolNames).toHaveLength(33)
+  expect(machineToolNames).toHaveLength(34)
   expect(machineToolNames).not.toContain("memorySnapshot")
   expect(machineToolNames).not.toContain("pullRequestsList")
   expect(machineToolNames).not.toContain("session_create")

@@ -208,6 +208,7 @@ const make = Effect.fnUntraced(function* (options: Options) {
     "/api/todos/set-status": command(T.SetStatus, todos.setStatus),
     "/api/todos/complete": command(T.Target, todos.complete),
     "/api/todos/cancel": command(T.Target, todos.cancel),
+    "/api/todos/reopen": command(T.Target, todos.reopen),
     "/api/todos/triage": command(T.Triage, todos.triage, 8 * 1024 * 1024),
     "/api/notes/capture": command(N.Capture, notes.capture),
     "/api/notes/get": command(N.Get, notes.get),

@@ -452,7 +452,10 @@ export const layer = Layer.effect(
       const statements: BatchItem<"sqlite">[] = []
       const tasks = changed(before.tasks, after.tasks, (value) => value.id)
       for (const value of tasks.put) {
-        const row = { ...value, sources: JSON.stringify(value.sources) }
+        const row = {
+          ...value,
+          sources: JSON.stringify(value.sources),
+        }
         statements.push(
           db
             .insert(T.tasks)
@@ -467,7 +470,8 @@ export const layer = Layer.effect(
       for (const value of tasks.remove)
         statements.push(db.delete(T.tasks).where(eq(T.tasks.id, value.id)))
       const notes = changed(before.notes, after.notes, (value) => value.id)
-      for (const row of notes.put)
+      for (const value of notes.put) {
+        const row = value
         statements.push(
           db
             .insert(T.notes)
@@ -478,6 +482,7 @@ export const layer = Layer.effect(
             )
             .onConflictDoUpdate({ target: T.notes.id, set: row }),
         )
+      }
       for (const value of notes.remove)
         statements.push(db.delete(T.notes).where(eq(T.notes.id, value.id)))
       const projects = changed(

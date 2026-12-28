@@ -42,3 +42,17 @@ export const CompactDate = <M>(h: Html.H<M>, value: number) =>
       return h.time.attr("datetime", iso).attr("title", iso).children(label)
     },
   })
+
+export const DueDate = <M>(h: Html.H<M>, value: number) =>
+  Option.match(DateTime.make(value), {
+    onNone: () => h.span.children("Unavailable"),
+    onSome: (date) => {
+      const local = DateTime.toParts(
+        DateTime.setZone(date, DateTime.zoneMakeLocal()),
+      )
+      const time = `${String(local.hour).padStart(2, "0")}:${String(local.minute).padStart(2, "0")}`
+      return h.time
+        .attr("datetime", DateTime.formatIso(date))
+        .children(`${shortMonths[local.month - 1]} ${local.day} ${time}`)
+    },
+  })

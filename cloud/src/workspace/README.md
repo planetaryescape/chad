@@ -6,8 +6,11 @@ They do not import the Node plugin runtime.
 ## Public exports
 
 - `TodoModel.ts` and `Todos.ts`: task schemas, `TodoError`, `Todos.layer`.
-  `Todos` exposes capture, list, edit, setStatus, complete, cancel and atomic
-  triage.
+  `Todos` exposes capture, list, edit, setStatus, complete, cancel, reopen and
+  atomic triage. A task has an optional `due` time in epoch milliseconds and an
+  optional `repeat` of daily, weekly or monthly. Edit keeps either when it is
+  omitted and clears it when it is null. Reopen returns a done or cancelled task
+  to `todo`; every other change requires an open task.
 - `Note.ts`: note schemas, `NoteError`, snapshot contract and summary projection.
 - `MetadataModel.ts` and `Metadata.ts`: descriptive authorship and handoff
   schemas, and shared read, list and revision-guarded handoff operations.

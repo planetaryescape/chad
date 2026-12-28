@@ -1,7 +1,7 @@
 import type { Todo } from "#domain/todo"
 import type { Html } from "@effect/ui/html"
 import { AppCheckbox, AppSelect } from "../components/kit.ts"
-import { CompactDate, Timestamp } from "../components/timestamp.ts"
+import { CompactDate, DueDate, Timestamp } from "../components/timestamp.ts"
 import { excerpt, isActive, priorityLabel } from "./board-model.ts"
 
 const activeStatusItems = [
@@ -130,6 +130,17 @@ export const TaskCard = <M>(
                     .class("priority-word")
                     .children(` · ${priorityLabel[task.priority]}`),
                 ),
+            task.due !== null &&
+              h.span
+                .class("task-due")
+                .children(
+                  "Due ",
+                  DueDate(h, task.due),
+                  task.repeat !== null && ` · ${task.repeat}`,
+                ),
+            task.due === null &&
+              task.repeat !== null &&
+              h.span.class("task-due").children(`Repeats ${task.repeat}`),
             task.sources.length > 0 &&
               h.span
                 .class("task-sources-pill")
