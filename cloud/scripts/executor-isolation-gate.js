@@ -260,7 +260,8 @@ var invokedDirectly =
   typeof process !== "undefined" &&
   process.argv[1] !== undefined &&
   (process.argv[1].endsWith("executor-isolation-gate-runtime.ts") ||
-    process.argv[1].endsWith("executor-isolation-gate.js"))
+    process.argv[1].endsWith("executor-isolation-gate.js") ||
+    process.argv[1].endsWith("/gate.js"))
 if (invokedDirectly) {
   main().catch((error) => {
     const reason =
