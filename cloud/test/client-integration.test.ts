@@ -288,7 +288,8 @@ it("limits connector clients to intake, resume state and delivery for their assi
   const connectorId = P.MachineId.make("hetzner-connector")
   const executorId = P.MachineId.make("desktop-executor")
   await register(connectorId)
-  await register(executorId)
+  const executorCredential = await register(executorId)
+  const executor = { machineId: executorId, token: executorCredential.token }
   const owner = { token: ownerToken }
   const address = { workspaceId: "workspace", connectionId: "discord" }
   const connectionOwner = { workspaceId: address.workspaceId, connectorId }
@@ -305,6 +306,7 @@ it("limits connector clients to intake, resume state and delivery for their assi
             ...connection,
             connectorId,
             targetMachineId: executorId,
+            producerMachineIds: connection === address ? [executorId] : [],
             actorIds: ["owner"],
             expectedRevision: 0,
           },
@@ -414,9 +416,49 @@ it("limits connector clients to intake, resume state and delivery for their assi
     text: "Persisted answer",
     target: { connectionId: "discord", threadId: "thread", direct: true },
   }
+  const producer = {
+    _tag: "Producer",
+    workspaceId: "workspace",
+    machineId: executorId,
+  }
+  const producerIntent = { ...intent, owner: producer }
   expect(
-    (await send("/api/persistence/notices/record-intent", intent, owner))
-      .status,
+    (
+      await send(
+        "/api/persistence/notices/record-intent",
+        producerIntent,
+        executor,
+      )
+    ).status,
+  ).toBe(200)
+  for (const body of [
+    { ...producerIntent, owner: { ...producer, machineId: connectorId } },
+    { ...producerIntent, scope: { ...scope, machineId: connectorId } },
+    {
+      ...producerIntent,
+      scope: { _tag: "Workspace", workspaceId: "workspace" },
+    },
+    {
+      ...producerIntent,
+      owner: { ...producer, workspaceId: "other-workspace" },
+    },
+    {
+      ...producerIntent,
+      target: { ...intent.target, connectionId: "other-discord" },
+    },
+  ])
+    expect(
+      (await send("/api/persistence/notices/record-intent", body, executor))
+        .status,
+    ).toBe(403)
+  expect(
+    (
+      await send(
+        "/api/persistence/notices/get",
+        { ...noticeAddress, owner: producer },
+        executor,
+      )
+    ).status,
   ).toBe(200)
   const pending = await send(
     "/api/persistence/notices/list",
@@ -459,6 +501,10 @@ it("limits connector clients to intake, resume state and delivery for their assi
     expectedRevision: 1,
     reservationId: "delivery-attempt",
   }
+  expect(
+    (await send("/api/persistence/notices/reserve", reservation, executor))
+      .status,
+  ).toBe(403)
   const reserved = await send(
     "/api/persistence/notices/reserve",
     reservation,
@@ -492,6 +538,54 @@ it("limits connector clients to intake, resume state and delivery for their assi
   expect(
     (await send("/api/persistence/notices/get", crossConnection, connector))
       .status,
+  ).toBe(403)
+
+  const preserved = await send(
+    "/api/connections/configure",
+    {
+      ...address,
+      connectorId,
+      actorIds: ["owner"],
+      expectedRevision: 1,
+    },
+    owner,
+  )
+  expect(await preserved.json()).toMatchObject({
+    producerMachineIds: [executorId],
+    revision: 2,
+  })
+  expect(
+    (
+      await send(
+        "/api/persistence/notices/clear",
+        { ...noticeAddress, owner: producer },
+        executor,
+      )
+    ).status,
+  ).toBe(200)
+  expect(
+    (
+      await send(
+        "/api/connections/configure",
+        {
+          ...address,
+          connectorId,
+          actorIds: ["owner"],
+          producerMachineIds: [],
+          expectedRevision: 2,
+        },
+        owner,
+      )
+    ).status,
+  ).toBe(200)
+  expect(
+    (
+      await send(
+        "/api/persistence/notices/record-intent",
+        producerIntent,
+        executor,
+      )
+    ).status,
   ).toBe(403)
 
   for (const [path, body] of [

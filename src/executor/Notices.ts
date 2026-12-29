@@ -38,6 +38,11 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
       workspaceId: options.workspaceId,
       connectorId: options.config.machineId,
     }
+    const producer = {
+      _tag: "Producer",
+      workspaceId: options.workspaceId,
+      machineId: options.config.machineId,
+    }
     let destination = options.destination
     const redact = (text: string) =>
       (options.redact?.(text) ?? text).replaceAll(
@@ -83,6 +88,7 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
     })
     const deliver = Effect.fnUntraced(function* (notice: typeof Notice.Type) {
       if (!notice.holds || notice.delivery._tag !== "Pending") return
+      if (!options.connections().includes(notice.target.connectionId)) return
       const reserved = yield* post(
         "/api/persistence/notices/reserve",
         {
@@ -128,7 +134,7 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
         const page = yield* post(
           "/api/persistence/notices/list",
           {
-            owner,
+            owner: producer,
             scope,
             connectionId,
             phase,
@@ -156,7 +162,7 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
           const notice = yield* post(
             "/api/persistence/notices/record-intent",
             {
-              owner,
+              owner: producer,
               scope,
               key,
               target: {
@@ -176,7 +182,7 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
           yield* post(
             "/api/persistence/notices/clear",
             {
-              owner,
+              owner: producer,
               scope,
               key,
               connectionId: destination.connection,
@@ -210,7 +216,7 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
       const notice = yield* post(
         "/api/persistence/notices/record-intent",
         {
-          owner,
+          owner: producer,
           scope,
           key: input.key,
           target: {

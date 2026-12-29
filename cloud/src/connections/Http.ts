@@ -58,6 +58,8 @@ export const makeConnectionsHandler = Effect.gen(function* () {
               _tag: "Admin",
               machineId: input.targetMachineId,
             })
+          for (const machineId of input.producerMachineIds ?? [])
+            yield* requireCapability(client, { _tag: "Admin", machineId })
         }
         return Response.json(yield* connections.configure(input))
       }

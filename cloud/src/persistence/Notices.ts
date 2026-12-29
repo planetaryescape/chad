@@ -1,10 +1,40 @@
 import { and, eq, gt, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { Clock, Context, Effect, Layer, Schema } from "effect"
+import { connectionPolicies } from "../connections/schema.ts"
+import { machines } from "../execution/Tables.ts"
 import { D1Binding } from "../storage/D1.ts"
 import { ConnectionOwner, ConnectionStore } from "./ConnectionStore.ts"
 import * as M from "./Model.ts"
-import { noticeRecords as records } from "./schema.ts"
+import { connectionOwners, noticeRecords as records } from "./schema.ts"
+
+/** An executor may manage its own notice intents without delivering them. */
+export const Producer = Schema.TaggedStruct("Producer", {
+  workspaceId: M.Identifier,
+  machineId: M.Identifier,
+})
+export interface Producer extends Schema.Schema.Type<typeof Producer> {}
+
+/** Delivery authority or a separately approved, machine-scoped producer. */
+export const NoticeActor = Schema.Union([Producer, ConnectionOwner])
+export type NoticeActor = typeof NoticeActor.Type
+
+const isProducer = Schema.is(Producer)
+
+// Reuse this predicate at the write, so removing approval cannot race a
+// previously authorized intent into storage. Connector ownership alone retains
+// the existing combined-runtime permission until that connection is moved.
+const producerAllowed = (producer: Producer, connectionId: string) => sql`
+  EXISTS (SELECT 1 FROM ${machines}
+    WHERE ${machines.machineId} = ${producer.machineId} AND ${machines.revoked} = 0)
+  AND EXISTS (SELECT 1 FROM ${connectionOwners}
+    WHERE ${connectionOwners.workspaceId} = ${producer.workspaceId}
+      AND ${connectionOwners.connectionId} = ${connectionId}
+      AND (${connectionOwners.connectorId} = ${producer.machineId}
+        OR EXISTS (SELECT 1 FROM ${connectionPolicies}, json_each(${connectionPolicies.producerMachineIds})
+          WHERE ${connectionPolicies.workspaceId} = ${producer.workspaceId}
+            AND ${connectionPolicies.connectionId} = ${connectionId}
+            AND json_each.value = ${producer.machineId})))`
 
 const Timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const Content = Schema.NonEmptyString.check(Schema.isMaxLength(8192))
@@ -119,19 +149,19 @@ export class Notices extends Context.Service<
   Notices,
   {
     readonly recordIntent: (
-      owner: ConnectionOwner,
+      owner: NoticeActor,
       input: Schema.Schema.Type<typeof Intent>,
     ) => Effect.Effect<Notice, M.PersistenceError>
     readonly clear: (
-      owner: ConnectionOwner,
+      owner: NoticeActor,
       input: Schema.Schema.Type<typeof Address>,
     ) => Effect.Effect<Notice, M.PersistenceError>
     readonly get: (
-      owner: ConnectionOwner,
+      owner: NoticeActor,
       input: Schema.Schema.Type<typeof Address>,
     ) => Effect.Effect<Notice | null, M.PersistenceError>
     readonly list: (
-      owner: ConnectionOwner,
+      owner: NoticeActor,
       input: Schema.Schema.Type<typeof List>,
     ) => Effect.Effect<
       { readonly items: ReadonlyArray<Notice>; readonly next: string | null },
@@ -225,17 +255,37 @@ export const layer = Layer.effect(
     const db = drizzle(yield* D1Binding)
     const connections = yield* ConnectionStore
     const authorize = Effect.fn("Notices.authorize")(function* (
-      raw: ConnectionOwner,
+      raw: NoticeActor,
       scope: M.Scope,
       connectionId: string,
     ) {
-      const owner = yield* M.decode(ConnectionOwner, raw)
+      const owner = yield* M.decode(NoticeActor, raw)
       if (owner.workspaceId !== scope.workspaceId)
         return yield* new M.PersistenceError({ reason: "forbidden" })
+      if (isProducer(owner)) {
+        if (scope._tag !== "Machine" || scope.machineId !== owner.machineId)
+          return yield* new M.PersistenceError({ reason: "forbidden" })
+        const allowed = yield* M.query(() =>
+          db
+            .select({ connectorId: connectionOwners.connectorId })
+            .from(connectionOwners)
+            .where(
+              and(
+                eq(connectionOwners.workspaceId, owner.workspaceId),
+                eq(connectionOwners.connectionId, connectionId),
+                producerAllowed(owner, connectionId),
+              ),
+            )
+            .limit(1),
+        )
+        if (allowed[0] === undefined)
+          return yield* new M.PersistenceError({ reason: "forbidden" })
+        return
+      }
       yield* connections.authorize(owner, connectionId)
     })
     const get = Effect.fn("Notices.get")(function* (
-      owner: ConnectionOwner,
+      owner: NoticeActor,
       raw: Schema.Schema.Type<typeof Address>,
     ) {
       const input = yield* M.decode(Address, raw)
@@ -254,7 +304,7 @@ export const layer = Layer.effect(
       return notice
     })
     const required = Effect.fn("Notices.required")(function* (
-      owner: ConnectionOwner,
+      owner: NoticeActor,
       input: Schema.Schema.Type<typeof Address>,
     ) {
       const notice = yield* get(owner, {
@@ -267,6 +317,7 @@ export const layer = Layer.effect(
       return notice
     })
     const write = Effect.fn("Notices.write")(function* (
+      owner: NoticeActor,
       before: Notice | null,
       candidate: Notice,
     ) {
@@ -280,11 +331,19 @@ export const layer = Layer.effect(
         revision: notice.revision,
         record,
       }
+      const approval = isProducer(owner)
+        ? producerAllowed(owner, notice.target.connectionId)
+        : sql`1`
       const rows = yield* M.query(() => {
         if (before === null)
           return db
             .insert(records)
-            .values(values)
+            .select(
+              sql`SELECT ${values.workspaceId}, ${values.scopeKind},
+              ${values.scopeOwner}, ${values.key}, ${values.connectionId},
+              ${values.phase}, ${values.revision}, ${values.record}
+              WHERE ${approval}`,
+            )
             .onConflictDoNothing()
             .returning()
         return db
@@ -295,15 +354,19 @@ export const layer = Layer.effect(
               scoped(before.scope),
               eq(records.key, before.key),
               eq(records.revision, before.revision),
+              approval,
             ),
           )
           .returning()
       })
-      if (rows[0] === undefined) return yield* conflict()
+      if (rows[0] === undefined) {
+        yield* authorize(owner, notice.scope, notice.target.connectionId)
+        return yield* conflict()
+      }
       return yield* parseRow(rows[0])
     })
     const recordIntent = Effect.fn("Notices.recordIntent")(function* (
-      owner: ConnectionOwner,
+      owner: NoticeActor,
       raw: Schema.Schema.Type<typeof Intent>,
     ) {
       const input = yield* M.decode(Intent, raw)
@@ -317,7 +380,7 @@ export const layer = Layer.effect(
       if (before?.holds === true) {
         if (before.text === input.text && same(before.target, input.target))
           return before
-        return yield* write(before, {
+        return yield* write(owner, before, {
           ...before,
           text: input.text,
           target: input.target,
@@ -339,7 +402,7 @@ export const layer = Layer.effect(
       if (input.mode === "Record")
         delivery = { _tag: "Suppressed", reason: "recorded" }
       else if (quiet) delivery = { _tag: "Suppressed", reason: "quiet" }
-      return yield* write(before, {
+      return yield* write(owner, before, {
         scope: input.scope,
         key: input.key,
         revision: (before?.revision ?? 0) + 1,
@@ -372,20 +435,20 @@ export const layer = Layer.effect(
       )
     })
     const clear = Effect.fn("Notices.clear")(function* (
-      owner: ConnectionOwner,
+      owner: NoticeActor,
       raw: Schema.Schema.Type<typeof Address>,
     ) {
       const input = yield* M.decode(Address, raw)
       const before = yield* required(owner, input)
       if (!before.holds) return before
-      return yield* write(before, {
+      return yield* write(owner, before, {
         ...before,
         holds: false,
         revision: before.revision + 1,
       })
     })
     const list = Effect.fn("Notices.list")(function* (
-      owner: ConnectionOwner,
+      owner: NoticeActor,
       raw: Schema.Schema.Type<typeof List>,
     ) {
       const input = yield* M.decode(List, raw)
@@ -488,7 +551,7 @@ export const layer = Layer.effect(
         target: before.target,
         text: before.text,
       }
-      const notice = yield* write(before, {
+      const notice = yield* write(owner, before, {
         ...before,
         revision: before.revision + 1,
         attempts: before.attempts + 1,
@@ -518,7 +581,7 @@ export const layer = Layer.effect(
           return yield* conflict()
       }
       const now = yield* Clock.currentTimeMillis
-      return yield* write(before, {
+      return yield* write(owner, before, {
         ...before,
         revision: before.revision + 1,
         lastSentAt: input.result === "Delivered" ? now : before.lastSentAt,

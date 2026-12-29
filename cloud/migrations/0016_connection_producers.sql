@@ -1,0 +1,1 @@
+ALTER TABLE `connection_policies` ADD `producer_machine_ids` text DEFAULT '[]' NOT NULL;

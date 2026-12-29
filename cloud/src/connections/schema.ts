@@ -7,6 +7,7 @@ export const connectionPolicies = sqliteTable(
     connectionId: text("connection_id").notNull(),
     actorIds: text("actor_ids").notNull(),
     targetMachineId: text("target_machine_id"),
+    producerMachineIds: text("producer_machine_ids").notNull().default("[]"),
     revision: integer("revision").notNull(),
   },
   (table) => [primaryKey({ columns: [table.workspaceId, table.connectionId] })],

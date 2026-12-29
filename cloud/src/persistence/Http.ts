@@ -88,6 +88,23 @@ const resumeScope = (principal: AccessPrincipal, shardId: string) =>
     ? Effect.void
     : Effect.fail(new AuthenticationError({ reason: "forbidden" }))
 
+const noticeActor = (
+  principal: AccessPrincipal,
+  actor: Notices.NoticeActor,
+  scope: M.Scope,
+  connectionId: string,
+) => {
+  if (Schema.is(Notices.Producer)(actor)) {
+    if (
+      principal._tag !== "Owner" &&
+      !(principal._tag === "Machine" && principal.machineId === actor.machineId)
+    )
+      return Effect.fail(new AuthenticationError({ reason: "forbidden" }))
+    return pluginScope(principal, scope)
+  }
+  return connectionOwner(principal, actor, connectionId)
+}
+
 const ConnectionGet = Schema.Struct({
   owner: Connections.ConnectionOwner,
   ...Connections.Address.fields,
@@ -105,15 +122,15 @@ const ConnectionDesignate = Schema.Struct({
   connectionId: M.Identifier,
 })
 const NoticeIntent = Schema.Struct({
-  owner: Connections.ConnectionOwner,
+  owner: Notices.NoticeActor,
   ...Notices.Intent.fields,
 })
 const NoticeAddress = Schema.Struct({
-  owner: Connections.ConnectionOwner,
+  owner: Notices.NoticeActor,
   ...Notices.Address.fields,
 })
 const NoticeList = Schema.Struct({
-  owner: Connections.ConnectionOwner,
+  owner: Notices.NoticeActor,
   ...Notices.List.fields,
 })
 const NoticeDeliveries = Schema.Struct({
@@ -192,7 +209,12 @@ export const makePersistenceHandler = Effect.gen(function* () {
     "/api/persistence/notices/record-intent": command(
       NoticeIntent,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner, input.target.connectionId).pipe(
+        noticeActor(
+          principal,
+          owner,
+          input.scope,
+          input.target.connectionId,
+        ).pipe(
           Effect.andThen(pluginScope(principal, input.scope)),
           Effect.andThen(notices.recordIntent(owner, input)),
         ),
@@ -200,7 +222,7 @@ export const makePersistenceHandler = Effect.gen(function* () {
     "/api/persistence/notices/clear": command(
       NoticeAddress,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner, input.connectionId).pipe(
+        noticeActor(principal, owner, input.scope, input.connectionId).pipe(
           Effect.andThen(pluginScope(principal, input.scope)),
           Effect.andThen(notices.clear(owner, input)),
         ),
@@ -208,14 +230,14 @@ export const makePersistenceHandler = Effect.gen(function* () {
     "/api/persistence/notices/get": command(
       NoticeAddress,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner, input.connectionId).pipe(
+        noticeActor(principal, owner, input.scope, input.connectionId).pipe(
           Effect.andThen(notices.get(owner, input)),
         ),
     ),
     "/api/persistence/notices/list": command(
       NoticeList,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner, input.connectionId).pipe(
+        noticeActor(principal, owner, input.scope, input.connectionId).pipe(
           Effect.andThen(notices.list(owner, input)),
         ),
     ),

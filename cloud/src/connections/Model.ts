@@ -10,6 +10,7 @@ export const Policy = Schema.Struct({
   ...Address.fields,
   actorIds: Schema.Array(M.Identifier).check(Schema.isMaxLength(100)),
   targetMachineId: Schema.NullOr(MachineId),
+  producerMachineIds: Schema.Array(MachineId).check(Schema.isMaxLength(64)),
   revision: M.StoredRevision,
 })
 export const Configure = Schema.Struct({
@@ -17,6 +18,7 @@ export const Configure = Schema.Struct({
   connectorId: M.Identifier,
   actorIds: Policy.fields.actorIds,
   targetMachineId: Schema.optionalKey(Policy.fields.targetMachineId),
+  producerMachineIds: Schema.optionalKey(Policy.fields.producerMachineIds),
   expectedRevision: M.Revision,
 })
 export const ChatSource = Schema.TaggedStruct("ChatSource", {

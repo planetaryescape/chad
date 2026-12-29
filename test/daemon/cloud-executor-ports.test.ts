@@ -182,6 +182,7 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
   let notice: typeof Notice.Type | undefined
   let loseAck = true
   let posts = 0
+  let connections = ["discord"]
   let postGate: Effect.Effect<void> = Effect.void
   const cloud = await fixture((path, raw) => {
     if (path.endsWith("/list")) {
@@ -269,7 +270,7 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
     const remote = yield* Notices.make({
       config: cloud.config,
       workspaceId: "workspace",
-      connections: () => ["discord"],
+      connections: () => connections,
       destination: { connection: "discord", thread: '["discord","thread"]' },
       post: (_destination, _direct, text) =>
         Effect.sync(() => {
@@ -330,7 +331,7 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
     const inherited = yield* Notices.make({
       config: cloud.config,
       workspaceId: "workspace",
-      connections: () => ["discord"],
+      connections: () => connections,
       destination: undefined,
       post: () =>
         Effect.sync(() => {
@@ -343,6 +344,17 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
     expect(notice?.delivery).toMatchObject({
       _tag: "Reserved",
       reservationId: "predecessor-reservation",
+    })
+    connections = []
+    yield* remote.send(
+      { connection: "discord", thread: "discord:other-thread" },
+      { key: "executor-only-answer", text: "Queued for independent delivery" },
+    )
+    yield* remote.flush()
+    expect(posts).toBe(2)
+    expect(notice).toMatchObject({
+      key: "executor-only-answer",
+      delivery: { _tag: "Pending" },
     })
     expect(JSON.stringify(cloud.requests)).not.toContain(
       "fixture-machine-token",

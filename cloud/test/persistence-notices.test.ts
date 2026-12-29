@@ -3,6 +3,8 @@ import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { Effect, Layer } from "effect"
 import { expect, it } from "vitest"
+import { connectionPolicies } from "../src/connections/schema.ts"
+import { machines } from "../src/execution/Tables.ts"
 import { ConnectionStore } from "../src/persistence/ConnectionStore.ts"
 import * as Persistence from "../src/persistence/Live.ts"
 import { Notices, type Notice } from "../src/persistence/Notices.ts"
@@ -28,6 +30,105 @@ const intent = {
   mode: "Raise",
 } satisfies Parameters<Notices["Service"]["recordIntent"]>[1]
 const address = { scope, key: intent.key, connectionId: target.connectionId }
+
+it("fences producer inserts and updates when approval is removed after the authorization read", async () => {
+  const db = drizzle(env.DB)
+  const producer = {
+    _tag: "Producer",
+    workspaceId: "workspace",
+    machineId: "laptop",
+  } as const
+  const machineScope = {
+    _tag: "Machine",
+    workspaceId: "workspace",
+    machineId: "laptop",
+  } as const
+  await db.insert(machines).values({
+    machineId: producer.machineId,
+    name: "Laptop",
+    capabilities: "[]",
+    credentialHash: "0".repeat(64),
+    presence: "{}",
+    lastSeenAt: 0,
+  })
+  await run(
+    Effect.flatMap(ConnectionStore, (connections) =>
+      connections.designate(owner, { connectionId: "discord" }),
+    ),
+  )
+  await db.insert(connectionPolicies).values({
+    workspaceId: "workspace",
+    connectionId: "discord",
+    actorIds: "[]",
+    producerMachineIds: JSON.stringify([producer.machineId]),
+    revision: 1,
+  })
+  let interrupt: (() => Promise<void>) | undefined
+  const binding: D1Database = {
+    prepare: (text) =>
+      new Proxy(env.DB.prepare(text), {
+        get: (statement, key) => {
+          if (key !== "bind") return Reflect.get(statement, key, statement)
+          return (...values: unknown[]) => {
+            const bound = statement.bind(...values)
+            return new Proxy(bound, {
+              get: (statement, key) => {
+                if (key === "raw")
+                  return async (...args: Parameters<typeof statement.raw>) => {
+                    if (
+                      /^(insert into|update) "persistence_notices"/i.test(text)
+                    ) {
+                      const beforeWrite = interrupt
+                      interrupt = undefined
+                      await beforeWrite?.()
+                    }
+                    return statement.raw(...args)
+                  }
+                return Reflect.get(statement, key, statement)
+              },
+            })
+          }
+        },
+      }),
+    batch: <T>(queries: D1PreparedStatement[]) => env.DB.batch<T>(queries),
+    exec: (text) => env.DB.exec(text),
+    withSession: (constraint) => env.DB.withSession(constraint),
+    dump: () => env.DB.dump(),
+  }
+  const raced = Persistence.layer.pipe(
+    Layer.provide(Layer.succeed(D1Binding, binding)),
+  )
+  const input = { ...intent, scope: machineScope }
+  const revoke = async () => {
+    await db.update(connectionPolicies).set({ producerMachineIds: "[]" })
+  }
+  for (const existing of [false, true]) {
+    await db
+      .update(connectionPolicies)
+      .set({ producerMachineIds: JSON.stringify([producer.machineId]) })
+    if (existing)
+      await run(
+        Effect.flatMap(Notices, (notices) =>
+          notices.recordIntent(producer, input),
+        ),
+      )
+    interrupt = revoke
+    const result = await Effect.runPromise(
+      Effect.flatMap(Notices, (notices) =>
+        notices.recordIntent(producer, { ...input, text: "Revoked edit" }),
+      ).pipe(Effect.flip, Effect.provide(raced)),
+    )
+    expect(result.reason).toBe("forbidden")
+    expect(interrupt).toBeUndefined()
+    const stored = await run(
+      Effect.flatMap(Notices, (notices) =>
+        notices.get(owner, { ...address, scope: machineScope }),
+      ),
+    )
+    if (existing) expect(stored?.text).toBe(intent.text)
+    else expect(stored).toBeNull()
+  }
+})
 
 it("discovers deliveries across executor scopes with collision-safe pagination and connection ownership", async () => {
   let statements = 0

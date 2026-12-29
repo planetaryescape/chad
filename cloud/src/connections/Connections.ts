@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm"
+import { and, eq, inArray } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { Context, Effect, Layer, Schema } from "effect"
 import * as P from "../execution/Protocol.ts"
@@ -65,20 +65,22 @@ export const layer = Layer.effect(
     ) {
       const input = yield* M.decode(C.Configure, raw)
       const targetMachineId = input.targetMachineId
-      if (targetMachineId != null) {
-        const target = yield* M.query(() =>
+      const machineIds = new Set(input.producerMachineIds ?? [])
+      if (targetMachineId != null) machineIds.add(targetMachineId)
+      if (machineIds.size > 0) {
+        const targets = yield* M.query(() =>
           db
             .select({ machineId: machines.machineId })
             .from(machines)
             .where(
               and(
-                eq(machines.machineId, targetMachineId),
+                inArray(machines.machineId, [...machineIds]),
                 eq(machines.revoked, false),
               ),
             )
-            .get(),
+            .all(),
         )
-        if (target === undefined)
+        if (targets.length !== machineIds.size)
           return yield* new M.PersistenceError({ reason: "invalid_input" })
       }
       yield* store.designate(
@@ -92,6 +94,9 @@ export const layer = Layer.effect(
         ...(input.targetMachineId === undefined
           ? {}
           : { targetMachineId: input.targetMachineId }),
+        ...(input.producerMachineIds === undefined
+          ? {}
+          : { producerMachineIds: JSON.stringify(input.producerMachineIds) }),
         revision: input.expectedRevision + 1,
       }
       const rows = yield* M.query(() =>
@@ -118,6 +123,10 @@ export const layer = Layer.effect(
       return yield* M.decode(C.Policy, {
         ...rows[0],
         actorIds: input.actorIds,
+        producerMachineIds: yield* M.readJson(
+          C.Policy.fields.producerMachineIds,
+          rows[0].producerMachineIds,
+        ),
       })
     })
     const policy = Effect.fn("Connections.policy")(function* (
@@ -147,6 +156,10 @@ export const layer = Layer.effect(
         {
           ...row,
           actorIds: yield* M.readJson(C.Policy.fields.actorIds, row.actorIds),
+          producerMachineIds: yield* M.readJson(
+            C.Policy.fields.producerMachineIds,
+            row.producerMachineIds,
+          ),
         },
         "corrupt_store",
       )
@@ -184,6 +197,10 @@ export const layer = Layer.effect(
           actorIds: yield* M.readJson(
             C.Policy.fields.actorIds,
             rows[0].actorIds,
+          ),
+          producerMachineIds: yield* M.readJson(
+            C.Policy.fields.producerMachineIds,
+            rows[0].producerMachineIds,
           ),
         },
         "corrupt_store",

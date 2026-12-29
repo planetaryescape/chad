@@ -467,6 +467,24 @@ queued work; it is never replaced by the connector just because it is offline.
 Changing the default does not move existing sessions. Conflicting cron targets
 block first admission instead of selecting a different executor silently.
 
+Set `producerMachineIds` on that policy to let registered executors queue
+notices independently of connector ownership. This list is separate from
+`targetMachineId`: choosing where new conversations run does not grant outbound
+permission or revoke an older conversation's executor. Omit the list to preserve
+it on edits; send `[]` to remove all explicit producers. An Admin client must
+administer every machine it adds. The designated connector retains its existing
+combined-runtime permission without an explicit entry.
+
+Executors use `owner: { _tag: "Producer", workspaceId, machineId }` on notice
+record-intent, clear, get and list requests. Their machine credential and notice
+scope must match that identity. They cannot read another machine's notices,
+create workspace-scoped notices, reserve delivery or acknowledge sends through
+this permission. The store checks approval and machine revocation again in the
+same SQL statement that inserts or updates an intent, so a stale authorization
+read cannot admit a write after removal. Existing intents remain for the
+designated connector to deliver or for the owner to reconcile. A native executor
+without a local connector queues its reply without calling the provider.
+
 The independent connector protocol accepts a dedicated client credential with
 `{ _tag: "Connector", workspaceId, connectorId, connectionIds }`, sent with
 `x-chad-client-id` and its bearer token, without a machine-identity header. This
