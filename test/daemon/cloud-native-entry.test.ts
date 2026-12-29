@@ -40,6 +40,7 @@ import * as Models from "../../src/daemon/Model.ts"
 import * as Volume from "../../src/daemon/Volume.ts"
 import * as Format from "../../src/daemon/Format.ts"
 import * as Connector from "../../src/cloud-connectors/Client.ts"
+import * as Ingress from "../../src/cloud-connectors/Ingress.ts"
 import * as Daemon from "../../src/executor/Daemon.ts"
 import * as ReceiptFeedback from "../../src/executor/ReceiptFeedback.ts"
 import * as Messages from "../../src/Messages.ts"
@@ -664,7 +665,7 @@ test("cloud ingress owner-filters messages and forwards reset and stop directly 
           }
         }),
       })
-      const handlers = Daemon.ingress(
+      const handlers = Ingress.layer(
         "workspace",
         {
           name: "discord",
