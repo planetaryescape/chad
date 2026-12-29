@@ -1,11 +1,16 @@
 import "effect-swiftui/runtime"
+import "./globals"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
+import * as Schedule from "effect/Schedule"
 import * as Schema from "effect/Schema"
+import * as Stream from "effect/Stream"
 import * as Command from "effect/ui/Command"
 import type { Update } from "effect/ui/Component"
+import * as Subscription from "effect/ui/Subscription"
 import * as UiSchema from "effect/ui/UiSchema"
 import { component, start } from "effect-swiftui"
+import { Note, Task } from "./contract"
 import * as Domain from "./domain"
 import {
   Root,
@@ -15,6 +20,8 @@ import {
   StoreBridge,
 } from "./native"
 import type { SaveStoreInput } from "./native"
+import * as Replica from "./replica"
+import * as Sync from "./sync"
 import { completedReminders, noteRows, openReminders } from "./view"
 
 const StoreJson = Schema.fromJsonString(Domain.Store)
@@ -70,6 +77,33 @@ const ReloadVoice = Command.make(
   ),
 )
 
+const LoadAccount = Command.make(
+  "LoadAccount",
+  {},
+  Effect.fn("Mobile.loadAccount")(() =>
+    Sync.account.pipe(Effect.map((clientId) => Message.Account({ clientId }))),
+  ),
+)
+
+const Enqueue = Command.make(
+  "Enqueue",
+  { args: { commands: Schema.Array(Replica.Command) }, mode: "queue" },
+  Effect.fn("Mobile.enqueue")(
+    ({ commands }: { readonly commands: ReadonlyArray<Replica.Command> }) =>
+      Sync.enqueue(commands).pipe(
+        Effect.match({
+          onFailure: () => Message.SyncFailed(),
+          onSuccess: () => Message.Enqueued(),
+        }),
+      ),
+  ),
+)
+
+const Synced = Schema.Struct({
+  tasks: Schema.Array(Task),
+  notes: Schema.Array(Note),
+})
+
 const Model = Schema.Struct({
   store: Domain.Store,
   loaded: Schema.Boolean,
@@ -84,6 +118,10 @@ const Model = Schema.Struct({
   failedNonVoice: Schema.Boolean,
   reloadingVoice: Schema.Boolean,
   captureRetry: Schema.Number,
+  /** The signed-in Workspace client; undefined until asked, null when signed out. */
+  account: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The synced lists, once the phone has them from its cache or the cloud. */
+  sync: Schema.NullOr(Synced),
 })
 type Model = typeof Model.Type
 
@@ -91,6 +129,14 @@ const Snooze = Schema.Literals(["hour", "tonight", "tomorrow"])
 
 export const Message = UiSchema.TaggedEnum({
   Loaded: { json: Schema.String },
+  Account: { clientId: Schema.NullOr(Schema.String) },
+  Synced: {
+    ...Synced.fields,
+    rejected: Schema.Number,
+    offline: Schema.Boolean,
+  },
+  Enqueued: {},
+  SyncFailed: {},
   Saved: { saveId: Schema.Number },
   SaveFailed: { saveId: Schema.Number, reason: Schema.String },
   CaptureAckFailed: { saveId: Schema.Number, reason: Schema.String },
@@ -167,15 +213,69 @@ const changed = (
 
 type UpdateContext = Update<Model, typeof Message.Type, never, {}>
 
+/**
+ * Saves a local change and sends it: the planned commands carry it to the
+ * cloud, and the next synced view confirms or corrects it.
+ */
 const commit = (
   $: UpdateContext,
   store: Domain.Store,
   voice?: Domain.VoiceReference,
+  base?: Domain.Store,
 ) => {
   if (!$.model.loaded) return $.model
+  const plan =
+    $.model.sync === null
+      ? { commands: [], tooLong: [] }
+      : Replica.plan($.model.sync.tasks, $.model.sync.notes, store, base)
+  if (plan.tooLong.length > 0)
+    return $.evolve({
+      error: "Not saved: notes sync up to 16,000 characters.",
+    })
   const { next, save } = changed($.model, store, voice)
-  return $.evolve(next).run(save)
+  const evolved = $.evolve(next).run(save)
+  return plan.commands.length === 0
+    ? evolved
+    : evolved.run(Enqueue.make({ commands: plan.commands }))
 }
+type Next = ReturnType<UpdateContext["evolve"]>
+const runAll = (
+  next: Next,
+  commands: ReadonlyArray<Command.Command<typeof Message.Type>>,
+) => commands.reduce((current: Next, command) => current.run(command), next)
+
+/**
+ * Writes the synced lists into the phone's store: `current` is what
+ * store.json holds now, and `local`, when given, has phone changes to send
+ * first, which are planned against the synced lists.
+ */
+const reconcile = (
+  $: UpdateContext,
+  patch: Partial<Model>,
+  sync: typeof Synced.Type | null,
+  current: Domain.Store,
+  local: Domain.Store | undefined,
+  commands: ReadonlyArray<Command.Command<typeof Message.Type>> = [],
+) => {
+  const model: Model = { ...$.model, ...patch, store: current }
+  if (sync === null) return runAll($.evolve(model), commands)
+  const plan =
+    local === undefined
+      ? []
+      : Replica.plan(sync.tasks, sync.notes, local).commands
+  const sends = plan.length === 0 ? [] : [Enqueue.make({ commands: plan })]
+  const store = Replica.project(sync.tasks, sync.notes, current)
+  if (encodeStore(store) === encodeStore(current))
+    return runAll($.evolve(model), [...commands, ...sends])
+  const { next, save } = changed(model, store)
+  return runAll($.evolve(next), [...commands, ...sends, save])
+}
+
+const edit = (
+  $: UpdateContext,
+  store: Domain.Store,
+  voice?: Domain.VoiceReference,
+) => commit($, store, voice, $.model.store)
 
 export const ChadMobile = component({
   name: "ChadMobile",
@@ -194,7 +294,28 @@ export const ChadMobile = component({
     failedNonVoice: false,
     reloadingVoice: false,
     captureRetry: 0,
+    sync: null,
   }),
+  subscriptions: ($) =>
+    typeof $.model.account === "string"
+      ? [
+          Subscription.make("sync", $.model.account, (actorId) =>
+            Sync.connect(actorId).pipe(
+              Stream.map((view) => Message.Synced(view)),
+              // Sync never takes the app down: the phone keeps working
+              // locally, reports the problem and reconnects.
+              Stream.catchCause(() =>
+                Stream.concat(
+                  Stream.make(Message.SyncFailed()),
+                  Stream.fail("retry" as const),
+                ),
+              ),
+              Stream.retry(Schedule.spaced(Sync.pollMillis * 2)),
+              Stream.catchCause(() => Stream.empty),
+            ),
+          ),
+        ]
+      : [],
   update: {
     Loaded: ($, { json }) => {
       if ($.model.savedSeq !== $.model.saveSeq) return $.model
@@ -205,10 +326,43 @@ export const ChadMobile = component({
             error:
               "The saved data could not be read. Changes are blocked. Nothing will be overwritten.",
           }),
-        onSome: (store) =>
-          $.evolve({ store, loaded: true, now: Date.now(), error: "" }),
+        // Swift changes store.json while the app is closed, such as a
+        // lock-screen Done; those changes sync like any other.
+        onSome: (file) =>
+          reconcile(
+            $,
+            { loaded: true, now: Date.now(), error: "" },
+            $.model.sync,
+            file,
+            file,
+            $.model.account === undefined ? [LoadAccount.make()] : [],
+          ),
       })
     },
+    Account: ($, { clientId }) => $.evolve({ account: clientId }),
+    Synced: ($, { tasks, notes, rejected }) => {
+      const patch = {
+        sync: { tasks, notes },
+        ...(rejected > 0 && {
+          error:
+            "A change did not sync because it changed on the web first. The phone shows the web version.",
+        }),
+      }
+      if (!$.model.loaded) return $.evolve(patch)
+      // The first view sends what changed on the phone before sync ran.
+      return reconcile(
+        $,
+        patch,
+        { tasks, notes },
+        $.model.store,
+        $.model.sync === null ? $.model.store : undefined,
+      )
+    },
+    Enqueued: ($) => $.model,
+    SyncFailed: ($) =>
+      $.evolve({
+        error: "Sync is not working right now. Changes stay on this phone.",
+      }),
     Saved: ($, { saveId }) =>
       $.evolve({
         savedSeq: Math.max($.model.savedSeq, saveId),
@@ -282,26 +436,26 @@ export const ChadMobile = component({
           })
         : $.evolve({ reloadingVoice: false }),
     Add: ($, { id, title, slot }) =>
-      commit($, Domain.add($.model.store, id, title, slot, Date.now())),
+      edit($, Domain.add($.model.store, id, title, slot, Date.now())),
     VoiceReminder: ($, { id, title, slot }) =>
-      commit(
+      edit(
         $,
         Domain.captureReminder($.model.store, id, title, slot, Date.now()),
         { id, kind: "reminder" },
       ),
     Toggle: ($, { id }) =>
-      commit($, Domain.toggleDone($.model.store, id, Date.now())),
-    Delete: ($, { id }) => commit($, Domain.remove($.model.store, id)),
+      edit($, Domain.toggleDone($.model.store, id, Date.now())),
+    Delete: ($, { id }) => edit($, Domain.remove($.model.store, id)),
     Snooze: ($, { id, until }) => {
       const now = Date.now()
       const due =
         until === "hour" ? now + 3_600_000 : Domain.slotTime(until, now)
-      return commit($, Domain.reschedule($.model.store, id, due))
+      return edit($, Domain.reschedule($.model.store, id, due))
     },
     Rename: ($, { id, title }) =>
-      commit($, Domain.rename($.model.store, id, title)),
+      edit($, Domain.rename($.model.store, id, title)),
     Update: ($, { id, title, due, repeat }) =>
-      commit(
+      edit(
         $,
         Domain.update($.model.store, id, {
           title,
@@ -310,15 +464,14 @@ export const ChadMobile = component({
         }),
       ),
     NoteFromReminder: ($, { id, noteId }) =>
-      commit($, Domain.noteFromItem($.model.store, id, noteId, Date.now())),
+      edit($, Domain.noteFromItem($.model.store, id, noteId, Date.now())),
     AddNote: ($, { id }) =>
-      commit($, Domain.addNote($.model.store, id, Date.now())),
+      edit($, Domain.addNote($.model.store, id, Date.now())),
     CaptureNote: ($, { id, title, body }) =>
-      commit(
-        $,
-        Domain.captureNote($.model.store, id, title, body, Date.now()),
-        { id, kind: "note" },
-      ),
+      edit($, Domain.captureNote($.model.store, id, title, body, Date.now()), {
+        id,
+        kind: "note",
+      }),
     AppendVoiceNote: ($, { id, noteId, expectedTitle, expectedBody, body }) => {
       if (!$.model.loaded) return $.model
       const result = Domain.appendVoiceNote(
@@ -326,7 +479,7 @@ export const ChadMobile = component({
         { id, noteId, expectedTitle, expectedBody, text: body },
         Date.now(),
       )
-      return commit($, result.store, { id, kind: "append" })
+      return edit($, result.store, { id, kind: "append" })
     },
     EditNote: ($, { id, title, body, expectedTitle, expectedBody }) => {
       const current = $.model.store.notes.find((note) => note.id === id)
@@ -339,7 +492,7 @@ export const ChadMobile = component({
         return $.evolve({
           error: "Note changed or was deleted. Your edits were not saved.",
         })
-      return commit(
+      return edit(
         $,
         Domain.editNote($.model.store, id, title, body, Date.now()),
       )
@@ -350,15 +503,12 @@ export const ChadMobile = component({
         if (note === undefined || note.title !== "" || note.body !== "")
           return $.model
       }
-      return commit($, Domain.removeNote($.model.store, id))
+      return edit($, Domain.removeNote($.model.store, id))
     },
     RemindFromNote: ($, { id, noteId, slot }) =>
-      commit(
-        $,
-        Domain.itemFromNote($.model.store, noteId, id, slot, Date.now()),
-      ),
+      edit($, Domain.itemFromNote($.model.store, noteId, id, slot, Date.now())),
     Link: ($, { id, noteId }) =>
-      commit($, Domain.link($.model.store, id, noteId ?? null)),
+      edit($, Domain.link($.model.store, id, noteId ?? null)),
   },
   view: (
     h,

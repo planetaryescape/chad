@@ -49,6 +49,7 @@ targets:
               - chad-recordings
         ChadRecordingCloudURL: ${CHAD_RECORDING_CLOUD_URL}
         ChadRecordingApprovalURL: ${CHAD_RECORDING_APPROVAL_URL}
+        ChadWorkspaceURL: ${CHAD_WORKSPACE_URL}
         SentryDSN: ${CHAD_MOBILE_SENTRY_DSN}
     entitlements:
       path: build/Chad.entitlements

@@ -12,6 +12,7 @@
     "test:ios:nag-planner": "bun scripts/test-nag-planner.ts"
   },
   "dependencies": {
+    "@yielded/sync": "0.1.0-beta.5",
     "effect": "4.2.0",
     "effect-swiftui": "0.8.5"
   },

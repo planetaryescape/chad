@@ -238,3 +238,66 @@ test("stale empty editor cleanup keeps a note with saved voice text", () => {
   expect(commandsOf(explicitDelete)).toHaveLength(1)
   expect(modelOf(explicitDelete).store.notes).toHaveLength(0)
 })
+
+test("phone changes, including lock-screen ones, are sent as sync commands", () => {
+  const task = {
+    id: "walk",
+    title: "walk",
+    description: "",
+    project: null,
+    priority: 0,
+    due: null,
+    repeat: null,
+    status: "todo" as const,
+    revision: 2,
+    createdAt: 1,
+    updatedAt: 1,
+    sources: [],
+  }
+  const sent = (next: ReturnType<typeof ChadMobile.update>) =>
+    commandsOf(next).flatMap((command) =>
+      "args" in command && command.name === "Enqueue"
+        ? (
+            command.args as {
+              commands: ReadonlyArray<{ payload: { _tag?: string } }>
+            }
+          ).commands.map(({ payload }) => payload._tag ?? "capture")
+        : [],
+    )
+  const initial = modelOf(ChadMobile.init({}))
+  const loaded = modelOf(
+    ChadMobile.update(initial, Message.Loaded({ json: empty }), {}),
+  )
+  const synced = modelOf(
+    ChadMobile.update(
+      loaded,
+      Message.Synced({ tasks: [task], notes: [], rejected: 0, offline: false }),
+      {},
+    ),
+  )
+  const saved = modelOf(
+    ChadMobile.update(synced, Message.Saved({ saveId: synced.saveSeq }), {}),
+  )
+  expect(synced.store.items.map(({ id, revision }) => [id, revision])).toEqual([
+    ["walk", 2],
+  ])
+  expect(
+    sent(ChadMobile.update(synced, Message.Toggle({ id: "walk" }), {})),
+  ).toEqual(["Complete"])
+  // Swift marked it done from the lock screen while the app was closed.
+  const lockScreen = JSON.stringify({
+    items: [{ ...synced.store.items[0], doneAt: 5 }],
+    notes: [],
+  })
+  expect(
+    sent(ChadMobile.update(saved, Message.Loaded({ json: lockScreen }), {})),
+  ).toEqual(["Complete"])
+  // The same change against an older copy is stale and not sent.
+  const stale = JSON.stringify({
+    items: [{ ...synced.store.items[0], doneAt: 5, revision: 1 }],
+    notes: [],
+  })
+  expect(
+    sent(ChadMobile.update(saved, Message.Loaded({ json: stale }), {})),
+  ).toEqual([])
+})

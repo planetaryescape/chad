@@ -1,11 +1,24 @@
 # chad mobile
 
-A single-user reminders, notes and voice recording app. Reminder and note records
-stay on the phone; they do not sync with the shared Chad workspace yet.
+A single-user reminders, notes and voice recording app. Reminders and notes sync
+both ways with the shared Chad workspace on Cloudflare, the same tasks and notes
+the web board, MCP and agents see. Original audio has a separate opt-in private
+backup path, described below.
 
-Cloudflare stores the shared Chad workspace, but phone-to-cloud sync is not wired
-up. It is not yet a backup of this phone's reminders and notes. Original audio
-has a separate opt-in private backup path, described below.
+Sync uses two Yielded Sync sources served by the cloud Worker, `/api/sync/tasks`
+and `/api/sync/notes` (see `cloud/src/sync/`). `src/sync.ts` polls them and keeps
+an offline journal under Application Support/sync, so edits made offline are sent
+on the next successful poll. `src/replica.ts` turns `store.json` changes, including
+lock-screen and Siri edits made by Swift, into commands, and writes synced lists
+back into `store.json`. An edit to a copy that another device changed first is
+rejected and the phone keeps the server's version. `src/contract.ts` mirrors
+`cloud/src/sync/Contract.ts`; change both together.
+
+The phone authenticates with a normal Workspace client credential kept in the
+Keychain. Swift adds it to each request, so TypeScript never sees it. Set
+`CHAD_WORKSPACE_URL` when generating the project. Debug builds read
+`CHAD_WORKSPACE_CLIENT_ID` and `CHAD_WORKSPACE_TOKEN` from the launch environment
+into the Keychain; release builds have no sign-in screen yet.
 
 - `src/` is state, rules and what each screen shows, in TypeScript with Effect SwiftUI.
 - `ios/` is what only Swift can do: the screens (modelled on Reminders and Notes), the storage file and the nagging notifications.
@@ -85,7 +98,8 @@ Capture without opening the app first: "New Reminder" and "Remind Me" are availa
 Text captures keep stable IDs in a local inbox until the reminder is written and
 verified on disk. Restarting between save and acknowledgement replays the same ID
 without creating a second reminder. A failed inbox write fails the capture
-instead of reporting success. This does not enable cloud sync.
+instead of reporting success. Sync picks the reminder up from `store.json` once
+it is written there.
 
 Run `bun run check` for the TypeScript state tests and `bun run test:ios` on a Mac
 for capture-inbox persistence, acknowledgement failure and legacy migration tests.
@@ -101,7 +115,9 @@ types), `ios/LocalEnvelope.swift` (codec and validation),
 use it yet: `App.swift`, `StoreBridge`, `src/app.ts`, `Notes.swift` and
 `Capture.swift` still read and write `store.json` through the existing paths. Do
 not wire only some of those writers. The eventual cutover must move every writer
-in one change so there is one local authority.
+in one change so there is one local authority. Cloud sync does not use this core
+either: it reads and writes `store.json` and tracks each item's server revision
+there.
 
 The core owns one envelope file containing the canonical store, per-record
 versions, committed mutation receipts, sync acknowledgements and unresolved

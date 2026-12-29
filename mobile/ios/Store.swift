@@ -107,6 +107,7 @@ enum StoreFile {
             if let repeats = item["repeat"] as? String, let due = item["due"] as? Double {
                 var copy = item
                 copy["id"] = UUID().uuidString
+                copy.removeValue(forKey: "revision")
                 copy["repeat"] = NSNull()
                 copy["doneAt"] = millis
                 items.append(copy)

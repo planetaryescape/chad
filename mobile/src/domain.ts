@@ -11,6 +11,8 @@ export const Item = Schema.Struct({
   doneAt: Schema.NullOr(Schema.Number),
   createdAt: Schema.Number,
   noteId: Schema.NullOr(Schema.String),
+  /** The synced task revision this copy came from; absent until it syncs. */
+  revision: Schema.optionalKey(Schema.Number),
 })
 export type Item = typeof Item.Type
 
@@ -20,6 +22,8 @@ export const Note = Schema.Struct({
   body: Schema.String,
   updatedAt: Schema.Number,
   lastVoiceCaptureId: Schema.optionalKey(Schema.String),
+  /** The synced note revision this copy came from; absent until it syncs. */
+  revision: Schema.optionalKey(Schema.Number),
 })
 export type Note = typeof Note.Type
 
@@ -202,11 +206,12 @@ export const toggleDone = (store: Store, id: string, now: number): Store => {
     ...current,
     due: advance(item.due!, item.repeat!, now),
   }))
+  const { revision: _, ...copy } = item
   return {
     ...rolled,
     items: [
       ...rolled.items,
-      { ...item, id: newId(now), repeat: null, doneAt: now },
+      { ...copy, id: newId(now), repeat: null, doneAt: now },
     ],
   }
 }

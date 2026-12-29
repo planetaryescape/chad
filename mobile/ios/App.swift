@@ -14,7 +14,10 @@ struct ChadApp: App {
     }
 
     @MainActor private static let registrations = [Root.registration, StoreBridge.registration]
-    @MainActor private static let services = [StoreBridge.saveService, StoreBridge.ackService, StoreBridge.readService]
+    @MainActor private static let services = [
+        StoreBridge.saveService, StoreBridge.ackService, StoreBridge.readService,
+        SyncBridge.requestService, SyncBridge.fileService, SyncBridge.accountService,
+    ]
 
     var body: some Scene {
         WindowGroup {
@@ -34,6 +37,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         Telemetry.start()
+        #if DEBUG
+        WorkspaceKeychain.seedFromEnvironment()
+        #endif
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.setNotificationCategories([Nags.category])
