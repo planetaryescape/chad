@@ -1,0 +1,1 @@
+CREATE INDEX `persistence_notices_connector_page` ON `persistence_notices` (`workspace_id`,`connection_id`,`phase`,`scope_kind`,`scope_owner`,`key`);

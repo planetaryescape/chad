@@ -433,6 +433,26 @@ it("limits connector clients to intake, resume state and delivery for their assi
   expect(await pending.json()).toMatchObject({
     items: [{ key: "answer", delivery: { _tag: "Pending" } }],
   })
+  const deliveryList = {
+    owner: connectionOwner,
+    connectionId: "discord",
+    phase: "Pending",
+    limit: 10,
+  }
+  expect(
+    await (
+      await send("/api/persistence/notices/deliveries", deliveryList, connector)
+    ).json(),
+  ).toMatchObject({ items: [{ scope, key: "answer" }], next: null })
+  expect(
+    (
+      await send(
+        "/api/persistence/notices/deliveries",
+        { ...deliveryList, connectionId: "other-discord" },
+        connector,
+      )
+    ).status,
+  ).toBe(403)
   const reservation = {
     ...noticeAddress,
     generation: 1,

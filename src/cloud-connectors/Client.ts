@@ -127,60 +127,60 @@ export class Client extends Context.Service<
   }
 >()("chad/cloud-connectors/Client") {}
 
+export const makeRequest = Effect.fnUntraced(function* (
+  config: Config | ScopedConfig,
+) {
+  const http = yield* HttpClient.HttpClient
+  const identity =
+    "clientId" in config
+      ? { header: "x-chad-client-id", id: config.clientId }
+      : { header: "x-chad-machine-id", id: config.machineId }
+  return Effect.fnUntraced(
+    function* <A>(path: string, schema: Schema.Codec<A>, body: unknown) {
+      const parsed = yield* Schema.decodeUnknownEffect(Schema.Json)(body).pipe(
+        Effect.mapError(() => new ConnectorError({ reason: "InvalidInput" })),
+      )
+      const response = yield* http
+        .execute(
+          HttpClientRequest.post(config.url + path).pipe(
+            HttpClientRequest.bearerToken(Redacted.value(config.token)),
+            HttpClientRequest.setHeader(identity.header, identity.id),
+            HttpClientRequest.bodyJsonUnsafe(parsed),
+          ),
+        )
+        .pipe(
+          Effect.mapError(() => new ConnectorError({ reason: "Transport" })),
+        )
+      if (response.status < 200 || response.status >= 300)
+        return yield* new ConnectorError({
+          reason: "Rejected",
+          status: response.status,
+        })
+      return yield* response.json.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(schema)),
+        Effect.mapError(
+          () => new ConnectorError({ reason: "InvalidResponse" }),
+        ),
+      )
+    },
+    Effect.timeoutOrElse({
+      duration: "15 seconds",
+      orElse: () => new ConnectorError({ reason: "Transport" }),
+    }),
+    Effect.provideService(
+      HttpIncomingMessage.MaxBodySize,
+      ByteSize.mebibytes(2),
+    ),
+  )
+})
+
 export const layer = (config: Config | ScopedConfig) =>
   Layer.effect(
     Client,
     Effect.gen(function* () {
-      const http = yield* HttpClient.HttpClient
-      const identity =
-        "clientId" in config
-          ? { header: "x-chad-client-id", id: config.clientId }
-          : { header: "x-chad-machine-id", id: config.machineId }
+      const post = yield* makeRequest(config)
       const connectorId =
         "clientId" in config ? config.connectorId : config.machineId
-      const post = Effect.fnUntraced(
-        function* <A>(path: string, schema: Schema.Codec<A>, body: unknown) {
-          const parsed = yield* Schema.decodeUnknownEffect(Schema.Json)(
-            body,
-          ).pipe(
-            Effect.mapError(
-              () => new ConnectorError({ reason: "InvalidInput" }),
-            ),
-          )
-          const response = yield* http
-            .execute(
-              HttpClientRequest.post(config.url + path).pipe(
-                HttpClientRequest.bearerToken(Redacted.value(config.token)),
-                HttpClientRequest.setHeader(identity.header, identity.id),
-                HttpClientRequest.bodyJsonUnsafe(parsed),
-              ),
-            )
-            .pipe(
-              Effect.mapError(
-                () => new ConnectorError({ reason: "Transport" }),
-              ),
-            )
-          if (response.status < 200 || response.status >= 300)
-            return yield* new ConnectorError({
-              reason: "Rejected",
-              status: response.status,
-            })
-          return yield* response.json.pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(schema)),
-            Effect.mapError(
-              () => new ConnectorError({ reason: "InvalidResponse" }),
-            ),
-          )
-        },
-        Effect.timeoutOrElse({
-          duration: "15 seconds",
-          orElse: () => new ConnectorError({ reason: "Transport" }),
-        }),
-        Effect.provideService(
-          HttpIncomingMessage.MaxBodySize,
-          ByteSize.kibibytes(128),
-        ),
-      )
       const owner = (workspaceId: string) => ({
         workspaceId,
         connectorId,

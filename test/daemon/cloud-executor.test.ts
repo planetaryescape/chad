@@ -43,7 +43,7 @@ import { Machine } from "../../src/executor/Machine.ts"
 import * as P from "../../src/executor/Protocol.ts"
 import * as W from "../../src/executor/Wire.ts"
 import * as Operation from "../../src/executor/Operation.ts"
-import * as RemoteNotices from "../../src/executor/Notices.ts"
+import { Notice } from "../../src/cloud-connectors/Notice.ts"
 import * as HistoryCodec from "../../src/executor/HistoryCodec.ts"
 import {
   type Authority,
@@ -293,14 +293,14 @@ const fixture = async (initiallyAvailable = true) => {
       } else if (path === "/api/persistence/notices/record-intent") {
         const input = Schema.decodeUnknownSync(
           Schema.Struct({
-            scope: RemoteNotices.Notice.fields.scope,
+            scope: Notice.fields.scope,
             key: Schema.String,
             text: Schema.String,
-            target: RemoteNotices.Notice.fields.target,
+            target: Notice.fields.target,
           }),
         )(body)
         send(
-          RemoteNotices.Notice.make({
+          Notice.make({
             ...input,
             revision: 1,
             generation: 1,
@@ -314,7 +314,7 @@ const fixture = async (initiallyAvailable = true) => {
       } else if (path === "/api/persistence/notices/reserve") {
         const input = Schema.decodeUnknownSync(
           Schema.Struct({
-            scope: RemoteNotices.Notice.fields.scope,
+            scope: Notice.fields.scope,
             key: Schema.String,
             reservationId: Schema.String,
           }),
@@ -326,14 +326,14 @@ const fixture = async (initiallyAvailable = true) => {
         const recorded = Schema.decodeUnknownSync(
           Schema.Struct({
             text: Schema.String,
-            target: RemoteNotices.Notice.fields.target,
+            target: Notice.fields.target,
           }),
         )(intent?.body)
         const dispatch = { reservationId: input.reservationId, ...recorded }
         send({
           _tag: "Granted",
           dispatch,
-          notice: RemoteNotices.Notice.make({
+          notice: Notice.make({
             scope: input.scope,
             key: input.key,
             ...recorded,
@@ -349,7 +349,7 @@ const fixture = async (initiallyAvailable = true) => {
       } else if (path === "/api/persistence/notices/acknowledge") {
         const input = Schema.decodeUnknownSync(
           Schema.Struct({
-            scope: RemoteNotices.Notice.fields.scope,
+            scope: Notice.fields.scope,
             key: Schema.String,
             reservationId: Schema.String,
             result: Schema.Literals(["Delivered", "Unknown"]),
@@ -362,11 +362,11 @@ const fixture = async (initiallyAvailable = true) => {
         const recorded = Schema.decodeUnknownSync(
           Schema.Struct({
             text: Schema.String,
-            target: RemoteNotices.Notice.fields.target,
+            target: Notice.fields.target,
           }),
         )(intent?.body)
         send(
-          RemoteNotices.Notice.make({
+          Notice.make({
             scope: input.scope,
             key: input.key,
             ...recorded,

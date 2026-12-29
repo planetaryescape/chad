@@ -13,6 +13,7 @@ import { FetchHttpClient } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { ChatThread } from "effect/chat"
 import { expect, onTestFinished, test } from "vitest"
+import { Notice } from "../../src/cloud-connectors/Notice.ts"
 import * as Notices from "../../src/executor/Notices.ts"
 import * as PluginKV from "../../src/executor/PluginKV.ts"
 import * as Timers from "../../src/executor/Timers.ts"
@@ -178,7 +179,7 @@ test("reset transport retains the current machine incarnation, rejects a foreign
 })
 
 test("cloud notice delivery never reposts after a lost acknowledgement or an inherited reservation", async () => {
-  let notice: typeof Notices.Notice.Type | undefined
+  let notice: typeof Notice.Type | undefined
   let loseAck = true
   let posts = 0
   let postGate: Effect.Effect<void> = Effect.void
@@ -199,8 +200,8 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
         Schema.Struct({
           key: Schema.String,
           text: Schema.String,
-          target: Notices.Notice.fields.target,
-          scope: Notices.Notice.fields.scope,
+          target: Notice.fields.target,
+          scope: Notice.fields.scope,
         }),
       )(raw)
       notice = {
@@ -340,8 +341,8 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
     yield* inherited.flush()
     expect(posts).toBe(2)
     expect(notice?.delivery).toMatchObject({
-      _tag: "Observed",
-      result: "Unknown",
+      _tag: "Reserved",
+      reservationId: "predecessor-reservation",
     })
     expect(JSON.stringify(cloud.requests)).not.toContain(
       "fixture-machine-token",

@@ -1,4 +1,4 @@
-import { and, eq, gt } from "drizzle-orm"
+import { and, eq, gt, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { Clock, Context, Effect, Layer, Schema } from "effect"
 import { D1Binding } from "../storage/D1.ts"
@@ -74,6 +74,17 @@ export const List = Schema.Struct({
   after: Schema.optionalKey(M.Identifier),
   limit: M.PageSize,
 })
+export const DeliveryCursor = Schema.Struct({
+  scopeKind: Schema.Literals(["Machine", "Workspace"]),
+  scopeOwner: M.Identifier,
+  key: M.Identifier,
+})
+export const DeliveryList = Schema.Struct({
+  connectionId: M.Identifier,
+  phase: Schema.Literals(["Pending", "Reserved"]),
+  after: Schema.optionalKey(DeliveryCursor),
+  limit: M.PageSize,
+})
 export const Reserve = Schema.Struct({
   ...Address.fields,
   generation: M.StoredRevision,
@@ -124,6 +135,16 @@ export class Notices extends Context.Service<
       input: Schema.Schema.Type<typeof List>,
     ) => Effect.Effect<
       { readonly items: ReadonlyArray<Notice>; readonly next: string | null },
+      M.PersistenceError
+    >
+    readonly deliveries: (
+      owner: ConnectionOwner,
+      input: typeof DeliveryList.Type,
+    ) => Effect.Effect<
+      {
+        readonly items: ReadonlyArray<Notice>
+        readonly next: typeof DeliveryCursor.Type | null
+      },
       M.PersistenceError
     >
     readonly reserve: (
@@ -392,6 +413,48 @@ export const layer = Layer.effect(
         (notice) => notice.key,
       )
     })
+    const deliveries = Effect.fn("Notices.deliveries")(function* (
+      rawOwner: ConnectionOwner,
+      raw: typeof DeliveryList.Type,
+    ) {
+      const owner = yield* M.decode(ConnectionOwner, rawOwner)
+      const input = yield* M.decode(DeliveryList, raw)
+      yield* connections.authorize(owner, input.connectionId)
+      const after = input.after
+      const rows = yield* M.query(() =>
+        db
+          .select()
+          .from(records)
+          .where(
+            and(
+              eq(records.workspaceId, owner.workspaceId),
+              eq(records.connectionId, input.connectionId),
+              eq(records.phase, input.phase),
+              after === undefined
+                ? undefined
+                : sql`(${records.scopeKind}, ${records.scopeOwner}, ${records.key})
+                    > (${after.scopeKind}, ${after.scopeOwner}, ${after.key})`,
+            ),
+          )
+          .orderBy(records.scopeKind, records.scopeOwner, records.key)
+          .limit(input.limit + 1),
+      )
+      const items = yield* Effect.forEach(rows.slice(0, input.limit), parseRow)
+      const last = rows[input.limit - 1]
+      const next =
+        rows.length > input.limit && last !== undefined
+          ? yield* M.decode(
+              DeliveryCursor,
+              {
+                scopeKind: last.scopeKind,
+                scopeOwner: last.scopeOwner,
+                key: last.key,
+              },
+              "corrupt_store",
+            )
+          : null
+      return { items, next }
+    })
     const reserve = Effect.fn("Notices.reserve")(function* (
       owner: ConnectionOwner,
       raw: Schema.Schema.Type<typeof Reserve>,
@@ -488,6 +551,7 @@ export const layer = Layer.effect(
       clear,
       get,
       list,
+      deliveries,
       reserve,
       acknowledge,
       resolve,

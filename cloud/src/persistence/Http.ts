@@ -116,6 +116,10 @@ const NoticeList = Schema.Struct({
   owner: Connections.ConnectionOwner,
   ...Notices.List.fields,
 })
+const NoticeDeliveries = Schema.Struct({
+  owner: Connections.ConnectionOwner,
+  ...Notices.DeliveryList.fields,
+})
 const NoticeReserve = Schema.Struct({
   owner: Connections.ConnectionOwner,
   ...Notices.Reserve.fields,
@@ -213,6 +217,13 @@ export const makePersistenceHandler = Effect.gen(function* () {
       ({ owner, ...input }, principal) =>
         connectionOwner(principal, owner, input.connectionId).pipe(
           Effect.andThen(notices.list(owner, input)),
+        ),
+    ),
+    "/api/persistence/notices/deliveries": command(
+      NoticeDeliveries,
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner, input.connectionId).pipe(
+          Effect.andThen(notices.deliveries(owner, input)),
         ),
     ),
     "/api/persistence/notices/reserve": command(

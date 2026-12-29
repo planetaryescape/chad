@@ -186,5 +186,13 @@ export const noticeRecords = sqliteTable(
       table.phase,
       table.key,
     ),
+    index("persistence_notices_connector_page").on(
+      table.workspaceId,
+      table.connectionId,
+      table.phase,
+      table.scopeKind,
+      table.scopeOwner,
+      table.key,
+    ),
   ],
 )

@@ -29,6 +29,104 @@ const intent = {
 } satisfies Parameters<Notices["Service"]["recordIntent"]>[1]
 const address = { scope, key: intent.key, connectionId: target.connectionId }
 
+it("discovers deliveries across executor scopes with collision-safe pagination and connection ownership", async () => {
+  let statements = 0
+  const binding: D1Database = {
+    prepare: (text) => {
+      statements += 1
+      return env.DB.prepare(text)
+    },
+    batch: <T>(queries: D1PreparedStatement[]) => env.DB.batch<T>(queries),
+    exec: (text) => env.DB.exec(text),
+    withSession: (constraint) => env.DB.withSession(constraint),
+    dump: () => env.DB.dump(),
+  }
+  const counted = Persistence.layer.pipe(
+    Layer.provide(Layer.succeed(D1Binding, binding)),
+  )
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const notices = yield* Notices
+      const connections = yield* ConnectionStore
+      yield* connections.designate(owner, { connectionId: "discord" })
+      yield* connections.designate(owner, { connectionId: "other" })
+      const scopes = [
+        { _tag: "Machine", workspaceId: "workspace", machineId: "desktop" },
+        { _tag: "Machine", workspaceId: "workspace", machineId: "laptop" },
+        scope,
+      ] as const satisfies ReadonlyArray<Notice["scope"]>
+      for (const source of scopes)
+        yield* notices.recordIntent(owner, { ...intent, scope: source })
+      yield* notices.recordIntent(owner, {
+        ...intent,
+        scope: scopes[0],
+        key: "zzz-last",
+      })
+      yield* notices.recordIntent(owner, {
+        ...intent,
+        key: "other-connection",
+        target: { ...target, connectionId: "other" },
+      })
+      const input = {
+        connectionId: "discord",
+        phase: "Pending",
+        limit: 1,
+      } as const
+      statements = 0
+      const first = yield* notices.deliveries(owner, input)
+      expect(statements).toBe(2)
+      expect(first.items.map((notice) => notice.scope)).toEqual([scopes[0]])
+      if (first.next === null) return yield* Effect.die("Missing first cursor")
+      const sameScope = yield* notices.deliveries(owner, {
+        ...input,
+        after: first.next,
+      })
+      expect(
+        sameScope.items.map((notice) => [notice.scope, notice.key]),
+      ).toEqual([[scopes[0], "zzz-last"]])
+      if (sameScope.next === null)
+        return yield* Effect.die("Missing same-scope cursor")
+      const second = yield* notices.deliveries(owner, {
+        ...input,
+        after: sameScope.next,
+      })
+      expect(second.items.map((notice) => notice.scope)).toEqual([scopes[1]])
+      if (second.next === null)
+        return yield* Effect.die("Missing second cursor")
+      const last = yield* notices.deliveries(owner, {
+        ...input,
+        after: second.next,
+      })
+      expect(last.items.map((notice) => notice.scope)).toEqual([scope])
+      expect(last.next).toBeNull()
+      statements = 0
+      const wide = yield* notices.deliveries(owner, { ...input, limit: 4 })
+      expect(wide.items.map((notice) => notice.scope)).toEqual([
+        scopes[0],
+        ...scopes,
+      ])
+      expect(wide.next).toBeNull()
+      expect(statements).toBe(2)
+      statements = 0
+      expect(
+        (yield* notices.deliveries(owner, { ...input, phase: "Reserved" }))
+          .items,
+      ).toEqual([])
+      expect(statements).toBe(2)
+      expect(
+        (yield* notices
+          .deliveries({ ...owner, connectorId: "unassigned" }, input)
+          .pipe(Effect.flip)).reason,
+      ).toBe("forbidden")
+      expect(
+        (yield* notices
+          .deliveries({ ...owner, workspaceId: "other" }, input)
+          .pipe(Effect.flip)).reason,
+      ).toBe("not_found")
+    }).pipe(Effect.provide(counted)),
+  )
+})
+
 it("persists notice conditions and permits only one reserved dispatch, preserving unknown outcomes until explicit reconciliation", async () => {
   await run(
     Effect.gen(function* () {

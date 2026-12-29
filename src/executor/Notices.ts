@@ -1,58 +1,15 @@
 import { randomUUID } from "node:crypto"
 import { Effect, Exit, Redacted, Schema, Semaphore } from "effect"
 import * as Native from "../daemon/Notices.ts"
+import { Notice, Reserved } from "../cloud-connectors/Notice.ts"
 import type { Config } from "./Config.ts"
 import { CloudError, Id } from "./Protocol.ts"
 import * as RemoteHttp from "./RemoteHttp.ts"
 
-const Revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
-const Target = Schema.Struct({
-  connectionId: Id,
-  threadId: Schema.String,
-  direct: Schema.NullOr(Schema.Boolean),
-})
-const Reservation = {
-  reservationId: Id,
-  text: Schema.String,
-  target: Target,
-}
-export const Notice = Schema.Struct({
-  scope: Schema.TaggedStruct("Machine", { workspaceId: Id, machineId: Id }),
-  key: Id,
-  revision: Revision,
-  generation: Revision,
-  holds: Schema.Boolean,
-  recordedAt: Schema.NullOr(Schema.Number),
-  lastSentAt: Schema.NullOr(Schema.Number),
-  text: Schema.String,
-  target: Target,
-  attempts: Schema.Int,
-  delivery: Schema.Union([
-    Schema.TaggedStruct("Pending", {}),
-    Schema.TaggedStruct("Suppressed", {
-      reason: Schema.Literals(["recorded", "quiet"]),
-    }),
-    Schema.TaggedStruct("Reserved", Reservation),
-    Schema.TaggedStruct("Observed", {
-      ...Reservation,
-      result: Schema.Literals(["Delivered", "NotDelivered", "Unknown"]),
-      evidence: Schema.NullOr(Id),
-    }),
-  ]),
-})
 const Page = Schema.Struct({
   items: Schema.Array(Notice),
   next: Schema.NullOr(Id),
 })
-const Reserved = Schema.Union([
-  Schema.TaggedStruct("Granted", {
-    notice: Notice,
-    dispatch: Schema.Struct(Reservation),
-  }),
-  Schema.TaggedStruct("AlreadyReserved", { notice: Notice }),
-  Schema.TaggedStruct("AlreadyObserved", { notice: Notice }),
-])
-
 export type Send = (
   destination: Native.Destination,
   notice: Native.Notice,
@@ -235,9 +192,8 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
         }
       }
       for (const connection of options.connections()) {
-        for (const notice of yield* list(connection, "Reserved")) {
-          yield* acknowledge(notice, "Unknown")
-        }
+        // A reservation may belong to a connector still sending. Never settle
+        // another dispatcher's result just because this dispatcher restarted.
         for (const notice of yield* list(connection, "Pending"))
           yield* deliver(notice)
       }

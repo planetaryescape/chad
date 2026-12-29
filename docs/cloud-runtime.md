@@ -260,8 +260,12 @@ a Delivered answer notice and no runtime restart.
 Final answers use the machine's single notice dispatcher and its delivery lock.
 Once an answer intent is durable, a lost delivery acknowledgement stays with
 that dispatcher for reconciliation instead of failing the turn. Do not create a
-second dispatcher for a turn: its reservation recovery can race an in-flight
-delivery owned by the main dispatcher.
+second dispatcher for a turn. Dispatchers settle only reservations they acquired;
+another dispatcher's reservation may still have a provider request in flight.
+A restart leaves inherited reservations intact rather than resending or guessing
+their result. The owner can reconcile a Reserved or Unknown result through
+`/api/persistence/notices/resolve` with provider evidence. A process that knows its
+send succeeded retries the acknowledgement, never the send.
 
 ## Install and validate
 
@@ -476,6 +480,18 @@ for one intake address fail closed. Expiry, rotation and revocation use the
 existing client credential lifecycle, independently of machine credentials.
 The standalone connector runtime and worker pairing for this grant are not
 implemented yet; existing combined machine operation is unchanged.
+
+The delivery module can discover existing intents across all executor and
+workspace scopes through `POST /api/persistence/notices/deliveries`. Supply the
+designated `owner`, `connectionId`, `phase` (Pending or Reserved), `limit`, and the
+returned composite `next` cursor as `after`. Scope kind, scope owner and key
+jointly identify a cursor, so matching notice keys on two machines do not hide
+either notice. Each page uses one authorization read and one indexed data read.
+The module reserves Pending intents through the existing notice store, posts
+through an injected provider, and persists Delivered or Unknown outcomes. It
+retains lost acknowledgements in memory while the process lives; a process loss
+leaves a durable reservation for explicit reconciliation. This is not yet a
+running Hetzner service, and no bot credential or responder has moved.
 
 ## Ownership and recovery
 
