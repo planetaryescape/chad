@@ -3,6 +3,82 @@ import * as T from "./TodoModel.ts"
 import { transact, WorkspaceStore } from "./WorkspaceStore.ts"
 export * from "./TodoModel.ts"
 
+/** Applies triage changes to `tasks`; the rules every task writer shares. */
+export const applyChanges = Effect.fnUntraced(function* (
+  tasks: ReadonlyArray<T.Todo>,
+  changes: ReadonlyArray<T.Change>,
+  now: number,
+) {
+  const updated = new Map<string, T.Todo>()
+  for (const change of changes) {
+    const task = tasks.find((entry) => entry.id === change.id)
+    if (task === undefined)
+      return yield* new T.TodoError({ reason: "not_found" })
+    if (task.revision !== change.expectedRevision)
+      return yield* new T.TodoError({ reason: "conflict" })
+    const closed = task.status === "done" || task.status === "cancelled"
+    if (closed !== (change._tag === "Reopen"))
+      return yield* new T.TodoError({ reason: "invalid_transition" })
+    if (task.revision === Number.MAX_SAFE_INTEGER)
+      return yield* new T.TodoError({ reason: "capacity" })
+    const base = {
+      ...task,
+      revision: task.revision + 1,
+      updatedAt: now,
+    }
+    switch (change._tag) {
+      case "Edit":
+        updated.set(task.id, {
+          ...base,
+          title: change.title,
+          description: change.description,
+          project: change.project,
+          priority: change.priority,
+          due: change.due === undefined ? task.due : change.due,
+          repeat: change.repeat === undefined ? task.repeat : change.repeat,
+        })
+        break
+      case "SetStatus":
+        updated.set(task.id, { ...base, status: change.status })
+        break
+      case "Complete":
+        updated.set(task.id, { ...base, status: "done" })
+        break
+      case "Cancel":
+        updated.set(task.id, { ...base, status: "cancelled" })
+        break
+      case "Reopen":
+        updated.set(task.id, { ...base, status: "todo" })
+        break
+    }
+  }
+  return {
+    updated: [...updated.values()],
+    tasks: tasks.map((task) => updated.get(task.id) ?? task),
+  }
+})
+
+/** Builds a new task, failing with conflict when its ID is taken. */
+export const addTask = Effect.fnUntraced(function* (
+  tasks: ReadonlyArray<T.Todo>,
+  content: Omit<T.Capture, "authoredBy" | "handoff">,
+  now: number,
+) {
+  if (tasks.some((task) => task.id === content.id))
+    return yield* new T.TodoError({ reason: "conflict" })
+  const { sources, due, repeat, ...rest } = content
+  return {
+    ...rest,
+    due: due ?? null,
+    repeat: repeat ?? null,
+    sources: sources ?? [],
+    status: "todo",
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  } satisfies T.Todo
+})
+
 export class Todos extends Context.Service<
   Todos,
   {
@@ -41,58 +117,12 @@ export class Todos extends Context.Service<
           store,
           Effect.fnUntraced(function* (state) {
             const now = DateTime.toEpochMillis(yield* DateTime.now)
-            const updated = new Map<string, T.Todo>()
-            for (const change of parsed.changes) {
-              const task = state.tasks.find((entry) => entry.id === change.id)
-              if (task === undefined)
-                return yield* new T.TodoError({ reason: "not_found" })
-              if (task.revision !== change.expectedRevision)
-                return yield* new T.TodoError({ reason: "conflict" })
-              const closed =
-                task.status === "done" || task.status === "cancelled"
-              if (closed !== (change._tag === "Reopen"))
-                return yield* new T.TodoError({ reason: "invalid_transition" })
-              if (task.revision === Number.MAX_SAFE_INTEGER)
-                return yield* new T.TodoError({ reason: "capacity" })
-              const base = {
-                ...task,
-                revision: task.revision + 1,
-                updatedAt: now,
-              }
-              switch (change._tag) {
-                case "Edit":
-                  updated.set(task.id, {
-                    ...base,
-                    title: change.title,
-                    description: change.description,
-                    project: change.project,
-                    priority: change.priority,
-                    due: change.due === undefined ? task.due : change.due,
-                    repeat:
-                      change.repeat === undefined ? task.repeat : change.repeat,
-                  })
-                  break
-                case "SetStatus":
-                  updated.set(task.id, { ...base, status: change.status })
-                  break
-                case "Complete":
-                  updated.set(task.id, { ...base, status: "done" })
-                  break
-                case "Cancel":
-                  updated.set(task.id, { ...base, status: "cancelled" })
-                  break
-                case "Reopen":
-                  updated.set(task.id, { ...base, status: "todo" })
-                  break
-              }
-            }
-            return {
-              value: [...updated.values()],
-              state: {
-                ...state,
-                tasks: state.tasks.map((task) => updated.get(task.id) ?? task),
-              },
-            }
+            const { updated, tasks } = yield* applyChanges(
+              state.tasks,
+              parsed.changes,
+              now,
+            )
+            return { value: updated, state: { ...state, tasks } }
           }),
           store.readRows(
             parsed.changes.map((change) => change.id),
@@ -115,19 +145,11 @@ export class Todos extends Context.Service<
           return yield* transact(
             store,
             Effect.fnUntraced(function* (state) {
-              if (state.tasks.some((task) => task.id === parsed.id))
-                return yield* new T.TodoError({ reason: "conflict" })
-              const now = DateTime.toEpochMillis(yield* DateTime.now)
-              const task: T.Todo = {
-                ...content,
-                due: content.due ?? null,
-                repeat: content.repeat ?? null,
-                sources: parsed.sources ?? [],
-                status: "todo",
-                revision: 1,
-                createdAt: now,
-                updatedAt: now,
-              }
+              const task = yield* addTask(
+                state.tasks,
+                content,
+                DateTime.toEpochMillis(yield* DateTime.now),
+              )
               return {
                 value: task,
                 state: { ...state, tasks: [...state.tasks, task] },

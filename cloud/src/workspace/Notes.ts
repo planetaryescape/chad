@@ -3,6 +3,52 @@ import * as N from "./Note.ts"
 import { transact, WorkspaceStore } from "./WorkspaceStore.ts"
 export { Snapshot } from "./Note.ts"
 
+/** Builds a new active note, failing with conflict when its ID is taken. */
+export const addNote = Effect.fnUntraced(function* (
+  notes: ReadonlyArray<N.Note>,
+  content: Omit<N.Capture, "authoredBy" | "handoff">,
+  now: number,
+) {
+  if (notes.some((note) => note.id === content.id))
+    return yield* new N.NoteError({ reason: "conflict" })
+  return {
+    ...content,
+    state: "active",
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  } satisfies N.Note
+})
+
+/** Applies one revision-guarded change; the rules every note writer shares. */
+export const changeNote = Effect.fnUntraced(function* (
+  notes: ReadonlyArray<N.Note>,
+  change: N.Change,
+  now: number,
+) {
+  const note = notes.find((entry) => entry.id === change.id)
+  if (note === undefined) return yield* new N.NoteError({ reason: "not_found" })
+  if (note.revision !== change.expectedRevision)
+    return yield* new N.NoteError({ reason: "conflict" })
+  if (note.revision === Number.MAX_SAFE_INTEGER)
+    return yield* new N.NoteError({ reason: "capacity" })
+  const state = change._tag === "Archive" ? "archived" : "active"
+  if (change._tag !== "Edit" && note.state === state)
+    return yield* new N.NoteError({ reason: "invalid_transition" })
+  const updated: N.Note = {
+    ...note,
+    ...(change._tag === "Edit"
+      ? { title: change.title, body: change.body, project: change.project }
+      : { state }),
+    revision: note.revision + 1,
+    updatedAt: now,
+  }
+  return {
+    note: updated,
+    notes: notes.map((entry) => (entry.id === note.id ? updated : entry)),
+  }
+})
+
 export class Notes extends Context.Service<
   Notes,
   {
@@ -24,53 +70,26 @@ export class Notes extends Context.Service<
         ).pipe(
           Effect.mapError(() => new N.NoteError({ reason: "invalid_input" })),
         )
-      const find = (notes: ReadonlyArray<N.Note>, id: string) => {
-        const note = notes.find((entry) => entry.id === id)
-        return note === undefined
-          ? Effect.fail(new N.NoteError({ reason: "not_found" }))
-          : Effect.succeed(note)
-      }
-      const update = Effect.fnUntraced(function* (
-        input: N.Target,
-        change: (note: N.Note) => Effect.Effect<N.Note, N.NoteError>,
-      ) {
+      const update = Effect.fnUntraced(function* (change: N.Change) {
         return yield* transact(
           store,
           Effect.fnUntraced(function* (state) {
-            const note = yield* find(state.notes, input.id)
-            if (note.revision !== input.expectedRevision)
-              return yield* new N.NoteError({ reason: "conflict" })
-            if (note.revision === Number.MAX_SAFE_INTEGER)
-              return yield* new N.NoteError({ reason: "capacity" })
-            const changed = yield* change(note)
-            const updated = {
-              ...changed,
-              revision: note.revision + 1,
-              updatedAt: DateTime.toEpochMillis(yield* DateTime.now),
-            }
-            return {
-              value: updated,
-              state: {
-                ...state,
-                notes: state.notes.map((entry) =>
-                  entry.id === note.id ? updated : entry,
-                ),
-              },
-            }
+            const { note, notes } = yield* changeNote(
+              state.notes,
+              change,
+              DateTime.toEpochMillis(yield* DateTime.now),
+            )
+            return { value: note, state: { ...state, notes } }
           }),
-          store.readRows([], [input.id]),
+          store.readRows([], [change.id]),
         ).pipe(
           Effect.mapError((error) => new N.NoteError({ reason: error.reason })),
         )
       })
-      const setState = (state: typeof N.State.Type) =>
+      const setState = (tag: "Archive" | "Restore") =>
         Effect.fnUntraced(function* (input: N.Target) {
           const parsed = yield* parse(N.Target, input)
-          return yield* update(parsed, (note) =>
-            note.state === state
-              ? Effect.fail(new N.NoteError({ reason: "invalid_transition" }))
-              : Effect.succeed({ ...note, state }),
-          )
+          return yield* update({ ...parsed, _tag: tag })
         })
       return Notes.of({
         capture: Effect.fn("Notes.capture")(function* (input) {
@@ -79,16 +98,11 @@ export class Notes extends Context.Service<
           return yield* transact(
             store,
             Effect.fnUntraced(function* (state) {
-              if (state.notes.some((note) => note.id === parsed.id))
-                return yield* new N.NoteError({ reason: "conflict" })
-              const now = DateTime.toEpochMillis(yield* DateTime.now)
-              const note: N.Note = {
-                ...content,
-                state: "active",
-                revision: 1,
-                createdAt: now,
-                updatedAt: now,
-              }
+              const note = yield* addNote(
+                state.notes,
+                content,
+                DateTime.toEpochMillis(yield* DateTime.now),
+              )
               return {
                 value: note,
                 state: { ...state, notes: [...state.notes, note] },
@@ -118,7 +132,10 @@ export class Notes extends Context.Service<
                 (error) => new N.NoteError({ reason: error.reason }),
               ),
             )
-          return yield* find(state.notes, parsed.id)
+          const note = state.notes.find((entry) => entry.id === parsed.id)
+          if (note === undefined)
+            return yield* new N.NoteError({ reason: "not_found" })
+          return note
         }),
         list: Effect.fn("Notes.list")(function* (input) {
           const parsed = yield* parse(N.List, input)
@@ -169,17 +186,10 @@ export class Notes extends Context.Service<
         }),
         edit: Effect.fn("Notes.edit")(function* (input) {
           const parsed = yield* parse(N.Edit, input)
-          return yield* update(parsed, (note) =>
-            Effect.succeed({
-              ...note,
-              title: parsed.title,
-              body: parsed.body,
-              project: parsed.project,
-            }),
-          )
+          return yield* update({ ...parsed, _tag: "Edit" })
         }),
-        archive: setState("archived"),
-        restore: setState("active"),
+        archive: setState("Archive"),
+        restore: setState("Restore"),
       })
     }),
   )

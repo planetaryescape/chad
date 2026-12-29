@@ -46,6 +46,12 @@ export const Target = Schema.Struct({
 export type Target = typeof Target.Type
 export const Edit = Schema.Struct({ ...Target.fields, ...content })
 export type Edit = typeof Edit.Type
+export const Change = Schema.TaggedUnion({
+  Edit: { ...Target.fields, ...content },
+  Archive: Target.fields,
+  Restore: Target.fields,
+})
+export type Change = typeof Change.Type
 export const List = Schema.Struct({
   query: Schema.optionalKey(
     Schema.String.check(Schema.isBetweenLength(1, 200), Schema.isTrimmed()),
