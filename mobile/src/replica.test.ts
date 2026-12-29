@@ -175,6 +175,10 @@ test("unsent phone entries stay on the phone until they sync", () => {
   const written = project([], [], before)
   expect(written.items.map(({ id }) => id)).toEqual(["old-phone"])
   expect(written.notes.map(({ id }) => id)).toEqual(["draft"])
+  // Tasks and notes are separate sources, so their IDs may overlap.
+  const overlapping = project([task("draft")], [note("old-phone")], before)
+  expect(overlapping.items.map(({ id }) => id)).toEqual(["draft", "old-phone"])
+  expect(overlapping.notes.map(({ id }) => id)).toEqual(["old-phone", "draft"])
   // An entry that did sync and is gone from the web is gone from the phone.
   const synced = { ...before, items: [{ ...before.items[0]!, revision: 1 }] }
   expect(project([], [], synced).items).toEqual([])

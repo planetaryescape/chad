@@ -143,7 +143,6 @@ export const project = (
   notes: ReadonlyArray<Note>,
   previous: Domain.Store,
 ): Domain.Store => {
-  const synced = new Set([...tasks, ...notes].map(({ id }) => id))
   const items = new Map(previous.items.map((item) => [item.id, item]))
   const kept = new Map(previous.notes.map((note) => [note.id, note]))
   // Entries without a revision have not reached the cloud yet; keep them.
@@ -151,7 +150,13 @@ export const project = (
     A extends { readonly id: string; readonly revision?: number },
   >(
     rows: ReadonlyArray<A>,
-  ) => rows.filter((row) => row.revision === undefined && !synced.has(row.id))
+    source: ReadonlyArray<{ readonly id: string }>,
+  ) => {
+    const synced = new Set(source.map(({ id }) => id))
+    return rows.filter(
+      (row) => row.revision === undefined && !synced.has(row.id),
+    )
+  }
   return {
     ...previous,
     items: [
@@ -167,7 +172,7 @@ export const project = (
           noteId: items.get(task.id)?.noteId ?? null,
           revision: task.revision,
         })),
-      ...unsent(previous.items),
+      ...unsent(previous.items, tasks),
     ],
     notes: [
       ...notes
@@ -183,7 +188,7 @@ export const project = (
             ...(voice === undefined ? {} : { lastVoiceCaptureId: voice }),
           }
         }),
-      ...unsent(previous.notes),
+      ...unsent(previous.notes, notes),
     ],
   }
 }
