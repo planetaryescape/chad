@@ -667,7 +667,7 @@ it("limits connector clients to intake, resume state and delivery for their assi
   ).toMatchObject({ delivery: { _tag: "Observed", result: "Unknown" } })
 })
 
-it("binds resume and delivery access to a connector tenure even when a previous identity returns", async () => {
+it("binds intake, resume and delivery to a connector tenure without duplicating messages when an identity returns", async () => {
   const firstMachine = await register("connector-a")
   await register("connector-b")
   const owner = { token: ownerToken }
@@ -685,8 +685,14 @@ it("binds resume and delivery access to a connector tenure even when a previous 
   expect(
     (
       await send(
-        "/api/persistence/connections/designate",
-        { owner: original, connectionId: "discord" },
+        "/api/connections/configure",
+        {
+          ...original,
+          connectionId: "discord",
+          targetMachineId: original.connectorId,
+          actorIds: ["owner"],
+          expectedRevision: 0,
+        },
         owner,
       )
     ).status,
@@ -721,8 +727,19 @@ it("binds resume and delivery access to a connector tenure even when a previous 
     (await send("/api/persistence/notices/record-intent", notice, owner))
       .status,
   ).toBe(200)
+  const message = {
+    workspaceId: original.workspaceId,
+    connectionId: "discord",
+    actorId: "owner",
+    threadId: "preserved-thread",
+    messageId: "before-handover",
+    text: "Preserve the original conversation",
+  }
+  const accepted = await send("/api/connections/ingest", message, old)
+  expect(accepted.status, await accepted.clone().text()).toBe(200)
+  const receipt = await accepted.json()
   const db = drizzle(env.DB)
-  // Storage simulation only: transfer stays unexposed until intake is fenced too.
+  // Storage simulation only: no owner transfer operation is exposed yet.
   for (const [connectorId, ownershipGeneration] of [
     ["connector-b", 2],
     ["connector-a", 3],
@@ -732,6 +749,17 @@ it("binds resume and delivery access to a connector tenure even when a previous 
       db.update(connectionRecords).set({ connectorId }),
     ])
     const current = { ...original, connectorId, ownershipGeneration }
+    expect((await send("/api/connections/ingest", message, old)).status).toBe(
+      403,
+    )
+    expect(
+      (
+        await send("/api/connections/ingest", message, {
+          machineId: "connector-a",
+          token: firstMachine.token,
+        })
+      ).status,
+    ).toBe(403)
     for (const actor of [original, current])
       expect(
         (
@@ -791,6 +819,19 @@ it("binds resume and delivery access to a connector tenure even when a previous 
       },
     ])
     const credential = { clientId, token: fresh.credential }
+    const replay = await send("/api/connections/ingest", message, credential)
+    expect(replay.status, await replay.clone().text()).toBe(200)
+    expect(await replay.json()).toEqual(receipt)
+    const next = await send(
+      "/api/connections/ingest",
+      {
+        ...message,
+        messageId: `after-${ownershipGeneration}`,
+      },
+      credential,
+    )
+    expect(next.status, await next.clone().text()).toBe(200)
+    expect(await next.json()).toMatchObject({ _tag: "Admitted" })
     const read = await send(
       "/api/persistence/connections/get",
       { ...address, owner: current },
@@ -814,6 +855,16 @@ it("binds resume and delivery access to a connector tenure even when a previous 
         .status,
     ).toBe(403)
   }
+  expect(
+    await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM execution_requests",
+    ).first("count"),
+  ).toBe(3)
+  expect(
+    await env.DB.prepare("SELECT machine_id FROM execution_sessions").first(
+      "machine_id",
+    ),
+  ).toBe("connector-a")
 })
 
 it("pairs a worker with owner-selected capabilities without delivering an owner key or losing collection on retry", async () => {

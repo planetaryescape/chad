@@ -509,11 +509,29 @@ mutations repeat the ownership predicate, including resume inserts/updates and
 notice reservation/acknowledgement, so a stale authorization read cannot write
 after ownership changes. Stored resumes and queued notices remain intact.
 
-This is persistence groundwork, not a usable transfer API. Intake, commands,
-timer mappings and private-pool admission still need their captured ownership
-fences before transfer can be exposed. No deployed connection generation has
-changed, and no transfer endpoint exists. Do not manually change ownership rows
-or issue later-generation credentials as a workaround.
+Intake derives ownership from the authenticated Connector grant, including its
+generation. Ambiguous grants for one connection fail closed. Machine credentials
+remain generation 1; an incoming body cannot select a later generation. The
+captured owner follows session creation and timer-target writes through to the
+private session mailbox. Admission checks ownership, connector revocation and
+the actor allowlist before replay and in the final D1 commit. A delayed old
+message cannot create a session, queue work, steer, stop or reset after ownership
+changes. Ownership is authorization context, not provider-event identity, so a
+new connector replaying an accepted message gets the original receipt rather
+than duplicate work. Existing sessions stay with their assigned executor.
+
+Legacy machine-only local commands and secret continuation stay generation 1,
+including their SQL writes; later-generation Connector command support is not
+implemented. Executor-owned plugin, reset and timer operations remain separate
+from connector authority and continue to use the session assignment. Trusted
+timer/import operations resolve the current owner; connector-originated mapping
+writes keep the captured owner instead of silently upgrading it on retry.
+
+This is handover groundwork, not a usable transfer API. The owner transfer
+operation, scoped command support, connector enrollment and standalone runtime
+remain unfinished. No deployed connection generation has changed, and no
+transfer endpoint exists. Do not manually change ownership rows or issue
+later-generation credentials as a workaround.
 
 The delivery module can discover existing intents across all executor and
 workspace scopes through `POST /api/persistence/notices/deliveries`. Supply the

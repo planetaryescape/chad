@@ -4,7 +4,10 @@ import { Context, Effect, Layer, Schema } from "effect"
 import * as P from "../execution/Protocol.ts"
 import { machines } from "../execution/Tables.ts"
 import type { Failure } from "../execution/Errors.ts"
-import { ConnectionStore } from "../persistence/ConnectionStore.ts"
+import {
+  ConnectionOwner,
+  ConnectionStore,
+} from "../persistence/ConnectionStore.ts"
 import * as M from "../persistence/Model.ts"
 import { D1Binding } from "../storage/D1.ts"
 import * as C from "./Model.ts"
@@ -32,7 +35,7 @@ export class Connections extends Context.Service<
       input: typeof PolicyReadInput.Type,
     ) => Effect.Effect<typeof C.Policy.Type | null, M.PersistenceError>
     readonly ingest: (
-      machineId: P.MachineId,
+      owner: ConnectionOwner,
       input: typeof C.Incoming.Type,
     ) => Effect.Effect<Receipt, M.PersistenceError | Failure>
   }
@@ -165,17 +168,14 @@ export const layer = Layer.effect(
       )
     })
     const ingest = Effect.fn("Connections.ingest")(function* (
-      machineId: P.MachineId,
+      rawOwner: ConnectionOwner,
       raw: typeof C.Incoming.Type,
     ) {
+      const owner = yield* M.decode(ConnectionOwner, rawOwner)
       const input = yield* M.decode(C.Incoming, raw)
-      yield* store.get(
-        { workspaceId: input.workspaceId, connectorId: machineId },
-        {
-          connectionId: input.connectionId,
-          shardId: "authorization",
-        },
-      )
+      if (owner.workspaceId !== input.workspaceId)
+        return yield* new M.PersistenceError({ reason: "forbidden" })
+      yield* store.authorize(owner, input.connectionId)
       const rows = yield* M.query(() =>
         db
           .select()
@@ -212,7 +212,7 @@ export const layer = Layer.effect(
         input.connectionId,
         input.messageId,
       ])
-      const session = yield* turns.ingress(machineId, input)
+      const session = yield* turns.ingress(owner, input)
       const imported = yield* ImportedReceipts.lookup(
         session.machineId,
         session,
@@ -221,6 +221,11 @@ export const layer = Layer.effect(
       if (imported !== null) return imported
       return yield* admission.receive(
         yield* M.decode(Receive, {
+          connector: {
+            ...owner,
+            connectionId: input.connectionId,
+            actorId: input.actorId,
+          },
           sessionId: session.sessionId,
           machineId: session.machineId,
           ...(input.command === undefined ? {} : { command: input.command }),

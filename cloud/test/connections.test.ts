@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers"
+import { drizzle } from "drizzle-orm/d1"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { expect, it } from "vitest"
 import {
@@ -21,6 +22,7 @@ import {
   Machines,
 } from "../src/execution/Services.ts"
 import * as ConnectionStore from "../src/persistence/ConnectionStore.ts"
+import { connectionOwners } from "../src/persistence/schema.ts"
 import { D1Binding } from "../src/storage/D1.ts"
 
 const ownerToken = "fixture-owner-".repeat(8)
@@ -242,6 +244,12 @@ it("routes allowlisted messages from the designated connector to a separate exec
       }
       const admission = yield* Admission
       const bareInput = {
+        connector: {
+          workspaceId: "workspace",
+          connectionId: "discord",
+          connectorId: machineId,
+          actorId: "owner",
+        },
         sessionId: initial.sessionId,
         machineId: executorId,
         requestKey: P.RequestKey.make("bare-message"),
@@ -412,6 +420,102 @@ it("routes allowlisted messages from the designated connector to a separate exec
         ),
       ),
       Effect.provideService(D1Binding, env.DB),
+      Effect.provideService(ExecutionRuntime, {
+        now: Effect.succeed(1000),
+        nextAttemptId: Effect.succeed(P.AttemptId.make("attempt")),
+      }),
+    ),
+  )
+})
+
+it("rejects a connector ownership change between intake authorization and the session or receipt commit", async () => {
+  let beforeCommit: (() => Promise<void>) | undefined
+  const binding: D1Database = {
+    prepare: (text) => env.DB.prepare(text),
+    batch: async <T>(queries: D1PreparedStatement[]) => {
+      const interrupt = beforeCommit
+      beforeCommit = undefined
+      await interrupt?.()
+      return env.DB.batch<T>(queries)
+    },
+    exec: (text) => env.DB.exec(text),
+    withSession: (constraint) => env.DB.withSession(constraint),
+    dump: () => env.DB.dump(),
+  }
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const machines = yield* Machines
+      const connections = yield* Connections.Connections
+      for (const id of [machineId, executorId])
+        yield* machines.register({
+          machineId: id,
+          name: id,
+          capabilities: [],
+          credentialHash: "fixture",
+        })
+      yield* connections.configure({
+        workspaceId: "workspace",
+        connectionId: "discord",
+        connectorId: machineId,
+        targetMachineId: executorId,
+        actorIds: ["owner"],
+        expectedRevision: 0,
+      })
+      const message = {
+        workspaceId: "workspace",
+        connectionId: "discord",
+        actorId: "owner",
+        threadId: "existing",
+        messageId: "first",
+        text: "Retain the original message",
+      }
+      const owner = { workspaceId: "workspace", connectorId: machineId }
+      const first = yield* connections.ingest(owner, message)
+      expect(first._tag).toBe("Admitted")
+      for (const threadId of ["existing", "unseen"]) {
+        yield* Effect.promise(() =>
+          drizzle(env.DB)
+            .update(connectionOwners)
+            .set({ ownershipGeneration: 1 }),
+        )
+        beforeCommit = async () => {
+          await drizzle(env.DB)
+            .update(connectionOwners)
+            .set({ ownershipGeneration: 2 })
+        }
+        const result = yield* connections
+          .ingest(owner, {
+            ...message,
+            threadId,
+            messageId: `stale-${threadId}`,
+          })
+          .pipe(Effect.result)
+        expect(beforeCommit).toBeUndefined()
+        expect(result._tag).toBe("Failure")
+        expect(
+          yield* Effect.promise(() =>
+            env.DB.prepare(
+              "SELECT COUNT(*) AS count FROM connection_receipts",
+            ).first("count"),
+          ),
+        ).toBe(1)
+        expect(
+          yield* Effect.promise(() =>
+            env.DB.prepare(
+              "SELECT COUNT(*) AS count FROM execution_sessions",
+            ).first("count"),
+          ),
+        ).toBe(1)
+      }
+    }).pipe(
+      Effect.provide(
+        Connections.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(ConnectionStore.layer, layerD1, AdmissionD1.layer),
+          ),
+        ),
+      ),
+      Effect.provideService(D1Binding, binding),
       Effect.provideService(ExecutionRuntime, {
         now: Effect.succeed(1000),
         nextAttemptId: Effect.succeed(P.AttemptId.make("attempt")),

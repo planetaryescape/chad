@@ -101,7 +101,10 @@ test("D1 timer authority restricts background scope and follows canonical reset 
       )
       expect(yield* plugin.current(machineId, target)).toBeNull()
       const session = yield* plugin.resolve(machineId, target)
-      yield* remember(machineId, target, session)
+      yield* remember(machineId, target, session, {
+        workspaceId: target.workspaceId,
+        connectorId: machineId,
+      })
       const scope = { ...target, plugin: "fixture" }
       expect(
         yield* timers.authorizeBackground(machineId, scope, [session.threadId]),
@@ -182,7 +185,10 @@ test("D1 timer authority restricts background scope and follows canonical reset 
         sessionId: P.SessionId.make("cron-imported-original-uuid"),
         threadId: P.ThreadId.make("cron-imported-original-canonical"),
       })
-      yield* remember(machineId, importedSource, originalCronSession)
+      yield* remember(machineId, importedSource, originalCronSession, {
+        workspaceId: importedSource.workspaceId,
+        connectorId: machineId,
+      })
       yield* Effect.promise(() =>
         drizzle(env.DB)
           .insert(cronJobs)

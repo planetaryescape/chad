@@ -15,7 +15,7 @@ import { executionRuntimeLive } from "../execution/Runtime.ts"
 import { sessionsD1Layer } from "../execution/SessionsD1.ts"
 import { initialSnapshot } from "../execution/Snapshot.ts"
 import { layer as connectionStoreLayer } from "../persistence/ConnectionStore.ts"
-import { ConnectionStore } from "../persistence/ConnectionStore.ts"
+import { ConnectionStore, ownedBy } from "../persistence/ConnectionStore.ts"
 import * as M from "../persistence/Model.ts"
 import { D1Binding } from "../storage/D1.ts"
 import { BackgroundScope, TimerAuthority } from "./TimerAuthority.ts"
@@ -24,7 +24,7 @@ import {
   ImportTarget,
   TimerTargetImport,
   anchor,
-  connector,
+  owner,
   lookup,
   remember,
   sourceTarget,
@@ -76,16 +76,10 @@ export const layer = Layer.effect(
       if (machine.revoked || !machine.capabilities.includes(scope.plugin)) {
         return yield* new TimerError({ reason: "Forbidden" })
       }
-      const connectorId = yield* connector(scope).pipe(
+      const connectorOwner = yield* owner(scope).pipe(
         Effect.provideService(D1Binding, binding),
       )
-      yield* connections.authorize(
-        {
-          workspaceId: scope.workspaceId,
-          connectorId,
-        },
-        scope.connectionId,
-      )
+      yield* connections.authorize(connectorOwner, scope.connectionId)
       const policies = yield* M.query(() =>
         db
           .select()
@@ -108,6 +102,7 @@ export const layer = Layer.effect(
       if (!actors.includes(scope.actorId)) {
         return yield* new TimerError({ reason: "Forbidden" })
       }
+      return connectorOwner
     }, Effect.mapError(classify))
     const target = (machineId: P.MachineId, threadId: typeof P.ThreadId.Type) =>
       lookup(machineId, threadId).pipe(
@@ -232,9 +227,12 @@ export const layer = Layer.effect(
             return yield* new TimerError({ reason: "Forbidden" })
           }
           yield* importer.check(identity, "Seed")
-          yield* authorize(machineId, { ...address, plugin })
+          const connectorOwner = yield* authorize(machineId, {
+            ...address,
+            plugin,
+          })
           const session = yield* turns.resolve(machineId, address)
-          yield* remember(machineId, address, session).pipe(
+          yield* remember(machineId, address, session, connectorOwner).pipe(
             Effect.provideService(ConnectionStore, connections),
             Effect.provideService(D1Binding, binding),
           )
@@ -364,7 +362,10 @@ export const targetImportLayer = Layer.effect(
         },
         [],
       )
-      const known = yield* anchor(entry.target).pipe(
+      const connectorOwner = yield* owner(entry.target).pipe(
+        Effect.provideService(D1Binding, binding),
+      )
+      const known = yield* anchor(entry.target, connectorOwner).pipe(
         Effect.provideService(ConnectionStore, connections),
         Effect.provideService(D1Binding, binding),
       )
@@ -378,13 +379,13 @@ export const targetImportLayer = Layer.effect(
           saved.threadId !== entry.session.threadId)
       )
         return yield* new TimerError({ reason: "OperationConflict" })
-      return entry
+      return { entry, connectorOwner }
     }, Effect.mapError(classify))
     return TimerTargetImport.of({
       prepare: (identity, entry) =>
         prepare(identity, entry).pipe(Effect.asVoid),
       apply: Effect.fn("TimerTargetImport.apply")(function* (identity, raw) {
-        const entry = yield* prepare(identity, raw)
+        const { entry, connectorOwner } = yield* prepare(identity, raw)
         let saved = yield* existing(entry.session.sessionId)
         if (saved === null) {
           yield* M.query(() =>
@@ -400,11 +401,7 @@ export const targetImportLayer = Layer.effect(
               SELECT 1 FROM execution_machines m WHERE m.machine_id=${entry.machineId}
                 AND m.revoked=0
                 AND EXISTS (SELECT 1 FROM json_each(m.capabilities) WHERE value=${entry.plugin})
-            ) AND EXISTS (
-              SELECT 1 FROM persistence_connection_owners
-              WHERE workspace_id=${entry.target.workspaceId}
-                AND connection_id=${entry.target.connectionId}
-            ) AND EXISTS (
+            ) AND ${ownedBy(connectorOwner, entry.target.connectionId)} AND EXISTS (
               SELECT 1 FROM connection_policies p WHERE p.workspace_id=${entry.target.workspaceId}
                 AND p.connection_id=${entry.target.connectionId}
                 AND EXISTS (SELECT 1 FROM json_each(p.actor_ids) WHERE value=${entry.target.actorId})
@@ -420,7 +417,12 @@ export const targetImportLayer = Layer.effect(
         ) {
           return yield* new TimerError({ reason: "OperationConflict" })
         }
-        yield* remember(entry.machineId, entry.target, saved).pipe(
+        yield* remember(
+          entry.machineId,
+          entry.target,
+          saved,
+          connectorOwner,
+        ).pipe(
           Effect.provideService(ConnectionStore, connections),
           Effect.provideService(D1Binding, binding),
         )

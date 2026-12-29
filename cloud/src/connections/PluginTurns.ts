@@ -15,7 +15,11 @@ import {
 import * as P from "../execution/Protocol.ts"
 import { Sessions } from "../execution/Services.ts"
 import * as T from "../execution/Tables.ts"
-import { ConnectionStore } from "../persistence/ConnectionStore.ts"
+import {
+  ConnectionOwner,
+  ConnectionStore,
+  ownedBy,
+} from "../persistence/ConnectionStore.ts"
 import * as M from "../persistence/Model.ts"
 import * as C from "./Model.ts"
 import { connectionPolicies } from "./schema.ts"
@@ -55,11 +59,11 @@ export class PluginTurns extends Context.Service<
       input: typeof Target.Type,
     ) => Effect.Effect<P.Session | null, Error>
     readonly ingress: (
-      machine: P.MachineId,
+      owner: ConnectionOwner,
       input: typeof Target.Type,
     ) => Effect.Effect<P.Session, Error>
     readonly gatewayCurrent: (
-      machine: P.MachineId,
+      owner: ConnectionOwner,
       input: typeof Target.Type,
     ) => Effect.Effect<P.Session | null, Error>
     readonly resolveCron: (
@@ -110,13 +114,10 @@ export const layer = Layer.effect(
       const machine = (yield* store.machine(machineId)).safe
       if (machine.revoked)
         return yield* new ExecutionError({ reason: "Forbidden" })
-      const connectorId = yield* TimerTargets.connector(input).pipe(
+      const owner = yield* TimerTargets.owner(input).pipe(
         Effect.provideService(D1Binding, binding),
       )
-      yield* connections.get(
-        { workspaceId: input.workspaceId, connectorId },
-        { connectionId: input.connectionId, shardId: "authorization" },
-      )
+      yield* connections.authorize(owner, input.connectionId)
       const policies = yield* read(() =>
         store.db
           .select()
@@ -142,6 +143,7 @@ export const layer = Layer.effect(
     })
     const locate = Effect.fn("PluginTurns.locate")(function* (
       input: typeof Target.Type,
+      owner: ConnectionOwner,
     ) {
       const target = {
         workspaceId: input.workspaceId,
@@ -167,7 +169,7 @@ export const layer = Layer.effect(
           .limit(1),
       )
       const existing = active[0]
-      const anchored = yield* TimerTargets.anchor(target).pipe(
+      const anchored = yield* TimerTargets.anchor(target, owner).pipe(
         Effect.provideService(ConnectionStore, connections),
         Effect.provideService(D1Binding, binding),
       )
@@ -207,7 +209,10 @@ export const layer = Layer.effect(
       input: typeof Target.Type,
     ) {
       yield* authorize(machineId, input)
-      const session = yield* locate(input)
+      const owner = yield* TimerTargets.owner(input).pipe(
+        Effect.provideService(D1Binding, binding),
+      )
+      const session = yield* locate(input, owner)
       if (session !== null && session.machineId !== machineId)
         return yield* new ExecutionError({ reason: "WrongMachine" })
       return session
@@ -215,6 +220,7 @@ export const layer = Layer.effect(
     const remember = Effect.fnUntraced(function* (
       input: typeof Target.Type,
       session: P.Session,
+      owner: ConnectionOwner,
     ) {
       yield* TimerTargets.remember(
         session.machineId,
@@ -225,6 +231,7 @@ export const layer = Layer.effect(
           actorId: input.actorId,
         },
         session,
+        owner,
       ).pipe(
         Effect.provideService(ConnectionStore, connections),
         Effect.provideService(D1Binding, binding),
@@ -239,6 +246,7 @@ export const layer = Layer.effect(
       machineId: P.MachineId,
       input: typeof Target.Type,
       mode: "Gateway" | "Executor",
+      owner: ConnectionOwner,
     ) {
       const policy = yield* read(() =>
         store.db
@@ -292,18 +300,14 @@ export const layer = Layer.effect(
       ])
       const sessionId = yield* M.decode(P.SessionId, `chat-session:${thread}`)
       const threadId = yield* M.decode(P.ThreadId, `chat-thread:${thread}`)
-      const connectorId = yield* TimerTargets.connector(input).pipe(
-        Effect.provideService(D1Binding, binding),
-      )
+      const connectorId = owner.connectorId
       yield* store.atomic([
         sql`INSERT INTO execution_guards (key, valid)
           VALUES (3, CASE WHEN ${executionAllowedSql} THEN 1 ELSE NULL END)`,
         sql`DELETE FROM execution_guards WHERE key = 3`,
         sql`INSERT INTO execution_guards (key, valid) VALUES (1, CASE WHEN
           EXISTS (SELECT 1 FROM execution_machines WHERE machine_id = ${targetId} AND revoked = 0)
-          AND EXISTS (SELECT 1 FROM persistence_connection_owners
-            WHERE workspace_id = ${input.workspaceId} AND connection_id = ${input.connectionId}
-              AND connector_id = ${connectorId})
+          AND ${ownedBy(owner, input.connectionId)}
           AND EXISTS (SELECT 1 FROM connection_policies, json_each(connection_policies.actor_ids)
             WHERE workspace_id = ${input.workspaceId} AND connection_id = ${input.connectionId}
               AND target_machine_id IS ${configured}
@@ -322,47 +326,51 @@ export const layer = Layer.effect(
           VALUES (${sessionId},${threadId},${targetId},${canonical(initialSnapshot())})
           ON CONFLICT DO NOTHING`,
       ])
-      const created = yield* locate(input)
+      const created = yield* locate(input, owner)
       if (created === null)
         return yield* new ExecutionStorageError({ reason: "Unavailable" })
       if (created.machineId !== targetId)
         return yield* new ExecutionError({ reason: "WrongMachine" })
-      return yield* remember(input, created)
+      return yield* remember(input, created, owner)
     }, retryConflict)
     const resolve = Effect.fn("PluginTurns.resolve")(function* (
       machineId: P.MachineId,
       input: typeof Target.Type,
     ) {
       let session = yield* current(machineId, input)
-      if (session === null) {
-        const connectorId = yield* TimerTargets.connector(input).pipe(
-          Effect.provideService(D1Binding, binding),
-        )
-        if (connectorId !== machineId)
-          return yield* new ExecutionError({ reason: "Forbidden" })
-        session = yield* createUnseen(machineId, input, "Executor")
-      }
-      return yield* remember(input, session)
-    })
-    const gatewayCurrent = Effect.fn("PluginTurns.gatewayCurrent")(function* (
-      machineId: P.MachineId,
-      input: typeof Target.Type,
-    ) {
-      yield* authorize(machineId, input)
-      const connectorId = yield* TimerTargets.connector(input).pipe(
+      const owner = yield* TimerTargets.owner(input).pipe(
         Effect.provideService(D1Binding, binding),
       )
-      if (connectorId !== machineId)
-        return yield* new ExecutionError({ reason: "Forbidden" })
-      return yield* locate(input)
+      if (session === null) {
+        if (owner.connectorId !== machineId || owner.ownershipGeneration !== 1)
+          return yield* new ExecutionError({ reason: "Forbidden" })
+        session = yield* createUnseen(machineId, input, "Executor", owner)
+      }
+      return yield* remember(input, session, owner)
     })
-    const ingress = Effect.fn("PluginTurns.ingress")(function* (
-      machineId: P.MachineId,
+    const gatewayCurrent = Effect.fn("PluginTurns.gatewayCurrent")(function* (
+      rawOwner: ConnectionOwner,
       input: typeof Target.Type,
     ) {
-      const existing = yield* gatewayCurrent(machineId, input)
-      if (existing !== null) return yield* remember(input, existing)
-      return yield* createUnseen(machineId, input, "Gateway")
+      const owner = yield* M.decode(ConnectionOwner, rawOwner)
+      if (owner.workspaceId !== input.workspaceId)
+        return yield* new ExecutionError({ reason: "Forbidden" })
+      yield* connections.authorize(owner, input.connectionId)
+      yield* authorize(yield* M.decode(P.MachineId, owner.connectorId), input)
+      return yield* locate(input, owner)
+    })
+    const ingress = Effect.fn("PluginTurns.ingress")(function* (
+      owner: ConnectionOwner,
+      input: typeof Target.Type,
+    ) {
+      const existing = yield* gatewayCurrent(owner, input)
+      if (existing !== null) return yield* remember(input, existing, owner)
+      return yield* createUnseen(
+        yield* M.decode(P.MachineId, owner.connectorId),
+        input,
+        "Gateway",
+        owner,
+      )
     })
     const resolveCron = Effect.fn("PluginTurns.resolveCron")(function* (
       machineId: P.MachineId,
@@ -390,8 +398,11 @@ export const layer = Layer.effect(
       if (jobs.length !== 1)
         return yield* new ExecutionError({ reason: "Forbidden" })
       const existing = yield* current(machineId, input)
-      if (existing !== null) return yield* remember(input, existing)
-      return yield* createUnseen(machineId, input, "Executor")
+      const owner = yield* TimerTargets.owner(input).pipe(
+        Effect.provideService(D1Binding, binding),
+      )
+      if (existing !== null) return yield* remember(input, existing, owner)
+      return yield* createUnseen(machineId, input, "Executor", owner)
     })
     const key = Effect.fnUntraced(function* (
       machineId: P.MachineId,
@@ -475,10 +486,10 @@ export const layer = Layer.effect(
     ) {
       const targetSession = yield* current(machineId, input)
       if (targetSession === null) {
-        const connectorId = yield* TimerTargets.connector(input).pipe(
+        const owner = yield* TimerTargets.owner(input).pipe(
           Effect.provideService(D1Binding, binding),
         )
-        if (connectorId !== machineId)
+        if (owner.connectorId !== machineId || owner.ownershipGeneration !== 1)
           return yield* new ExecutionError({ reason: "Forbidden" })
       }
       const requestKey = yield* key(machineId, input)

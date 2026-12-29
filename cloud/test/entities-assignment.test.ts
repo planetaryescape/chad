@@ -68,6 +68,7 @@ test("gateway and executor roles share one canonical conversation and fence a ra
         actorId: "owner",
         threadId: "racing-source",
       }
+      const owner = { workspaceId: target.workspaceId, connectorId: gatewayId }
       yield* ingress.configure({
         workspaceId: target.workspaceId,
         connectionId: target.connectionId,
@@ -80,7 +81,7 @@ test("gateway and executor roles share one canonical conversation and fence a ra
         sourceThread: `discord:${target.threadId}`,
         targetMachineId: executorId,
       })
-      const original = yield* plugin.ingress(gatewayId, target)
+      const original = yield* plugin.ingress(owner, target)
       expect(original.machineId).toBe(gatewayId)
       expect(
         yield* store
@@ -147,10 +148,10 @@ test("gateway and executor roles share one canonical conversation and fence a ra
           },
         },
       )
-      const assigned = yield* plugin.ingress(gatewayId, unseen)
+      const assigned = yield* plugin.ingress(owner, unseen)
       expect(assigned.machineId).toBe(executorId)
       expect(yield* plugin.current(executorId, unseen)).toEqual(assigned)
-      expect(yield* plugin.gatewayCurrent(gatewayId, unseen)).toEqual(assigned)
+      expect(yield* plugin.gatewayCurrent(owner, unseen)).toEqual(assigned)
       expect(
         yield* plugin.current(gatewayId, unseen).pipe(
           Effect.match({
@@ -160,19 +161,21 @@ test("gateway and executor roles share one canonical conversation and fence a ra
         ),
       ).toBe("WrongMachine")
       expect(
-        yield* plugin.gatewayCurrent(executorId, unseen).pipe(
-          Effect.match({
-            onFailure: (error) => error.reason,
-            onSuccess: () => "UnexpectedSuccess",
-          }),
-        ),
-      ).toBe("Forbidden")
+        yield* plugin
+          .gatewayCurrent({ ...owner, connectorId: executorId }, unseen)
+          .pipe(
+            Effect.match({
+              onFailure: (error) => error.reason,
+              onSuccess: () => "UnexpectedSuccess",
+            }),
+          ),
+      ).toBe("forbidden")
       const message = {
         ...unseen,
         messageId: "routed-message",
         text: "Route to assigned executor",
       }
-      const receipt = yield* ingress.ingest(gatewayId, message)
+      const receipt = yield* ingress.ingest(owner, message)
       expect(receipt._tag).toBe("Admitted")
       if (receipt._tag !== "Admitted")
         return yield* Effect.die("Missing routed admission")
@@ -236,7 +239,24 @@ test("gateway and executor roles share one canonical conversation and fence a ra
           targetMachineId: gatewayId,
         },
       )
-      expect(yield* ingress.ingest(gatewayId, message)).toEqual(receipt)
+      expect(yield* ingress.ingest(owner, message)).toEqual(receipt)
+      yield* store.atomic([
+        sql`UPDATE persistence_connection_owners SET connector_id = ${executorId}, ownership_generation = 2
+          WHERE workspace_id = ${target.workspaceId} AND connection_id = ${target.connectionId}`,
+        sql`UPDATE persistence_connection_records SET connector_id = ${executorId}
+          WHERE workspace_id = ${target.workspaceId} AND connection_id = ${target.connectionId}`,
+      ])
+      expect(yield* plugin.current(gatewayId, unseen)).toEqual(moved)
+      expect(yield* plugin.resolve(gatewayId, unseen)).toEqual(moved)
+      expect(
+        yield* ingress.ingest(
+          { ...owner, connectorId: executorId, ownershipGeneration: 2 },
+          message,
+        ),
+      ).toEqual(receipt)
+      expect(
+        (yield* plugin.gatewayCurrent(owner, unseen).pipe(Effect.flip)).reason,
+      ).toBe("forbidden")
     }).pipe(
       Effect.provide(
         Layer.mergeAll(foundation, assignments, cron, turns, connections),

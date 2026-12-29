@@ -161,7 +161,8 @@ const tagOf = (sessionId: string) => sessionId.replaceAll("-", "").slice(0, 12)
 const permission = (machineId: P.MachineId, input: typeof Target.Type) => sql`
   EXISTS (SELECT 1 FROM execution_machines WHERE machine_id = ${machineId} AND revoked = 0)
   AND EXISTS (SELECT 1 FROM persistence_connection_owners WHERE workspace_id = ${input.workspaceId}
-    AND connection_id = ${input.connectionId} AND connector_id = ${machineId})
+    AND connection_id = ${input.connectionId} AND connector_id = ${machineId}
+    AND ownership_generation = 1)
   AND EXISTS (SELECT 1 FROM connection_policies, json_each(connection_policies.actor_ids)
     WHERE workspace_id = ${input.workspaceId} AND connection_id = ${input.connectionId}
     AND json_each.value = ${input.actorId})`
@@ -240,7 +241,12 @@ export const layer = Layer.effect(
       raw: typeof Target.Type,
     ) {
       const input = yield* M.decode(Target, raw)
-      return { session: yield* authority.gatewayCurrent(machineId, input) }
+      return {
+        session: yield* authority.gatewayCurrent(
+          { workspaceId: input.workspaceId, connectorId: machineId },
+          input,
+        ),
+      }
     })
     const claim = Effect.fn("ConnectionCommands.claim")(function* (
       machineId: P.MachineId,
@@ -248,7 +254,7 @@ export const layer = Layer.effect(
     ) {
       const input = yield* M.decode(Claim, raw)
       const session = yield* authority.gatewayCurrent(
-        machineId,
+        { workspaceId: input.workspaceId, connectorId: machineId },
         targetOf(input),
       )
       const imported = yield* read(() =>
@@ -328,7 +334,10 @@ export const layer = Layer.effect(
       )
       const row = previous[0]
       if (row === undefined) {
-        yield* authority.gatewayCurrent(machineId, targetOf(input))
+        yield* authority.gatewayCurrent(
+          { workspaceId: input.workspaceId, connectorId: machineId },
+          targetOf(input),
+        )
         return yield* new ExecutionError({ reason: "RevisionConflict" })
       }
       if (
@@ -344,7 +353,7 @@ export const layer = Layer.effect(
       function* (machineId: P.MachineId, raw: typeof ContinueSecret.Type) {
         const input = yield* M.decode(ContinueSecret, raw)
         const session = yield* authority.gatewayCurrent(
-          machineId,
+          { workspaceId: input.workspaceId, connectorId: machineId },
           targetOf(input),
         )
         if (session === null) return rejected
@@ -685,7 +694,10 @@ export const secretContinuationD1Layer = Layer.effect(
       if (input.machineId !== input.connectorId)
         return yield* new ExecutionError({ reason: "WrongMachine" })
       const target = targetOf(input)
-      const current = yield* authority.gatewayCurrent(input.connectorId, target)
+      const current = yield* authority.gatewayCurrent(
+        { workspaceId: input.workspaceId, connectorId: input.connectorId },
+        target,
+      )
       if ((yield* store.machine(input.machineId)).safe.revoked)
         return yield* new ExecutionError({ reason: "Forbidden" })
       const key = {
@@ -733,21 +745,19 @@ export const secretContinuationD1Layer = Layer.effect(
         })
       }
       const reject = Effect.gen(function* () {
-        yield* read(() =>
+        const rows = yield* read(() =>
           store.db
             .insert(secretContinuations)
-            .values({
-              ...key,
-              machineId: input.machineId,
-              threadId: input.threadId,
-              actorId: input.actorId,
-              identity: fingerprint,
-              sessionId: null,
-              canonicalThreadId: input.canonicalThreadId,
-              requestKey: null,
-            })
-            .run(),
+            .select(
+              sql`SELECT ${key.workspaceId}, ${key.connectionId}, ${key.eventId},
+              ${input.machineId}, ${input.threadId}, ${input.actorId}, ${fingerprint},
+              NULL, ${input.canonicalThreadId}, NULL
+              WHERE ${permission(input.connectorId, target)}`,
+            )
+            .returning(),
         )
+        if (rows[0] === undefined)
+          return yield* new ExecutionError({ reason: "Forbidden" })
         return rejected
       })
       if (

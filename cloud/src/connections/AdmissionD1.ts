@@ -3,6 +3,7 @@ import { Effect, Layer, Schema } from "effect"
 import {
   D1ExecutionStore,
   canonical,
+  parse,
   parseJson,
   read,
   retryConflict,
@@ -10,7 +11,8 @@ import {
 import { ExecutionError } from "../execution/Errors.ts"
 import * as P from "../execution/Protocol.ts"
 import { initialSnapshot } from "../execution/Snapshot.ts"
-import { Admission, Receive, Receipt } from "./Admission.ts"
+import { ownedBy } from "../persistence/ConnectionStore.ts"
+import { Admission, Receive, Receipt, ReceiptInput } from "./Admission.ts"
 import { connectionReceipts } from "./schema.ts"
 
 export const layer = Layer.effect(
@@ -28,6 +30,23 @@ export const layer = Layer.effect(
       const payload = input.payload
       if (payload._tag !== "Message")
         return yield* new ExecutionError({ reason: "InvalidInput" })
+      const { connector, ...identity } = input
+      const permission = sql`${ownedBy(connector, connector.connectionId)}
+        AND EXISTS (SELECT 1 FROM execution_machines
+          WHERE machine_id = ${connector.connectorId} AND revoked = 0)
+        AND EXISTS (SELECT 1 FROM connection_policies, json_each(connection_policies.actor_ids)
+          WHERE workspace_id = ${connector.workspaceId} AND connection_id = ${connector.connectionId}
+            AND json_each.value = ${connector.actorId})`
+      const allowed = yield* parse(
+        Schema.Array(Schema.Struct({ allowed: Schema.Int })),
+        yield* read(() =>
+          store.db.all(
+            sql`SELECT CASE WHEN ${permission} THEN 1 ELSE 0 END AS allowed`,
+          ),
+        ),
+      )
+      if (allowed[0]?.allowed !== 1)
+        return yield* new ExecutionError({ reason: "Forbidden" })
       const replayed = yield* read(() =>
         store.db
           .select()
@@ -36,11 +55,11 @@ export const layer = Layer.effect(
           .limit(1),
       )
       if (replayed[0] !== undefined) {
-        const original = yield* parseJson(Receive, replayed[0].input)
+        const original = yield* parseJson(ReceiptInput, replayed[0].input)
         if (
-          replayed[0].input !==
+          canonical(original) !==
           canonical({
-            ...input,
+            ...identity,
             sessionId: original.sessionId,
             machineId: original.machineId,
           })
@@ -144,12 +163,12 @@ export const layer = Layer.effect(
         receipt = Receipt.cases.Admitted.make({ request })
       }
       writes.push(sql`INSERT INTO connection_receipts (request_key,input,receipt)
-      VALUES (${input.requestKey},${canonical(input)},${canonical(receipt)})`)
+      VALUES (${input.requestKey},${canonical(identity)},${canonical(receipt)})`)
       yield* store.commit(
         current,
         writes,
         undefined,
-        sql`EXISTS (SELECT 1 FROM execution_machines WHERE machine_id = ${current.machineId} AND revoked = 0)`,
+        sql`${permission} AND EXISTS (SELECT 1 FROM execution_machines WHERE machine_id = ${current.machineId} AND revoked = 0)`,
       )
       return receipt
     }, retryConflict)

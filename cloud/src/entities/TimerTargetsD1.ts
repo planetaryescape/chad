@@ -3,7 +3,10 @@ import { drizzle } from "drizzle-orm/d1"
 import { Context, Effect, Schema } from "effect"
 import * as C from "../connections/Model.ts"
 import * as P from "../execution/Protocol.ts"
-import { ConnectionStore } from "../persistence/ConnectionStore.ts"
+import {
+  ConnectionOwner,
+  ConnectionStore,
+} from "../persistence/ConnectionStore.ts"
 import * as M from "../persistence/Model.ts"
 import { connectionOwners, connectionRecords } from "../persistence/schema.ts"
 import { sessions } from "../execution/Tables.ts"
@@ -87,13 +90,17 @@ export const nativeThreadMapping = (
   } satisfies M.Payload,
 })
 
-export const connector = Effect.fn("TimerTargets.connector")(function* (
+export const owner = Effect.fn("TimerTargets.owner")(function* (
   target: Pick<typeof Target.Type, "workspaceId" | "connectionId">,
 ) {
   const db = drizzle(yield* D1Binding)
   const rows = yield* M.query(() =>
     db
-      .select()
+      .select({
+        workspaceId: connectionOwners.workspaceId,
+        connectorId: connectionOwners.connectorId,
+        ownershipGeneration: connectionOwners.ownershipGeneration,
+      })
       .from(connectionOwners)
       .where(
         and(
@@ -105,7 +112,15 @@ export const connector = Effect.fn("TimerTargets.connector")(function* (
   )
   if (rows[0] === undefined)
     return yield* new M.PersistenceError({ reason: "forbidden" })
-  return yield* M.decode(P.MachineId, rows[0].connectorId, "corrupt_store")
+  return yield* M.decode(
+    Schema.Struct({
+      ...ConnectionOwner.fields,
+      connectorId: P.MachineId,
+      ownershipGeneration: M.StoredRevision,
+    }),
+    rows[0],
+    "corrupt_store",
+  )
 })
 
 export const sourceTarget = Effect.fn("TimerTargets.sourceTarget")(function* (
@@ -213,13 +228,13 @@ export const sourceTarget = Effect.fn("TimerTargets.sourceTarget")(function* (
 
 export const anchor = Effect.fn("TimerTargets.anchor")(function* (
   target: typeof Target.Type,
+  owner: ConnectionOwner,
 ) {
   const store = yield* ConnectionStore
-  const connectorId = yield* connector(target)
-  const saved = yield* store.get(
-    { workspaceId: target.workspaceId, connectorId },
-    { connectionId: target.connectionId, shardId: originalShard(target) },
-  )
+  const saved = yield* store.get(owner, {
+    connectionId: target.connectionId,
+    shardId: originalShard(target),
+  })
   if (saved === null || saved.resume === null) return null
   if (saved.resume._tag !== "Json") {
     return yield* new M.PersistenceError({ reason: "conflict" })
@@ -238,6 +253,7 @@ export const remember = Effect.fn("TimerTargets.remember")(function* (
   machineId: P.MachineId,
   target: typeof Target.Type,
   session: P.Session,
+  owner: ConnectionOwner,
 ) {
   const store = yield* ConnectionStore
   if (session.machineId !== machineId) {
@@ -247,9 +263,7 @@ export const remember = Effect.fn("TimerTargets.remember")(function* (
     connectionId: target.connectionId,
     shardId: shard(session.threadId),
   }
-  const connectorId = yield* connector(target)
-  const owner = { workspaceId: target.workspaceId, connectorId }
-  const existing = yield* anchor(target)
+  const existing = yield* anchor(target, owner)
   if (existing !== null && existing.threadId !== session.threadId) {
     return yield* new M.PersistenceError({ reason: "conflict" })
   }

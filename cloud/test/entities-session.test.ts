@@ -204,6 +204,12 @@ test("connection receipts retain steering, stop, reset and base-session replay i
   const machineId = P.MachineId.make("receipt-machine")
   const incarnationId = P.IncarnationId.make("receipt-process")
   const sessionId = P.SessionId.make("receipt-base")
+  const connector = {
+    workspaceId: "receipt-workspace",
+    connectionId: "discord",
+    connectorId: machineId,
+    actorId: "owner",
+  }
   await withD1(
     Effect.gen(function* () {
       const machines = yield* Machines
@@ -226,9 +232,26 @@ test("connection receipts retain steering, stop, reset and base-session replay i
       })
     }),
   )
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO persistence_connection_owners (workspace_id, connection_id, connector_id) VALUES (?, ?, ?)",
+    ).bind(
+      connector.workspaceId,
+      connector.connectionId,
+      connector.connectorId,
+    ),
+    env.DB.prepare(
+      "INSERT INTO connection_policies (workspace_id, connection_id, actor_ids, revision) VALUES (?, ?, ?, 1)",
+    ).bind(
+      connector.workspaceId,
+      connector.connectionId,
+      JSON.stringify([connector.actorId]),
+    ),
+  ])
   const client = make(SELF, Redacted.make("entities-proof")).sessions(sessionId)
   const metadata = { version: 1, actorId: "owner", source: "discord" }
   const first = new Receive({
+    connector,
     machineId,
     sessionId,
     requestKey: P.RequestKey.make("receipt-first"),
@@ -346,4 +369,29 @@ test("connection receipts retain steering, stop, reset and base-session replay i
         ),
     ),
   ).toBe("RequestConflict")
+  await env.DB.exec(
+    "UPDATE persistence_connection_owners SET ownership_generation = 2",
+  )
+  expect(
+    await Effect.runPromise(
+      client.receive(
+        new Receive({
+          ...first,
+          connector: { ...connector, ownershipGeneration: 2 },
+        }),
+      ),
+    ),
+  ).toEqual(admitted)
+  expect(
+    await Effect.runPromise(
+      client
+        .receive(
+          new Receive({
+            ...first,
+            requestKey: P.RequestKey.make("stale-connector-receipt"),
+          }),
+        )
+        .pipe(Effect.flip),
+    ),
+  ).toMatchObject({ reason: "Forbidden" })
 }, 15000)

@@ -35,6 +35,7 @@ import {
 } from "../src/execution/Services.ts"
 import * as T from "../src/execution/Tables.ts"
 import * as ConnectionStore from "../src/persistence/ConnectionStore.ts"
+import { connectionOwners } from "../src/persistence/schema.ts"
 import { D1Binding } from "../src/storage/D1.ts"
 import { sourceReceipts } from "../src/import/execution-schema.ts"
 import { SELF, evictDurableObject } from "cloudflare:test"
@@ -97,6 +98,54 @@ const layer = Commands.layer.pipe(
 )
 
 it("claims local commands without arguments, refuses stale secret forms and atomically deduplicates session-bound continuation and reset-chain hooks", async () => {
+  let beforeMutation: (() => Promise<void>) | undefined
+  const statements = new WeakMap<D1PreparedStatement, D1PreparedStatement>()
+  const interrupt = async () => {
+    const operation = beforeMutation
+    beforeMutation = undefined
+    await operation?.()
+  }
+  const binding: D1Database = {
+    prepare: (text) =>
+      new Proxy(env.DB.prepare(text), {
+        get: (statement, key) => {
+          if (key !== "bind") {
+            const value = Reflect.get(statement, key, statement)
+            return typeof value === "function" ? value.bind(statement) : value
+          }
+          return (...values: unknown[]) => {
+            const original = statement.bind(...values)
+            const wrapped = new Proxy(original, {
+              get: (bound, key) => {
+                if (key === "raw")
+                  return async (...args: Parameters<typeof bound.raw>) => {
+                    if (
+                      /^insert into "connection_(command_claims|secret_continuations)"/i.test(
+                        text,
+                      )
+                    )
+                      await interrupt()
+                    return bound.raw(...args)
+                  }
+                const value = Reflect.get(bound, key, bound)
+                return typeof value === "function" ? value.bind(bound) : value
+              },
+            })
+            statements.set(wrapped, original)
+            return wrapped
+          }
+        },
+      }),
+    batch: async <T>(queries: D1PreparedStatement[]) => {
+      await interrupt()
+      return env.DB.batch<T>(
+        queries.map((query) => statements.get(query) ?? query),
+      )
+    },
+    exec: (text) => env.DB.exec(text),
+    withSession: (constraint) => env.DB.withSession(constraint),
+    dump: () => env.DB.dump(),
+  }
   await Effect.runPromise(
     Effect.gen(function* () {
       const db = drizzle(env.DB)
@@ -138,6 +187,12 @@ it("claims local commands without arguments, refuses stale secret forms and atom
         connectionId: "discord",
         threadId: "thread",
         actorId: "owner",
+      }
+      const connector = {
+        workspaceId: target.workspaceId,
+        connectionId: target.connectionId,
+        actorId: target.actorId,
+        connectorId: machineId,
       }
       const handler = yield* makeCommandsHandler
       const call = Effect.fnUntraced(function* (
@@ -302,6 +357,7 @@ it("claims local commands without arguments, refuses stale secret forms and atom
       const admission = yield* Admission
       const reset = (id: string, currentId: P.SessionId) =>
         admission.receive({
+          connector,
           machineId,
           sessionId: currentId,
           requestKey: P.RequestKey.make(id),
@@ -579,6 +635,7 @@ it("claims local commands without arguments, refuses stale secret forms and atom
         expectedRevision: foreignBase.revision,
       })
       const foreignResetInput = Receive.make({
+        connector,
         machineId,
         sessionId: foreignBase.sessionId,
         requestKey: P.RequestKey.make("foreign-reset"),
@@ -690,6 +747,44 @@ it("claims local commands without arguments, refuses stale secret forms and atom
       expect(
         (yield* call("commands/continue-secret", secret, "other")).status,
       ).toBe(403)
+      const currentSession = yield* plugins.current(machineId, target)
+      if (currentSession === null)
+        return yield* Effect.die("Missing current session")
+      const continuations = yield* Effect.promise(() =>
+        db.select().from(secretContinuations),
+      )
+      for (const kind of ["claim", "reject", "continue"] as const) {
+        yield* Effect.promise(() =>
+          db.update(connectionOwners).set({ ownershipGeneration: 1 }),
+        )
+        beforeMutation = async () => {
+          await db.update(connectionOwners).set({ ownershipGeneration: 2 })
+        }
+        const tag =
+          kind === "reject" ? "unknown-session" : currentSession.sessionId
+        const response = yield* call(
+          kind === "claim" ? "commands/claim" : "commands/continue-secret",
+          kind === "claim"
+            ? { ...target, eventId: "interaction/stale-claim", command: "safe" }
+            : {
+                ...secret,
+                eventId: `interaction/stale-${kind}`,
+                tag,
+              },
+        )
+        expect(beforeMutation).toBeUndefined()
+        expect(response.status).toBe(403)
+        expect(
+          yield* Effect.promise(() => db.select().from(secretContinuations)),
+        ).toEqual(continuations)
+        expect(
+          yield* Effect.promise(() => db.select().from(commandClaims)),
+        ).toHaveLength(1)
+        expect((yield* work()).requests).toHaveLength(0)
+      }
+      yield* Effect.promise(() =>
+        db.update(connectionOwners).set({ ownershipGeneration: 1 }),
+      )
       yield* Effect.promise(() =>
         db
           .update(connectionPolicies)
@@ -710,7 +805,7 @@ it("claims local commands without arguments, refuses stale secret forms and atom
       expect((yield* call("current", target)).status).toBe(401)
     }).pipe(
       Effect.provide(layer),
-      Effect.provideService(D1Binding, env.DB),
+      Effect.provideService(D1Binding, binding),
       Effect.provideService(ExecutionRuntime, {
         now: Effect.succeed(1000),
         nextAttemptId: Effect.succeed(P.AttemptId.make("attempt")),

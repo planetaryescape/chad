@@ -1,11 +1,22 @@
 import { Context, Effect, Schema } from "effect"
 import type { Failure } from "../execution/Errors.ts"
 import * as P from "../execution/Protocol.ts"
+import { ConnectionOwner } from "../persistence/ConnectionStore.ts"
+import { Identifier } from "../persistence/Model.ts"
 
-export const Receive = Schema.Struct({
+/** Stable provider-event identity, independent of who delivered it. */
+export const ReceiptInput = Schema.Struct({
   ...P.AdmitInput.fields,
   machineId: P.MachineId,
   command: Schema.optionalKey(Schema.Literals(["stop", "reset"])),
+})
+export const Receive = Schema.Struct({
+  ...ReceiptInput.fields,
+  connector: Schema.Struct({
+    ...ConnectionOwner.fields,
+    connectionId: Identifier,
+    actorId: Identifier,
+  }),
 }).check(Schema.makeFilter((input) => input.payload._tag === "Message"))
 export type Receive = typeof Receive.Type
 

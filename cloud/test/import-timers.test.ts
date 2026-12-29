@@ -27,7 +27,7 @@ import { timerId } from "../../src/TimerIdentity.ts"
 import { layerD1 } from "../src/execution/D1.ts"
 import { executionRuntimeLive } from "../src/execution/Runtime.ts"
 import { Machines, Sessions } from "../src/execution/Services.ts"
-import { connector, lookup } from "../src/entities/TimerTargetsD1.ts"
+import { owner, lookup } from "../src/entities/TimerTargetsD1.ts"
 import * as P from "../src/execution/Protocol.ts"
 import { layer as connectionStores } from "../src/persistence/ConnectionStore.ts"
 import {
@@ -248,7 +248,7 @@ it("imports unseen canonical target mappings and retains timer and disabled cron
       const store = yield* PluginStore
       const sessions = yield* Sessions
       for (const route of plan.timerTargets) {
-        expect(yield* connector(route.target)).toBe("gateway-1")
+        expect((yield* owner(route.target)).connectorId).toBe("gateway-1")
         expect(yield* lookup(route.machineId, route.session.threadId)).toEqual(
           route.target,
         )
