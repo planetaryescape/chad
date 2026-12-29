@@ -9,6 +9,7 @@ import "./styles/projections.css"
 import "./tasks/board.css"
 import "./notes/notes.css"
 import "./memory/memory.css"
+import "./workers/workers.css"
 
 const root = document.getElementById("root")
 

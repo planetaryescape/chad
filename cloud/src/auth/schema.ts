@@ -24,3 +24,37 @@ export const clientCredentials = sqliteTable(
     ),
   ],
 )
+
+export const workerPairs = sqliteTable(
+  "worker_pairs",
+  {
+    id: text("id").primaryKey(),
+    code: text("code").notNull().unique(),
+    machineId: text("machine_id").notNull(),
+    name: text("name").notNull(),
+    capabilities: text("capabilities").notNull(),
+    approvedCapabilities: text("approved_capabilities").notNull().default("[]"),
+    credentialHash: text("credential_hash").notNull(),
+    state: text("state").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    revision: integer("revision").notNull(),
+  },
+  (table) => [
+    check(
+      "worker_pairs_state",
+      sql`${table.state} IN ('Pending', 'Approved', 'Collected', 'Denied')`,
+    ),
+    check("worker_pairs_revision", sql`${table.revision} > 0`),
+  ],
+)
+
+export const workerPairRate = sqliteTable(
+  "worker_pair_rate",
+  {
+    id: integer("id").primaryKey(),
+    windowStartedAt: integer("window_started_at").notNull(),
+    attempts: integer("attempts").notNull(),
+    lastAttemptId: text("last_attempt_id").notNull(),
+  },
+  (table) => [check("worker_pair_rate_singleton", sql`${table.id} = 1`)],
+)

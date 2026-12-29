@@ -79,6 +79,7 @@ export const AppRoute = Route.union(
     Notes: Route.make("/notes", { search: notesSearch }),
     Memory: Route.make("/memory", { search: memorySearch }),
     Activity: Route.make("/activity"),
+    Workers: Route.make("/workers", { search: { pair: text(8) } }),
     Host: Route.make("/host"),
     Sentry: Route.make("/sentry"),
     PullRequests: Route.make("/pull-requests", { search }),
@@ -109,6 +110,8 @@ export const NotesRoute = AppRoute.subset(["Notes"])
 export type NotesRoute = typeof NotesRoute.Type
 export const MemoryRoute = AppRoute.subset(["Memory"])
 export type MemoryRoute = typeof MemoryRoute.Type
+export const WorkersRoute = AppRoute.subset(["Workers"])
+export type WorkersRoute = typeof WorkersRoute.Type
 export const PullRequestsRoute = AppRoute.subset([
   "PullRequests",
   "PullRequest",
@@ -123,6 +126,7 @@ export const sectionRoute = (section: Section) =>
     Match.when("Notes", () => AppRoute.Notes()),
     Match.when("Memory", () => AppRoute.Memory()),
     Match.when("Activity", () => AppRoute.Activity()),
+    Match.when("Workers", () => AppRoute.Workers()),
     Match.when("Host", () => AppRoute.Host()),
     Match.when("Sentry", () => AppRoute.Sentry()),
     Match.when("Pull requests", () => AppRoute.PullRequests()),
@@ -134,6 +138,7 @@ export const routeSection = (route: AppRoute): Section =>
     Notes: (): Section => "Notes",
     Memory: (): Section => "Memory",
     Activity: (): Section => "Activity",
+    Workers: (): Section => "Workers",
     Host: (): Section => "Host",
     Sentry: (): Section => "Sentry",
     PullRequests: (): Section => "Pull requests",

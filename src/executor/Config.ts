@@ -1,4 +1,5 @@
-import { Effect, Redacted, Schema } from "effect"
+import { join } from "node:path"
+import { Effect, FileSystem, Redacted, Schema } from "effect"
 import { CloudError, Id } from "./Protocol.ts"
 
 const Settings = Schema.Struct({
@@ -53,4 +54,60 @@ export const read = Effect.fn("CloudExecutor.Config.read")(function* (
     machineId: parsed.machineId,
     token: Redacted.make(parsed.token),
   } satisfies Config
+})
+
+/** Explicit environment configuration wins; a damaged enrollment never falls back to local mode. */
+export const load = Effect.fn("CloudExecutor.Config.load")(function* (
+  variables: Readonly<Record<string, string | undefined>>,
+  data: string,
+) {
+  const configured = yield* read(variables)
+  if (configured !== undefined) return configured
+  const fs = yield* FileSystem.FileSystem
+  const text = yield* fs
+    .readFileString(join(data, "state", "worker.json"))
+    .pipe(
+      Effect.catchTag("PlatformError", (error) =>
+        error.reason._tag === "NotFound"
+          ? Effect.undefined
+          : Effect.fail(error),
+      ),
+      Effect.mapError(
+        () => new CloudError({ operation: "config", reason: "RecoveryState" }),
+      ),
+    )
+  if (text === undefined) {
+    const pending = yield* fs
+      .exists(join(data, "state", "worker-pair.json"))
+      .pipe(
+        Effect.mapError(
+          () =>
+            new CloudError({ operation: "config", reason: "RecoveryState" }),
+        ),
+      )
+    if (pending)
+      return yield* new CloudError({
+        operation: "config",
+        reason: "RecoveryState",
+      })
+    return undefined
+  }
+  const saved = yield* Schema.decodeEffect(
+    Schema.fromJsonString(
+      Schema.Struct({
+        url: Schema.String,
+        machineId: Id,
+        token: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+      }),
+    ),
+  )(text).pipe(
+    Effect.mapError(
+      () => new CloudError({ operation: "config", reason: "RecoveryState" }),
+    ),
+  )
+  return yield* read({
+    CHAD_CLOUD_URL: saved.url,
+    CHAD_CLOUD_MACHINE_ID: saved.machineId,
+    CHAD_CLOUD_MACHINE_TOKEN: saved.token,
+  })
 })

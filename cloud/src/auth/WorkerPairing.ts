@@ -1,0 +1,330 @@
+import { and, eq, lte, sql } from "drizzle-orm"
+import { Clock, Context, Effect, Layer, Redacted, Schema } from "effect"
+import { D1ExecutionStore, canonical, read } from "../execution/D1Store.ts"
+import * as P from "../execution/Protocol.ts"
+import { CredentialCrypto } from "./Authentication.ts"
+import { workerPairRate, workerPairs } from "./schema.ts"
+
+export const PairId = Schema.String.check(
+  Schema.isPattern(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  ),
+)
+export const PairCode = Schema.String.check(Schema.isPattern(/^[0-9A-F]{8}$/))
+export const BeginWorkerPair = Schema.Struct({
+  id: PairId,
+  machineId: P.MachineId,
+  name: P.RegisterMachineInput.fields.name,
+  capabilities: P.Capabilities,
+  credentialHash: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+})
+export type BeginWorkerPair = typeof BeginWorkerPair.Type
+export const WorkerPairTarget = Schema.Struct({ id: PairId })
+export const WorkerPairDecision = Schema.Struct({
+  id: PairId,
+  expectedRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+})
+export const ApproveWorkerPair = Schema.Struct({
+  ...WorkerPairDecision.fields,
+  capabilities: P.Capabilities,
+})
+export const WorkerPair = Schema.Struct({
+  id: PairId,
+  code: PairCode,
+  machineId: P.MachineId,
+  name: P.RegisterMachineInput.fields.name,
+  capabilities: P.Capabilities,
+  approvedCapabilities: P.Capabilities,
+  state: Schema.Literals([
+    "Pending",
+    "Approved",
+    "Collected",
+    "Denied",
+    "Expired",
+  ]),
+  expiresAt: P.Timestamp,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+})
+export type WorkerPair = typeof WorkerPair.Type
+const Row = Schema.Struct({
+  ...WorkerPair.fields,
+  state: Schema.Literals(["Pending", "Approved", "Collected", "Denied"]),
+  capabilities: Schema.fromJsonString(P.Capabilities),
+  approvedCapabilities: Schema.fromJsonString(P.Capabilities),
+  credentialHash: BeginWorkerPair.fields.credentialHash,
+})
+type Row = typeof Row.Type
+
+export class WorkerPairError extends Schema.TaggedError<WorkerPairError>()(
+  "WorkerPairError",
+  {
+    reason: Schema.Literals([
+      "invalid_input",
+      "not_found",
+      "conflict",
+      "unauthenticated",
+      "rate_limited",
+      "unavailable",
+    ]),
+  },
+) {}
+
+export class WorkerPairing extends Context.Service<
+  WorkerPairing,
+  {
+    readonly begin: (
+      input: BeginWorkerPair,
+    ) => Effect.Effect<WorkerPair, WorkerPairError>
+    readonly collect: (
+      id: string,
+      token: Redacted.Redacted<string>,
+    ) => Effect.Effect<WorkerPair, WorkerPairError>
+    readonly review: (
+      code: string,
+    ) => Effect.Effect<WorkerPair, WorkerPairError>
+    readonly approve: (
+      input: typeof ApproveWorkerPair.Type,
+    ) => Effect.Effect<WorkerPair, WorkerPairError>
+    readonly deny: (
+      input: typeof WorkerPairDecision.Type,
+    ) => Effect.Effect<WorkerPair, WorkerPairError>
+  }
+>()("chad/cloud/auth/WorkerPairing") {
+  static readonly layer = Layer.effect(
+    WorkerPairing,
+    Effect.gen(function* () {
+      const store = yield* D1ExecutionStore
+      const { db } = store
+      const crypto = yield* CredentialCrypto
+      const unavailable = () => new WorkerPairError({ reason: "unavailable" })
+      const query = <A>(operation: () => PromiseLike<A>) =>
+        read(operation).pipe(
+          Effect.mapError(
+            (error) =>
+              new WorkerPairError({
+                reason:
+                  error._tag === "ExecutionError" ? "conflict" : "unavailable",
+              }),
+          ),
+        )
+      const atomic = (statements: Parameters<typeof store.atomic>[0]) =>
+        store.atomic(statements).pipe(
+          Effect.mapError(
+            (error) =>
+              new WorkerPairError({
+                reason:
+                  error._tag === "ExecutionError" ? "conflict" : "unavailable",
+              }),
+          ),
+        )
+      const find = Effect.fn("WorkerPairing.find")(function* (id: string) {
+        const row = yield* query(() =>
+          db.select().from(workerPairs).where(eq(workerPairs.id, id)).get(),
+        )
+        if (row === undefined) return undefined
+        return yield* Schema.decodeUnknownEffect(Row)(row).pipe(
+          Effect.mapError(unavailable),
+        )
+      })
+      const required = Effect.fn("WorkerPairing.required")(function* (
+        id: string,
+      ) {
+        const row = yield* find(id)
+        if (row === undefined)
+          return yield* new WorkerPairError({ reason: "not_found" })
+        return row
+      })
+      const detail = Effect.fnUntraced(function* (row: Row) {
+        const now = yield* Clock.currentTimeMillis
+        const { credentialHash: _, ...value } = row
+        return {
+          ...value,
+          state:
+            (row.state === "Pending" || row.state === "Approved") &&
+            now >= row.expiresAt
+              ? ("Expired" as const)
+              : row.state,
+        }
+      })
+
+      return WorkerPairing.of({
+        begin: Effect.fn("WorkerPairing.begin")(function* (input) {
+          const existing = yield* find(input.id)
+          if (existing !== undefined) {
+            if (
+              existing.machineId !== input.machineId ||
+              existing.name !== input.name ||
+              canonical(existing.capabilities) !==
+                canonical(input.capabilities) ||
+              !crypto.matches(existing.credentialHash, input.credentialHash)
+            )
+              return yield* new WorkerPairError({ reason: "conflict" })
+            return yield* detail(existing)
+          }
+          const now = yield* Clock.currentTimeMillis
+          const code = input.id.replaceAll("-", "").slice(0, 8).toUpperCase()
+          yield* query(() =>
+            db.batch([
+              db
+                .delete(workerPairs)
+                .where(
+                  and(
+                    lte(workerPairs.expiresAt, now - 86_400_000),
+                    sql`${workerPairs.state} <> 'Collected'`,
+                  ),
+                ),
+              db
+                .insert(workerPairRate)
+                .values({
+                  id: 1,
+                  windowStartedAt: now,
+                  attempts: 1,
+                  lastAttemptId: input.id,
+                })
+                .onConflictDoUpdate({
+                  target: workerPairRate.id,
+                  set: {
+                    windowStartedAt: sql`CASE WHEN ${now} >= ${workerPairRate.windowStartedAt} + 60000 THEN ${now} ELSE ${workerPairRate.windowStartedAt} END`,
+                    attempts: sql`CASE WHEN ${now} >= ${workerPairRate.windowStartedAt} + 60000 THEN 1 ELSE ${workerPairRate.attempts} + 1 END`,
+                    lastAttemptId: input.id,
+                  },
+                  setWhere: sql`${now} >= ${workerPairRate.windowStartedAt} + 60000 OR ${workerPairRate.attempts} < 10`,
+                }),
+              db
+                .insert(workerPairs)
+                .select(
+                  sql`SELECT ${input.id}, ${code}, ${input.machineId}, ${input.name}, ${canonical(input.capabilities)}, '[]', ${input.credentialHash}, 'Pending', ${now + 600000}, 1
+            WHERE EXISTS (SELECT 1 FROM worker_pair_rate WHERE id = 1 AND last_attempt_id = ${input.id})
+            AND (SELECT COUNT(*) FROM worker_pairs WHERE state IN ('Pending', 'Approved') AND expires_at > ${now}) < 20`,
+                )
+                .onConflictDoNothing(),
+            ]),
+          )
+          const saved = yield* find(input.id)
+          if (saved === undefined)
+            return yield* new WorkerPairError({ reason: "rate_limited" })
+          if (
+            !crypto.matches(saved.credentialHash, input.credentialHash) ||
+            saved.machineId !== input.machineId ||
+            saved.name !== input.name ||
+            canonical(saved.capabilities) !== canonical(input.capabilities)
+          )
+            return yield* new WorkerPairError({ reason: "conflict" })
+          return yield* detail(saved)
+        }),
+        review: Effect.fn("WorkerPairing.review")(function* (code) {
+          const row = yield* query(() =>
+            db
+              .select()
+              .from(workerPairs)
+              .where(eq(workerPairs.code, code))
+              .get(),
+          )
+          if (row === undefined)
+            return yield* new WorkerPairError({ reason: "not_found" })
+          return yield* detail(
+            yield* Schema.decodeUnknownEffect(Row)(row).pipe(
+              Effect.mapError(unavailable),
+            ),
+          )
+        }),
+        approve: Effect.fn("WorkerPairing.approve")(function* (input) {
+          const row = yield* required(input.id)
+          if (
+            input.capabilities.some(
+              (capability) => !row.capabilities.includes(capability),
+            )
+          )
+            return yield* new WorkerPairError({ reason: "invalid_input" })
+          if (
+            (row.state === "Approved" || row.state === "Collected") &&
+            input.expectedRevision === 1 &&
+            canonical(row.approvedCapabilities) ===
+              canonical(input.capabilities)
+          )
+            return yield* detail(row)
+          const now = yield* Clock.currentTimeMillis
+          const rows = yield* query(() =>
+            db
+              .update(workerPairs)
+              .set({
+                state: "Approved",
+                approvedCapabilities: canonical(input.capabilities),
+                revision: sql`${workerPairs.revision} + 1`,
+              })
+              .where(
+                and(
+                  eq(workerPairs.id, input.id),
+                  eq(workerPairs.state, "Pending"),
+                  eq(workerPairs.revision, input.expectedRevision),
+                  sql`${workerPairs.expiresAt} > ${now}`,
+                ),
+              )
+              .returning(),
+          )
+          if (rows.length !== 1)
+            return yield* new WorkerPairError({ reason: "conflict" })
+          return yield* detail(yield* required(input.id))
+        }),
+        deny: Effect.fn("WorkerPairing.deny")(function* (input) {
+          const row = yield* required(input.id)
+          if (row.state === "Denied" && input.expectedRevision === 1)
+            return yield* detail(row)
+          const now = yield* Clock.currentTimeMillis
+          const rows = yield* query(() =>
+            db
+              .update(workerPairs)
+              .set({
+                state: "Denied",
+                revision: sql`${workerPairs.revision} + 1`,
+              })
+              .where(
+                and(
+                  eq(workerPairs.id, input.id),
+                  eq(workerPairs.state, "Pending"),
+                  eq(workerPairs.revision, input.expectedRevision),
+                  sql`${workerPairs.expiresAt} > ${now}`,
+                ),
+              )
+              .returning(),
+          )
+          if (rows.length !== 1)
+            return yield* new WorkerPairError({ reason: "conflict" })
+          return yield* detail(yield* required(input.id))
+        }),
+        collect: Effect.fn("WorkerPairing.collect")(function* (id, token) {
+          const row = yield* find(id)
+          const received = yield* crypto
+            .hash(token)
+            .pipe(Effect.mapError(unavailable))
+          if (
+            row === undefined ||
+            !crypto.matches(row.credentialHash, received)
+          )
+            return yield* new WorkerPairError({ reason: "unauthenticated" })
+          const value = yield* detail(row)
+          if (value.state !== "Approved") return value
+          const now = yield* Clock.currentTimeMillis
+          // The worker retains its own secret before beginning pairing. Collection
+          // only installs its hash, so a lost reply never loses a server-minted key.
+          yield* atomic([
+            sql`INSERT INTO execution_guards (key, valid) VALUES (9, CASE WHEN EXISTS (SELECT 1 FROM worker_pairs WHERE id = ${id} AND state = 'Approved' AND revision = ${row.revision} AND expires_at > ${now}) THEN 1 ELSE 0 END)`,
+            sql`DELETE FROM execution_guards WHERE key = 9`,
+            sql`INSERT INTO execution_machines (machine_id, name, capabilities, credential_hash, presence, last_seen_at) VALUES (${row.machineId}, ${row.name}, ${canonical(row.approvedCapabilities)}, ${row.credentialHash}, 'ContactLost', ${now})`,
+            sql`UPDATE worker_pairs SET state = 'Collected', revision = revision + 1 WHERE id = ${id}`,
+          ]).pipe(
+            Effect.catchTag("WorkerPairError", (error) =>
+              Effect.gen(function* () {
+                // Another collector may have committed while this request waited.
+                // Only that completed transition is safe to acknowledge as a replay.
+                const current = yield* required(id)
+                if (current.state !== "Collected") return yield* error
+              }),
+            ),
+          )
+          return yield* detail(yield* required(id))
+        }),
+      })
+    }),
+  )
+}

@@ -345,6 +345,41 @@ the authenticated service binding.
 
 ## Register machines
 
+New executors can request owner approval without receiving an owner key:
+
+```sh
+chad worker join --url https://YOUR-CHAD-ORIGIN --name laptop --capability todos
+```
+
+The command prints an eight-character code and a `/workers?pair=CODE` link.
+Sign in to that dashboard as the owner, compare the displayed code, name and
+machine ID with the request you started, and select the plugin permissions to
+approve. Names and IDs are self-reported. No permissions are selected by default;
+an executor can join with no approved plugins. Approval alone does not establish
+readiness. The Workers page separates approval, reported readiness and fresh
+contact, and offers drain/resume and confirmed revocation.
+
+The worker saves its own identity and private credential under `CHAD_DATA/state`
+before making a request. `worker-pair.json` is pending enrollment; `worker.json`
+is completed enrollment. Both use owner-only file permissions. Retrying the
+same command after interruption reuses the pending identity, including after a
+lost collection response. Denied or expired requests retain their private local
+state for explicit recovery rather than silently switching identities. Do not
+publish these files or delete them to work around uncertain enrollment.
+
+The CLI must run from the owner's shell with the daemon stopped. Existing
+explicit cloud environment settings take precedence at daemon startup and are
+refused by `worker join` to avoid enrolling an unused second identity. Unreadable,
+corrupt or pending enrollment fails closed instead of starting local-authority
+mode. Start the daemon normally after successful enrollment.
+
+Pairing requires migration 0013 and API reachability for the public bootstrap
+and private status endpoints. An edge policy that accepts only Access service
+tokens still blocks enrollment before Chad receives it; deploying this code
+does not change that policy. Owner review/approval remains authenticated and
+same-origin. Requests expire after ten minutes; intake is bounded globally to
+ten new requests per minute and twenty active requests.
+
 An authenticated owner registers each machine through
 `POST /api/machines/register` with:
 
@@ -381,8 +416,8 @@ The native daemon selects cloud mode when these variables are configured:
 - `CHAD_CLOUD_MACHINE_TOKEN`: that machine's credential, never the owner token.
 - `CHAD_CLOUD_WORKSPACE_ID`: the explicitly selected workspace for plugin state.
 
-Partial configuration fails closed. With none of these variables configured,
-the existing local daemon mode is unchanged.
+Partial configuration fails closed. With no explicit cloud configuration and no
+saved enrollment, the existing local daemon mode is unchanged.
 
 A machine that also runs chat ingress sets:
 

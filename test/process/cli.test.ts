@@ -1,8 +1,17 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs"
+import { createServer as createHttpServer } from "node:http"
+import { createHash } from "node:crypto"
 import { type Server, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Duration } from "effect"
+import { Duration, Schema } from "effect"
 import { expect, it, onTestFinished } from "vitest"
 import * as Lock from "../../dist/Lock.js"
 import { chad, start } from "../support/cli.ts"
@@ -110,4 +119,108 @@ it("runCli owns the signals of a client command: one that SIGTERM or SIGINT ends
     health.child.kill(signal)
     expect((await health.done).code).toBe(130)
   }
+}, 30_000)
+
+it("worker join preserves its private identity before network calls and resumes after a lost collection response", async () => {
+  const data = volume()
+  const pendingPath = join(data, "state", "worker-pair.json")
+  const completePath = join(data, "state", "worker.json")
+  let firstCollection = true
+  let firstPending = ""
+  const savedRequests: Array<unknown> = []
+  const savedPair = Schema.decodeUnknownSync(
+    Schema.fromJsonString(
+      Schema.Struct({
+        id: Schema.String,
+        machineId: Schema.String,
+        token: Schema.String,
+      }),
+    ),
+  )
+  const server = createHttpServer(async (request, response) => {
+    const chunks: Array<Buffer> = []
+    for await (const chunk of request) chunks.push(Buffer.from(chunk))
+    const raw: unknown = JSON.parse(Buffer.concat(chunks).toString())
+    const saved = savedPair(readFileSync(pendingPath, "utf8"))
+    expect(statSync(pendingPath).mode & 0o777).toBe(0o600)
+    if (firstPending === "") firstPending = readFileSync(pendingPath, "utf8")
+    else expect(readFileSync(pendingPath, "utf8")).toBe(firstPending)
+    if (request.url === "/api/workers/pair/begin") {
+      savedRequests.push(raw)
+      expect(raw).toMatchObject({
+        id: saved.id,
+        machineId: saved.machineId,
+        credentialHash: createHash("sha256").update(saved.token).digest("hex"),
+      })
+      expect(request.headers.authorization).toBeUndefined()
+      response.setHeader("content-type", "application/json")
+      response.end(
+        JSON.stringify({
+          id: saved.id,
+          machineId: saved.machineId,
+          code: saved.id.slice(0, 8).toUpperCase(),
+          state: "Pending",
+        }),
+      )
+      return
+    }
+    expect(request.url).toBe("/api/workers/pair/status")
+    expect(request.headers.authorization).toBe(`Bearer ${saved.token}`)
+    expect(request.headers["x-chad-machine-id"]).toBeUndefined()
+    if (firstCollection) {
+      firstCollection = false
+      request.socket.destroy()
+      return
+    }
+    response.setHeader("content-type", "application/json")
+    response.end(
+      JSON.stringify({
+        id: saved.id,
+        machineId: saved.machineId,
+        code: saved.id.slice(0, 8).toUpperCase(),
+        state: "Collected",
+      }),
+    )
+  })
+  onTestFinished(() => {
+    server.close()
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  if (address === null || typeof address === "string")
+    throw new Error("No fixture port")
+  const args = [
+    "worker",
+    "join",
+    "--url",
+    `http://127.0.0.1:${address.port}`,
+    "--name",
+    "Fixture worker",
+    "--capability",
+    "calendar",
+  ]
+  const env = {
+    CHAD_DATA: data,
+    CHAD_CLOUD_URL: undefined,
+    CHAD_CLOUD_MACHINE_ID: undefined,
+    CHAD_CLOUD_MACHINE_TOKEN: undefined,
+  }
+  const interrupted = await chad(args, env)
+  expect(interrupted.code).toBe(1)
+  expect(existsSync(pendingPath)).toBe(true)
+  expect(existsSync(completePath)).toBe(false)
+  expect(Lock.test(join(data, "state/daemon.lock"))).toBe("free")
+  const joined = await chad(args, env)
+  expect(joined.code, joined.stderr).toBe(0)
+  expect(savedRequests).toHaveLength(2)
+  expect(savedRequests[1]).toEqual(savedRequests[0])
+  expect(readFileSync(completePath, "utf8")).toBe(firstPending)
+  expect(statSync(completePath).mode & 0o777).toBe(0o600)
+  expect(existsSync(pendingPath)).toBe(false)
+  const saved = savedPair(firstPending)
+  expect(
+    interrupted.stdout + interrupted.stderr + joined.stdout + joined.stderr,
+  ).not.toContain(saved.token)
+  expect((await chad(args, env)).code).toBe(0)
+  expect(savedRequests).toHaveLength(2)
 }, 30_000)

@@ -253,7 +253,7 @@ const boot = Effect.fnUntraced(function* (
     ),
     scope,
   )
-  const cloud = yield* CloudConfig.read(environment.variables)
+  const cloud = yield* CloudConfig.load(environment.variables, volume.data)
   if (cloud !== undefined) {
     return yield* CloudRuntime.run({
       config: cloud,

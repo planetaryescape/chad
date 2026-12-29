@@ -42,6 +42,9 @@ export interface Timings {
   readonly onceWait: Duration.Duration
   /** One half of an MCP server's OAuth sign-in: its requests to the server and its authorization server. */
   readonly mcpLogin: Duration.Duration
+  readonly workerPairPoll: Duration.Duration
+  readonly workerPairRequest: Duration.Duration
+  readonly workerPairWait: Duration.Duration
   /** Thread title, deadline of the whole job with no retry: the model's token, its layer, its answer and the rename. */
   readonly threadTitle: Duration.Duration
   /** Session passivation after idle. */
@@ -104,6 +107,9 @@ export const defaults: Timings = {
   modelTrial: Duration.seconds(60),
   onceWait: Duration.minutes(10),
   mcpLogin: Duration.seconds(60),
+  workerPairPoll: Duration.seconds(2),
+  workerPairRequest: Duration.seconds(15),
+  workerPairWait: Duration.minutes(10),
   threadTitle: Duration.seconds(30),
   sessionIdle: Duration.minutes(30),
   messagePoll: Duration.seconds(1),

@@ -10,6 +10,8 @@ import {
 import { parseConfiguration } from "./auth/Configuration.ts"
 import { CredentialCryptoLive } from "./auth/Crypto.ts"
 import { MachineCredentialsLive } from "./auth/Machines.ts"
+import { WorkerPairing } from "./auth/WorkerPairing.ts"
+import { makeWorkerPairHandler } from "./auth/WorkerPairHttp.ts"
 import * as Admin from "./admin/Service.ts"
 import { makeAdminHandler } from "./admin/Http.ts"
 import * as Connections from "./connections/Connections.ts"
@@ -245,6 +247,9 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
     clientCredentials,
     clientAuthentication,
     clientCredentialStore,
+    WorkerPairing.layer.pipe(
+      Layer.provide(Layer.merge(store, CredentialCryptoLive)),
+    ),
     github,
     workspace,
     persistence,
@@ -298,6 +303,11 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
     return yield* guardApplication(
       request,
       Effect.gen(function* () {
+        const workerPairHandler = yield* makeWorkerPairHandler(
+          configuration.allowedOrigins,
+        )
+        const workerPair = yield* workerPairHandler(request)
+        if (workerPair !== undefined) return workerPair
         const approvalHandler = yield* makeApprovalHandler({
           service: env.RECORDINGS_SERVICE,
           ownerToken: Redacted.make(env.OWNER_API_TOKEN),

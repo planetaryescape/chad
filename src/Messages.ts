@@ -2234,3 +2234,16 @@ export const restoreUnfinished = (command: string, data: string) =>
 /** The restore lock was held for longer than the lock's busy time. */
 export const restoreBusy = (command: string, data: string) =>
   `chad ${command}: refused: a chad restore or another command is writing ${data}. Try again when it is done.`
+
+export const workerJoinFailed =
+  "chad worker join: enrollment did not finish. Its private request stays on this volume. Retry with the same options; no owner credential is needed."
+export const workerJoinDifferent =
+  "chad worker join: a different enrollment is pending. Retry with its original URL, name and capabilities. Nothing was overwritten."
+export const workerAlreadyJoined =
+  "This volume already has a worker enrollment. Nothing changed."
+export const workerJoinPrompt = (url: string, code: string) =>
+  `Open ${url} in your signed-in browser and compare code ${code}. Approve only this request. Approval lets this machine execute assigned turns and use its local tools; it does not prove the machine is ready.`
+export const workerJoinStopped = (state: "Denied" | "Expired") =>
+  `chad worker join: request ${state.toLowerCase()}. Its local recovery file was retained. Start a new request only after reviewing or privately removing state/worker-pair.json; no existing enrollment was changed.`
+export const workerJoined = (machineId: string) =>
+  `Enrolled ${machineId}. Start chad serve on this volume to check in. The cloud still waits for this worker's readiness report.`

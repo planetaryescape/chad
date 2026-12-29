@@ -60,6 +60,7 @@ it("protects dashboard assets and strips credentials before the asset binding ho
       expect(reads).toBe(1)
       for (const path of [
         "/notes",
+        "/workers",
         "/pull-requests",
         "/pull-requests/team/app/12",
       ]) {
@@ -75,14 +76,14 @@ it("protects dashboard assets and strips credentials before the asset binding ho
         )
         expect(page?.status).toBe(200)
       }
-      expect(reads).toBe(4)
+      expect(reads).toBe(5)
       expect(
         yield* serveAssets(
           new Request("https://chad.example/api/machines"),
           assets,
         ),
       ).toBeUndefined()
-      expect(reads).toBe(4)
+      expect(reads).toBe(5)
     }).pipe(Effect.provide(authentication)),
   )
 })

@@ -20,6 +20,7 @@ import { setup } from "./commands/setup.ts"
 import { skill } from "./commands/skill.ts"
 import { status } from "./commands/status.ts"
 import { timezone } from "./commands/timezone.ts"
+import { worker } from "./commands/worker.ts"
 
 /**
  * The client commands, which is every command but `serve`. A command is declared in its own file under
@@ -49,4 +50,5 @@ export const commands = [
   secret,
   backup,
   restore,
+  worker,
 ] as const

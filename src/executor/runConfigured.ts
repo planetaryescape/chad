@@ -11,7 +11,7 @@ export const runConfigured = Effect.fn("CloudExecutor.runConfigured")(
     variables: Readonly<Record<string, string | undefined>>,
     directory: string,
   ) {
-    const config = yield* Config.read(variables)
+    const config = yield* Config.load(variables, directory)
     if (config === undefined) return
     const machine = Machine.layer({ directory, machineId: config.machineId })
     const transport = WireClient.layer(config)

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { spawn } from "node:child_process"
@@ -42,6 +42,32 @@ test("cloud config is opt-in, rejects partial and unsafe URLs, and keeps tokens 
     Effect.result(Config.read({ CHAD_CLOUD_MACHINE_ID: "desktop" })),
   )
   expect(partial._tag).toBe("Failure")
+
+  const directory = mkdtempSync(join(tmpdir(), "chad-worker-config-"))
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
+  const load = () =>
+    Effect.runPromise(
+      Config.load({}, directory).pipe(Effect.provide(NodeServices.layer)),
+    )
+  expect(await load()).toBeUndefined()
+  mkdirSync(join(directory, "state"))
+  const pending = join(directory, "state", "worker-pair.json")
+  writeFileSync(pending, "{}")
+  await expect(load()).rejects.toMatchObject({ reason: "RecoveryState" })
+  const enrollment = join(directory, "state", "worker.json")
+  writeFileSync(
+    enrollment,
+    JSON.stringify({
+      url: "https://cloud.example",
+      machineId: "paired-worker",
+      token: "a".repeat(64),
+    }),
+  )
+  const loaded = await load()
+  expect(loaded?.machineId).toBe("paired-worker")
+  expect(JSON.stringify(loaded)).not.toContain("a".repeat(64))
+  writeFileSync(enrollment, "broken")
+  await expect(load()).rejects.toMatchObject({ reason: "RecoveryState" })
 })
 
 test("a machine incarnation is admitted under its exclusive OS-released lock and only a recorded predecessor is proved dead", async () => {

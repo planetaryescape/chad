@@ -12,6 +12,7 @@ import { TasksPanel } from "./tasks/panel.ts"
 import { NotesPanel } from "./notes/panel.ts"
 import { commandBar } from "./command-bar.ts"
 import { AppRoute, routeSection } from "./routes.ts"
+import { WorkersPanel } from "./workers/panel.ts"
 
 const PullRequestsPanel = Component.lazy("PullRequestsPanel", () =>
   import("./pull-requests/panel.ts").then((module) => module.PullRequestsPanel),
@@ -136,6 +137,18 @@ export const App = Html.component({
                   })
                 case "Activity":
                   return ActivityPanel(h, { props })
+                case "Workers":
+                  return WorkersPanel(h, {
+                    key:
+                      lastRoute._tag === "Workers" ? lastRoute.search.pair : "",
+                    props: {
+                      ...props,
+                      route:
+                        lastRoute._tag === "Workers"
+                          ? lastRoute
+                          : AppRoute.Workers(),
+                    },
+                  })
                 case "Host":
                   return HostPanel(h, { props })
                 case "Sentry":

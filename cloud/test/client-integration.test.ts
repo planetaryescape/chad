@@ -3,6 +3,7 @@ import { SELF } from "cloudflare:test"
 import { Effect, Schema } from "effect"
 import { expect, it } from "vitest"
 import type { ClientGrant } from "../src/auth/ClientCredentials.ts"
+import { WorkerPair } from "../src/auth/WorkerPairing.ts"
 import * as P from "../src/execution/Protocol.ts"
 import worker from "../src/worker.ts"
 
@@ -281,6 +282,300 @@ it("keeps owner-only client lifecycle nonsecret except one-time provisioning and
       })
     ).status,
   ).toBe(401)
+})
+
+it("pairs a worker with owner-selected capabilities without delivering an owner key or losing collection on retry", async () => {
+  const id = "aaaabbbb-1111-4111-8111-111111111111"
+  const machineId = "paired-executor"
+  const token = "worker-owned-secret-fixture-".repeat(2)
+  const hash = [
+    ...new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
+    ),
+  ]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("")
+  const input = {
+    id,
+    machineId,
+    name: "My second executor",
+    capabilities: ["calendar", "browser"],
+    credentialHash: hash,
+  }
+  const begin = await send("/api/workers/pair/begin", input)
+  expect(begin.status, await begin.clone().text()).toBe(200)
+  const pair = await decode(begin, WorkerPair)
+  expect(pair).toMatchObject({
+    state: "Pending",
+    revision: 1,
+    code: "AAAABBBB",
+    approvedCapabilities: [],
+  })
+  expect(JSON.stringify(pair)).not.toContain(hash)
+  expect((await send("/api/workers/pair/begin", input)).status).toBe(200)
+  expect(
+    (await send("/api/workers/pair/begin", { ...input, name: "Different" }))
+      .status,
+  ).toBe(409)
+  const status = () => send("/api/workers/pair/status", { id }, { token })
+  const identity = {
+    machineId,
+    incarnationId: "pairing-fixture",
+    protocolVersion: 1,
+  }
+  expect(
+    (await send("/api/machines/connect", identity, { machineId, token }))
+      .status,
+  ).toBe(401)
+  expect(
+    (await send("/api/workers/pair/status", { id }, { token: "wrong" })).status,
+  ).toBe(401)
+  expect((await decode(await status(), WorkerPair)).state).toBe("Pending")
+  const owner = { token: ownerToken, origin }
+  const decision = {
+    id,
+    expectedRevision: pair.revision,
+    capabilities: ["calendar"],
+  }
+  expect(
+    (await send("/api/workers/pair/review", { code: pair.code })).status,
+  ).toBe(401)
+  expect(
+    (
+      await send("/api/workers/pair/approve", decision, {
+        token: ownerToken,
+        origin: "https://wrong.example",
+      })
+    ).status,
+  ).toBe(403)
+  const client = await issue("pairing-workspace", [{ _tag: "Workspace" }])
+  expect(
+    (
+      await send("/api/workers/pair/approve", decision, {
+        clientId: "pairing-workspace",
+        token: client.credential,
+        origin,
+      })
+    ).status,
+  ).toBe(401)
+  expect(
+    (
+      await send(
+        "/api/workers/pair/approve",
+        { ...decision, capabilities: ["unrequested"] },
+        owner,
+      )
+    ).status,
+  ).toBe(400)
+  expect(
+    (
+      await send(
+        "/api/workers/pair/approve",
+        { ...decision, expectedRevision: 9 },
+        owner,
+      )
+    ).status,
+  ).toBe(409)
+  const approved = await send("/api/workers/pair/approve", decision, owner)
+  expect(approved.status).toBe(200)
+  expect((await decode(approved, WorkerPair)).state).toBe("Approved")
+  expect(
+    (await send("/api/workers/pair/approve", decision, owner)).status,
+  ).toBe(200)
+  expect(
+    (await send("/api/workers/pair/deny", { id, expectedRevision: 1 }, owner))
+      .status,
+  ).toBe(409)
+  expect(
+    (await send("/api/machines/connect", identity, { machineId, token }))
+      .status,
+  ).toBe(401)
+  const collectors = await Promise.all([status(), status()])
+  for (const collected of collectors) {
+    expect(collected.status, await collected.clone().text()).toBe(200)
+    expect((await decode(collected, WorkerPair)).state).toBe("Collected")
+  }
+  expect((await decode(await status(), WorkerPair)).state).toBe("Collected")
+  expect(
+    (await send("/api/workers/pair/approve", decision, owner)).status,
+  ).toBe(200)
+  const listed = await decode(
+    await send(
+      "/api/machines/list",
+      { after: null, limit: 100 },
+      { token: ownerToken },
+    ),
+    MachineList,
+  )
+  expect(listed.machines).toHaveLength(1)
+  expect(listed.machines[0]).toMatchObject({
+    machineId,
+    capabilities: ["calendar"],
+    readyCapabilities: [],
+    incarnationId: null,
+    presence: "ContactLost",
+  })
+  expect(
+    (await send("/api/machines/connect", identity, { machineId, token }))
+      .status,
+  ).toBe(200)
+  expect(
+    (await send("/api/machines/revoke", { machineId }, { token: ownerToken }))
+      .status,
+  ).toBe(200)
+  await status()
+  expect(
+    (await send("/api/machines/connect", identity, { machineId, token }))
+      .status,
+  ).toBe(401)
+})
+
+it("bounds pairing intake and prevents expired or denied requests from registering a worker", async () => {
+  const hash = "a".repeat(64)
+  const make = (n: number) => ({
+    id: `${n.toString(16).padStart(8, "0")}-1111-4111-8111-111111111111`,
+    machineId: `pair-${n}`,
+    name: "Executor",
+    capabilities: [],
+    credentialHash: hash,
+  })
+  const owner = { token: ownerToken, origin }
+  const first = await decode(
+    await send("/api/workers/pair/begin", make(1)),
+    WorkerPair,
+  )
+  expect(
+    (
+      await send(
+        "/api/workers/pair/deny",
+        { id: first.id, expectedRevision: 1 },
+        owner,
+      )
+    ).status,
+  ).toBe(200)
+  expect(
+    (
+      await send(
+        "/api/workers/pair/deny",
+        { id: first.id, expectedRevision: 1 },
+        owner,
+      )
+    ).status,
+  ).toBe(200)
+  expect(
+    (
+      await send(
+        "/api/workers/pair/approve",
+        { id: first.id, expectedRevision: 1, capabilities: [] },
+        owner,
+      )
+    ).status,
+  ).toBe(409)
+  const expired = await decode(
+    await send("/api/workers/pair/begin", make(2)),
+    WorkerPair,
+  )
+  await env.DB.prepare("UPDATE worker_pairs SET expires_at = ? WHERE id = ?")
+    .bind(Date.now() - 1, expired.id)
+    .run()
+  expect(
+    (
+      await decode(
+        await send("/api/workers/pair/review", { code: expired.code }, owner),
+        WorkerPair,
+      )
+    ).state,
+  ).toBe("Expired")
+  expect(
+    (
+      await send(
+        "/api/workers/pair/approve",
+        { id: expired.id, expectedRevision: 1, capabilities: [] },
+        owner,
+      )
+    ).status,
+  ).toBe(409)
+  for (let n = 3; n <= 10; n++)
+    expect((await send("/api/workers/pair/begin", make(n))).status).toBe(200)
+  expect((await send("/api/workers/pair/begin", make(11))).status).toBe(429)
+  // A lost begin response remains recoverable even after the intake rate fills.
+  expect((await send("/api/workers/pair/begin", make(3))).status).toBe(200)
+  const listed = await decode(
+    await send(
+      "/api/machines/list",
+      { after: null, limit: 100 },
+      { token: ownerToken },
+    ),
+    MachineList,
+  )
+  expect(listed.machines).toEqual([])
+})
+
+it("never overwrites an existing machine or collects an expired approval", async () => {
+  const machineId = "existing-executor"
+  const existing = await register(machineId)
+  const token = "new-worker-proof"
+  const hash = [
+    ...new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
+    ),
+  ]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("")
+  const owner = { token: ownerToken, origin }
+  for (const [id, target, expire] of [
+    ["ccccdddd-1111-4111-8111-111111111111", machineId, false],
+    ["eeefffff-1111-4111-8111-111111111111", "expired-approval", true],
+  ] as const) {
+    expect(
+      (
+        await send("/api/workers/pair/begin", {
+          id,
+          machineId: target,
+          name: "Replacement",
+          capabilities: [],
+          credentialHash: hash,
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await send(
+          "/api/workers/pair/approve",
+          { id, expectedRevision: 1, capabilities: [] },
+          owner,
+        )
+      ).status,
+    ).toBe(200)
+    if (expire)
+      await env.DB.prepare(
+        "UPDATE worker_pairs SET expires_at = ? WHERE id = ?",
+      )
+        .bind(Date.now() - 1, id)
+        .run()
+    const collection = await send("/api/workers/pair/status", { id }, { token })
+    if (expire)
+      expect((await decode(collection, WorkerPair)).state).toBe("Expired")
+    else expect(collection.status).toBe(409)
+  }
+  const listed = await decode(
+    await send("/api/machines/list", { after: null, limit: 100 }, owner),
+    MachineList,
+  )
+  expect(listed.machines).toHaveLength(1)
+  expect(listed.machines[0]).toMatchObject({
+    machineId,
+    capabilities: ["fixture"],
+  })
+  expect(
+    (
+      await send(
+        "/api/machines/connect",
+        { machineId, incarnationId: "existing-process", protocolVersion: 1 },
+        { machineId, token: existing.token },
+      )
+    ).status,
+  ).toBe(200)
 })
 
 it("authorizes workspace, executor and admin clients only through explicit machine-bound capabilities", async () => {
