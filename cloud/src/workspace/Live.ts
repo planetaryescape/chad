@@ -1,4 +1,5 @@
 import { Layer } from "effect"
+import { Sync } from "../sync/Sync.ts"
 import { Catalog } from "./Catalog.ts"
 import { layer as storage } from "./D1WorkspaceStore.ts"
 import { Notes } from "./Notes.ts"
@@ -10,4 +11,5 @@ export const layer = Layer.mergeAll(
   Notes.layer,
   Catalog.layer,
   Metadata.layer,
+  Sync.layer,
 ).pipe(Layer.provideMerge(storage))

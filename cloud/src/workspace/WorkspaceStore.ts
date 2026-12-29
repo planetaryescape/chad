@@ -22,6 +22,28 @@ export class WorkspaceError extends Schema.TaggedError<WorkspaceError>()(
     ]),
   },
 ) {}
+/**
+ * A phone write arriving through a sync source: its already-positioned events
+ * and receipt commit in the same batch as the rows they describe.
+ */
+export interface SyncCommit {
+  readonly kind: "tasks" | "notes"
+  readonly cursor: number
+  readonly events: ReadonlyArray<{
+    readonly cursor: number
+    readonly actorId: string
+    readonly commandId: string
+    readonly event: string
+  }>
+  readonly receipt: {
+    readonly actorId: string
+    readonly commandId: string
+    readonly generation: string
+    readonly fingerprint: string
+    readonly command: string
+    readonly outcome: string
+  }
+}
 export class WorkspaceStore extends Context.Service<
   WorkspaceStore,
   {
@@ -56,6 +78,7 @@ export class WorkspaceStore extends Context.Service<
         readonly id: string
         readonly metadata: M.Capture
       },
+      sync?: SyncCommit,
     ) => Effect.Effect<void, WorkspaceError>
   }
 >()("chad/cloud/workspace/WorkspaceStore") {}

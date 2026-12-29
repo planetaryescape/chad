@@ -12,6 +12,7 @@ export default defineConfig({
     "./src/connections/commands-schema.ts",
     "./src/cron/schema.ts",
     "./src/auth/schema.ts",
+    "./src/sync/schema.ts",
   ],
   out: "./migrations",
 })

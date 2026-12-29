@@ -3,13 +3,19 @@ import type { BatchItem } from "drizzle-orm/batch"
 import { drizzle } from "drizzle-orm/d1"
 import { DateTime, Effect, Layer, Match, Schema } from "effect"
 import { D1Binding } from "../storage/D1.ts"
+import * as S from "../sync/schema.ts"
 import * as Graph from "./CatalogGraph.ts"
 import * as Catalog from "./CatalogModel.ts"
 import * as Note from "./Note.ts"
 import * as M from "./MetadataModel.ts"
 import * as T from "./schema.ts"
 import * as Todo from "./TodoModel.ts"
-import { Workspace, WorkspaceError, WorkspaceStore } from "./WorkspaceStore.ts"
+import {
+  type SyncCommit,
+  Workspace,
+  WorkspaceError,
+  WorkspaceStore,
+} from "./WorkspaceStore.ts"
 
 const failed = () => new WorkspaceError({ reason: "storage" })
 const changed = <A>(
@@ -37,6 +43,52 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const binding = yield* D1Binding
     const db = drizzle(binding)
+    const prune = (kind: "tasks" | "notes") =>
+      db
+        .delete(S.syncEvents)
+        .where(
+          and(
+            eq(S.syncEvents.kind, kind),
+            sql`${S.syncEvents.cursor} <= (select ${S.syncSources.cursor} from ${S.syncSources} where ${S.syncSources.kind} = ${kind}) - ${S.retainedEvents}`,
+          ),
+        )
+    /**
+     * Web and MCP writes reach a phone as events too. Before a phone first
+     * syncs, the source has no row and these statements select nothing.
+     */
+    const appendEvents = (
+      kind: "tasks" | "notes",
+      events: ReadonlyArray<unknown>,
+      revision: number,
+    ): BatchItem<"sqlite">[] => {
+      if (events.length === 0) return []
+      const where = eq(S.syncSources.kind, kind)
+      return [
+        ...events.map((event, index) =>
+          db.insert(S.syncEvents).select(
+            db
+              .select({
+                kind: S.syncSources.kind,
+                cursor: sql<number>`${S.syncSources.cursor} + ${index + 1}`.as(
+                  "cursor",
+                ),
+                actorId: sql<string>`'workspace'`.as("actor_id"),
+                commandId: sql<string>`${`workspace-${revision}`}`.as(
+                  "command_id",
+                ),
+                event: sql<string>`${S.storedEvent(event)}`.as("event"),
+              })
+              .from(S.syncSources)
+              .where(where),
+          ),
+        ),
+        db
+          .update(S.syncSources)
+          .set({ cursor: sql`${S.syncSources.cursor} + ${events.length}` })
+          .where(where),
+        prune(kind),
+      ]
+    }
     const decode = <A>(schema: Schema.ConstraintDecoder<A>, value: unknown) =>
       Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(
         value,
@@ -251,7 +303,14 @@ export const layer = Layer.effect(
     const metadataSetHandoff = Effect.fn("WorkspaceStore.metadataSetHandoff")(
       function* (input: M.SetHandoff) {
         const state = yield* revision.pipe(Effect.mapError(metadataError))
-        const entry = yield* metadataGet(input)
+        const rows = yield* Effect.tryPromise({
+          try: () => metadataRows(input.kind, input.id),
+          catch: () => new M.MetadataError({ reason: "storage" }),
+        })
+        const row = rows[0]
+        if (row === undefined)
+          return yield* new M.MetadataError({ reason: "not_found" })
+        const entry = yield* metadataEntry(row)
         if (entry.revision !== input.expectedRevision)
           return yield* new M.MetadataError({ reason: "conflict" })
         if (entry.handoff === input.handoff) return entry
@@ -266,6 +325,28 @@ export const layer = Layer.effect(
           Match.when("note", () => T.notes),
           Match.exhaustive,
         )
+        // The revision bump reaches a phone, or its next edit would conflict.
+        const bumped = { revision: entry.revision + 1, updatedAt: now }
+        const event =
+          "sources" in row
+            ? {
+                _tag: "Put",
+                task: {
+                  ...(yield* decodeTask(row).pipe(
+                    Effect.mapError(metadataError),
+                  )),
+                  ...bumped,
+                },
+              }
+            : {
+                _tag: "Put",
+                note: {
+                  ...(yield* decodeNote(row).pipe(
+                    Effect.mapError(metadataError),
+                  )),
+                  ...bumped,
+                },
+              }
         yield* Effect.tryPromise({
           try: () =>
             db.batch([
@@ -298,6 +379,11 @@ export const layer = Layer.effect(
                   updatedAt: now,
                 })
                 .where(eq(table.id, input.id)),
+              ...appendEvents(
+                input.kind === "task" ? "tasks" : "notes",
+                [event],
+                state + 1,
+              ),
               db
                 .update(T.workspaceState)
                 .set({ revision: state + 1 })
@@ -443,6 +529,7 @@ export const layer = Layer.effect(
         readonly id: string
         readonly metadata: M.Capture
       },
+      sync?: SyncCommit,
     ) {
       const after = yield* decode(Workspace, candidate)
       if (!Graph.validSnapshot(after.catalog, after.notes, after.tasks))
@@ -613,6 +700,45 @@ export const layer = Layer.effect(
         )
       for (const value of tags.remove)
         statements.push(db.delete(T.tags).where(eq(T.tags.id, value.id)))
+      const sources = [
+        {
+          kind: "tasks",
+          events: [
+            ...tasks.put.map((task) => ({ _tag: "Put", task })),
+            ...tasks.remove.map(({ id }) => ({ _tag: "Removed", id })),
+          ],
+        },
+        {
+          kind: "notes",
+          events: [
+            ...notes.put.map((note) => ({ _tag: "Put", note })),
+            ...notes.remove.map(({ id }) => ({ _tag: "Removed", id })),
+          ],
+        },
+      ] as const
+      for (const source of sources) {
+        if (sync?.kind !== source.kind) {
+          statements.push(
+            ...appendEvents(source.kind, source.events, before.revision + 1),
+          )
+          continue
+        }
+        for (const event of sync.events)
+          statements.push(
+            db.insert(S.syncEvents).values({ kind: source.kind, ...event }),
+          )
+        statements.push(
+          db.insert(S.syncReceipts).values({
+            kind: source.kind,
+            ...sync.receipt,
+          }),
+          db
+            .update(S.syncSources)
+            .set({ cursor: sync.cursor })
+            .where(eq(S.syncSources.kind, source.kind)),
+          prune(source.kind),
+        )
+      }
       yield* Effect.tryPromise({
         try: () =>
           db.batch([

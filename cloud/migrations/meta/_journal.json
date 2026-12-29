@@ -78,6 +78,13 @@
       "when": 1798519599707,
       "tag": "0010_task_schedule",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798520074757,
+      "tag": "0011_sync_sources",
+      "breakpoints": true
     }
   ]
 }

@@ -317,7 +317,7 @@ describe("cloud workspace", () => {
     await exercise("zz-budget-large")
     const largeBudget = budget()
     expect(largeBudget).toEqual(smallBudget)
-    expect(largeBudget.batches).toEqual([4, 3, 4, 3, 4, 3, 4, 3])
+    expect(largeBudget.batches).toEqual([4, 6, 4, 6, 4, 6, 4, 6])
     const selects = largeBudget.statements.filter((statement) =>
       statement.trimStart().toLowerCase().startsWith("select"),
     )

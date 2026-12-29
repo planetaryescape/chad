@@ -19,6 +19,7 @@ import { ExecutionError } from "../execution/Errors.ts"
 import * as P from "../execution/Protocol.ts"
 import { Execution, Machines, Sessions } from "../execution/Services.ts"
 import { makePersistenceHandler } from "../persistence/Http.ts"
+import { Sync, SyncRequest } from "../sync/Sync.ts"
 import { Catalog } from "../workspace/Catalog.ts"
 import { Metadata } from "../workspace/Metadata.ts"
 import * as M from "../workspace/MetadataModel.ts"
@@ -178,6 +179,7 @@ const make = Effect.fnUntraced(function* (options: Options) {
   const notes = yield* Notes
   const catalog = yield* Catalog
   const metadata = yield* Metadata
+  const sync = yield* Sync
   const machines = yield* Machines
   const sessions = yield* Sessions
   const execution = yield* Execution
@@ -640,6 +642,39 @@ const make = Effect.fnUntraced(function* (options: Options) {
       if (request.method !== "POST")
         return failureResponse("method_not_allowed", 405)
       return failureResponse("not_configured", 503)
+    }
+    if (path === "/api/sync/tasks" || path === "/api/sync/notes") {
+      const principal = yield* authorizeWorkspace(request, options)
+      if (request.method !== "POST")
+        return failureResponse("method_not_allowed", 405)
+      const input = yield* jsonInput(request, SyncRequest, 1024 * 1024)
+      return yield* sync
+        .handle(
+          path === "/api/sync/tasks" ? "tasks" : "notes",
+          principal._tag === "Client"
+            ? `client:${principal.clientId}`
+            : principal._tag === "Machine"
+              ? `machine:${principal.machineId}`
+              : principal._tag.toLowerCase(),
+          input,
+        )
+        .pipe(
+          Effect.map((value) => jsonResponse(value)),
+          Effect.catchTag("ProtocolError", ({ reason, message }) =>
+            Effect.succeed(
+              jsonResponse(
+                { protocolError: { reason, message } },
+                reason === "Unauthenticated"
+                  ? 401
+                  : reason === "Forbidden"
+                    ? 403
+                    : reason === "Unavailable"
+                      ? 503
+                      : 409,
+              ),
+            ),
+          ),
+        )
     }
     if (
       path.startsWith("/api/todos") ||
