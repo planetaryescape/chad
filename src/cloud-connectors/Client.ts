@@ -9,6 +9,7 @@ export interface ScopedConfig {
   readonly connectorId: string
   readonly clientId: string
   readonly token: Redacted.Redacted<string>
+  readonly ownershipGeneration?: number
 }
 
 const Id = Schema.NonEmptyString.check(Schema.isMaxLength(256))
@@ -184,6 +185,9 @@ export const layer = (config: Config | ScopedConfig) =>
       const owner = (workspaceId: string) => ({
         workspaceId,
         connectorId,
+        ...("clientId" in config && config.ownershipGeneration !== undefined
+          ? { ownershipGeneration: config.ownershipGeneration }
+          : {}),
       })
       return Client.of({
         get: (workspaceId, connectionId) =>

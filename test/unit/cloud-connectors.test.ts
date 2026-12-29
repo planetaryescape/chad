@@ -9,19 +9,20 @@ import * as Delivery from "../../src/cloud-connectors/Delivery.ts"
 import { Notice } from "../../src/cloud-connectors/Notice.ts"
 import { keyValueLayer } from "../../src/cloud-connectors/ShardStore.ts"
 
-test.each(["machine", "client"] as const)(
+test.each(["machine", "client", "replacement"] as const)(
   "%s connector preserves opaque resume data across rebuilds and refuses stale writes",
   async (identity) => {
     let revision = 0
     let content: Schema.Json = []
     let race = false
+    const owners: Array<unknown> = []
     const server = createServer(async (request, response) => {
       expect(request.headers.authorization).toBe("Bearer machine-fixture")
       expect(request.headers["x-chad-machine-id"]).toBe(
         identity === "machine" ? "connector" : undefined,
       )
       expect(request.headers["x-chad-client-id"]).toBe(
-        identity === "client" ? "hetzner-client" : undefined,
+        identity === "machine" ? undefined : "hetzner-client",
       )
       const chunks = []
       for await (const chunk of request) chunks.push(Buffer.from(chunk))
@@ -62,6 +63,7 @@ test.each(["machine", "client"] as const)(
           owner: Schema.Struct({
             workspaceId: Schema.String,
             connectorId: Schema.String,
+            ownershipGeneration: Schema.optionalKey(Schema.Number),
           }),
           connectionId: Schema.String,
           shardId: Schema.String,
@@ -71,10 +73,7 @@ test.each(["machine", "client"] as const)(
           ),
         }),
       )(input)
-      expect(body.owner).toEqual({
-        workspaceId: "workspace",
-        connectorId: "connector",
-      })
+      owners.push(body.owner)
       expect(body.shardId).toBe("key-value-store")
       if (request.url?.endsWith("/update")) {
         if (race || body.expectedRevision !== revision) {
@@ -112,7 +111,12 @@ test.each(["machine", "client"] as const)(
       const clientLayer = Client.layer(
         identity === "machine"
           ? { ...config, machineId: "connector" }
-          : { ...config, connectorId: "connector", clientId: "hetzner-client" },
+          : {
+              ...config,
+              connectorId: "connector",
+              clientId: "hetzner-client",
+              ...(identity === "replacement" ? { ownershipGeneration: 3 } : {}),
+            },
       ).pipe(Layer.provide(FetchHttpClient.layer))
       const storeLayer = keyValueLayer("workspace", "discord").pipe(
         Layer.provide(clientLayer),
@@ -168,6 +172,13 @@ test.each(["machine", "client"] as const)(
           expect(yield* restored.keys).toEqual(["shard/0"])
         }).pipe(Effect.scoped),
       )
+      expect(owners.length).toBeGreaterThan(0)
+      for (const owner of owners)
+        expect(owner).toEqual({
+          workspaceId: "workspace",
+          connectorId: "connector",
+          ...(identity === "replacement" ? { ownershipGeneration: 3 } : {}),
+        })
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((error) =>
@@ -199,12 +210,24 @@ test("connector delivery retries lost acknowledgements without repeating sends a
     }),
   )
   let loseAck = true
+  const owners: Array<unknown> = []
   const server = createServer(async (request, response) => {
     expect(request.headers["x-chad-client-id"]).toBe("hetzner")
     expect(request.headers["x-chad-machine-id"]).toBeUndefined()
     const chunks = []
     for await (const chunk of request) chunks.push(Buffer.from(chunk))
     const input: unknown = JSON.parse(Buffer.concat(chunks).toString())
+    owners.push(
+      Schema.decodeUnknownSync(
+        Schema.Struct({
+          owner: Schema.Struct({
+            workspaceId: Schema.String,
+            connectorId: Schema.String,
+            ownershipGeneration: Schema.optionalKey(Schema.Number),
+          }),
+        }),
+      )(input).owner,
+    )
     const send = (value: unknown) => {
       response.writeHead(200, { "content-type": "application/json" })
       response.end(JSON.stringify(value))
@@ -284,6 +307,7 @@ test("connector delivery retries lost acknowledgements without repeating sends a
         url: `http://127.0.0.1:${address.port}`,
         clientId: "hetzner",
         connectorId: "connector",
+        ownershipGeneration: 3,
         token: Redacted.make("connector-fixture"),
       },
       workspaceId: "workspace",
@@ -346,6 +370,13 @@ test("connector delivery retries lost acknowledgements without repeating sends a
         ])
       }).pipe(Effect.provide(FetchHttpClient.layer)),
     )
+    expect(owners.length).toBeGreaterThan(0)
+    for (const owner of owners)
+      expect(owner).toEqual({
+        workspaceId: "workspace",
+        connectorId: "connector",
+        ownershipGeneration: 3,
+      })
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((error) =>

@@ -27,6 +27,9 @@ export const make = Effect.fn("CloudConnector.Delivery.make")(
     const owner = {
       workspaceId: options.workspaceId,
       connectorId: options.config.connectorId,
+      ...(options.config.ownershipGeneration === undefined
+        ? {}
+        : { ownershipGeneration: options.config.ownershipGeneration }),
     }
     const acknowledgements = new Map<
       string,
