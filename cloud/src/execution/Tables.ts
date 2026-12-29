@@ -18,6 +18,7 @@ export const machines = sqliteTable("execution_machines", {
   credentialHash: text("credential_hash").notNull(),
   incarnationId: text("incarnation_id"),
   revoked: integer("revoked", { mode: "boolean" }).notNull().default(false),
+  draining: integer("draining", { mode: "boolean" }).notNull().default(false),
   presence: text("presence").notNull(),
   lastSeenAt: integer("last_seen_at").notNull(),
   revision: integer("revision").notNull().default(0),

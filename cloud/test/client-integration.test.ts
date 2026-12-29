@@ -32,7 +32,7 @@ const RotatedCredential = Schema.Struct({
   metadata: Schema.Struct({ revision: Schema.Number }),
 })
 const MachineList = Schema.Struct({
-  machines: Schema.Array(Schema.Struct({ machineId: Schema.String })),
+  machines: Schema.Array(P.Machine),
 })
 const decode = async <A>(
   response: Response,
@@ -571,10 +571,68 @@ it("authorizes workspace, executor and admin clients only through explicit machi
     client("amp-admin", adminToken),
   )
   expect(listed.status).toBe(200)
-  const machineIds = (await decode(listed, MachineList)).machines.map(
-    (machine) => machine.machineId,
+  const listedMachines = (await decode(listed, MachineList)).machines
+  expect(listedMachines.map((machine) => machine.machineId)).toEqual([machineA])
+  const machine = listedMachines[0]
+  if (machine === undefined) throw new Error("Expected registered machine")
+  const drainInput = {
+    machineId: machineA,
+    expectedRevision: machine.revision,
+    draining: true,
+  }
+  for (const options of [
+    client("amp-workspace", workspace.credential),
+    client("amp-executor", executor.credential),
+  ]) {
+    expect(
+      (await send("/api/machines/set-draining", drainInput, options)).status,
+    ).toBe(403)
+  }
+  expect(
+    (
+      await send("/api/machines/set-draining", drainInput, {
+        token: tokenA.token,
+        machineId: machineA,
+      })
+    ).status,
+  ).toBe(401)
+  expect(
+    (
+      await send(
+        "/api/machines/set-draining",
+        { ...drainInput, machineId: machineB },
+        client("amp-admin", adminToken),
+      )
+    ).status,
+  ).toBe(403)
+  const drained = await send(
+    "/api/machines/set-draining",
+    drainInput,
+    client("amp-admin", adminToken),
   )
-  expect(machineIds).toEqual([machineA])
+  expect(drained.status).toBe(200)
+  const drainingMachine = await decode(drained, P.Machine)
+  expect(drainingMachine.draining).toBe(true)
+  expect(
+    (
+      await send(
+        "/api/machines/set-draining",
+        { ...drainInput, draining: false },
+        client("amp-admin", adminToken),
+      )
+    ).status,
+  ).toBe(409)
+  const resumed = await send(
+    "/api/machines/set-draining",
+    {
+      ...drainInput,
+      draining: false,
+      expectedRevision: drainingMachine.revision,
+    },
+    { token: ownerToken },
+  )
+  expect(resumed.status).toBe(200)
+  expect((await decode(resumed, P.Machine)).draining).toBe(false)
   expect(
     (
       await send(
@@ -615,6 +673,15 @@ it("authorizes workspace, executor and admin clients only through explicit machi
       )
     ).status,
   ).toBe(200)
+  expect(
+    (
+      await send(
+        "/api/machines/set-draining",
+        { ...drainInput, draining: false },
+        client("amp-admin", adminToken),
+      )
+    ).status,
+  ).toBe(403)
   expect(
     (
       await send(

@@ -12,6 +12,7 @@ export class ExecutionError extends Schema.TaggedError<ExecutionError>()(
       "AttemptConflict",
       "UnresolvedAttempt",
       "UnavailableCapability",
+      "MachineDraining",
       "RequestConflict",
       "SequenceConflict",
       "SessionEnded",

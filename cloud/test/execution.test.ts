@@ -108,6 +108,86 @@ const claimInput = (key: string, operationId = `claim:${key}`) =>
     operationId: P.OperationId.make(operationId),
   })
 
+it("drains new work without stopping active work and keeps drain state across reconnects", () =>
+  run(
+    Effect.gen(function* () {
+      const { machines, sessions, execution } = yield* fixture
+      yield* sessions.admit(admission(sessionA, "active-before-drain"))
+      const granted = yield* execution.claim(
+        machineA,
+        claimInput("active-before-drain"),
+      )
+      if (granted._tag !== "Granted")
+        return yield* Effect.fail("Expected granted claim")
+      yield* sessions.admit(admission(sessionA, "wait-until-resumed"))
+      const current = yield* machines.heartbeat(machineA, identityA)
+      const draining = yield* machines.setDraining({
+        machineId: machineA,
+        expectedRevision: current.revision,
+        draining: true,
+      })
+      expect(draining.draining).toBe(true)
+      expect(
+        yield* Effect.flip(
+          machines.setDraining({
+            machineId: machineA,
+            expectedRevision: current.revision,
+            draining: false,
+          }),
+        ),
+      ).toMatchObject({ reason: "RevisionConflict" })
+      expect(
+        yield* execution.claim(machineA, claimInput("active-before-drain")),
+      ).toEqual(granted)
+      yield* execution.complete(machineA, {
+        execution: granted.execution,
+        operationId: P.OperationId.make("finish-while-draining"),
+        outcome: { _tag: "Succeeded", result: "finished safely" },
+        checkpoint: { firstSequence: 0, events: [] },
+      })
+      const incarnationId = P.IncarnationId.make("draining-restarted")
+      yield* machines.connect(machineA, {
+        machineId: machineA,
+        incarnationId,
+        protocolVersion: 1,
+      })
+      const restarted = yield* machines.reportCapabilities(machineA, {
+        machineId: machineA,
+        incarnationId,
+        capabilities: ["fixture"],
+      })
+      expect(restarted.draining).toBe(true)
+      expect(
+        yield* execution.listWork(machineA, {
+          incarnationId,
+          after: null,
+          limit: 10,
+        }),
+      ).toEqual({ requests: [], next: null })
+      const pending = {
+        ...claimInput("wait-until-resumed"),
+        incarnationId,
+      }
+      expect(
+        yield* Effect.flip(execution.claim(machineA, pending)),
+      ).toMatchObject({ reason: "MachineDraining" })
+      const resumed = yield* machines.setDraining({
+        machineId: machineA,
+        expectedRevision: restarted.revision,
+        draining: false,
+      })
+      expect(resumed.draining).toBe(false)
+      expect(
+        (yield* execution.listWork(machineA, {
+          incarnationId,
+          after: null,
+          limit: 10,
+        })).requests.map((request) => request.requestKey),
+      ).toEqual(["wait-until-resumed"])
+      expect((yield* execution.claim(machineA, pending))._tag).toBe("Granted")
+    }),
+  ))
+
 it("pins work, deduplicates races and committed retries, and commits ordered events with completion", () =>
   run(
     Effect.gen(function* () {

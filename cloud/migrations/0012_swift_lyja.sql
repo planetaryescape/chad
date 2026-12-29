@@ -1,0 +1,1 @@
+ALTER TABLE `execution_machines` ADD `draining` integer DEFAULT false NOT NULL;

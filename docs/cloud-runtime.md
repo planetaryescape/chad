@@ -366,6 +366,14 @@ Plugin claims require both approval and readiness; reporting a new plugin does
 not grant permission to run it. A new process incarnation clears readiness and
 must report it again before claiming plugin work.
 
+Owners and clients with Admin permission for a machine can pause new claims with
+`POST /api/machines/set-draining`: pass `machineId`, the listed machine's
+`expectedRevision`, and `draining: true`. Existing attempts can checkpoint and
+finish; pending work stays assigned and is not replayed elsewhere. Draining
+survives reconnection and readiness reports. Resume with `draining: false` and a
+fresh revision. A stale revision returns a conflict, so reread before deciding
+whether to retry; neither setting can reactivate a revoked machine.
+
 The native daemon selects cloud mode when these variables are configured:
 
 - `CHAD_CLOUD_URL`: HTTPS public API origin. HTTP is accepted only for localhost.

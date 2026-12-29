@@ -162,6 +162,39 @@ export const machinesD1Layer = Layer.effect(
       return (yield* store.machine(identity.machineId)).safe
     }, retryConflict)
 
+    const setDraining = Effect.fn("Machines.setDraining")(function* (
+      input: P.SetDrainingInput,
+    ) {
+      const current = (yield* store.machine(input.machineId)).safe
+      if (current.revoked)
+        return yield* new ExecutionError({ reason: "Forbidden" })
+      if (current.revision !== input.expectedRevision)
+        return yield* new ExecutionError({ reason: "RevisionConflict" })
+      const rows = yield* read(() =>
+        db
+          .update(T.machines)
+          .set({
+            draining: input.draining,
+            revision: sql`${T.machines.revision} + 1`,
+          })
+          .where(
+            and(
+              eq(T.machines.machineId, input.machineId),
+              eq(T.machines.revision, input.expectedRevision),
+              eq(T.machines.revoked, false),
+            ),
+          )
+          .returning(),
+      )
+      if (rows[0] === undefined)
+        return yield* new ExecutionError({ reason: "RevisionConflict" })
+      return yield* parse(P.Machine, {
+        ...rows[0],
+        capabilities: current.capabilities,
+        readyCapabilities: current.readyCapabilities,
+      })
+    })
+
     const revoke = Effect.fn("Machines.revoke")(function* (
       machineId: P.MachineId,
     ) {
@@ -229,6 +262,7 @@ export const machinesD1Layer = Layer.effect(
             readyCapabilities: T.machines.readyCapabilities,
             incarnationId: T.machines.incarnationId,
             revoked: T.machines.revoked,
+            draining: T.machines.draining,
             presence: T.machines.presence,
             lastSeenAt: T.machines.lastSeenAt,
             revision: T.machines.revision,
@@ -272,6 +306,7 @@ export const machinesD1Layer = Layer.effect(
       connect,
       heartbeat,
       contactLost,
+      setDraining,
       revoke,
       list,
     })

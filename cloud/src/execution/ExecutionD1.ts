@@ -62,6 +62,7 @@ export const executionD1Layer = Layer.effect(
               eq(T.sessions.ended, false),
               eq(T.requests.state, "Pending"),
               eq(T.machines.revoked, false),
+              eq(T.machines.draining, false),
               eq(T.machines.incarnationId, input.incarnationId),
               input.after === null
                 ? undefined
@@ -139,6 +140,8 @@ export const executionD1Layer = Layer.effect(
       }
       if (current.ended)
         return yield* new ExecutionError({ reason: "SessionEnded" })
+      if (machine.draining)
+        return yield* new ExecutionError({ reason: "MachineDraining" })
       if ((yield* store.unresolvedThread(current)) !== null)
         return yield* new ExecutionError({ reason: "UnresolvedAttempt" })
       if (request.state !== "Pending")
@@ -244,11 +247,13 @@ export const executionD1Layer = Layer.effect(
           SELECT 1 FROM execution_machines,
             json_each(execution_machines.capabilities) AS approved,
             json_each(execution_machines.ready_capabilities) AS ready
-          WHERE machine_id = ${principal}
+          WHERE machine_id = ${principal} AND draining = 0
             AND approved.value = ${request.work.payload.plugin}
             AND ready.value = ${request.work.payload.plugin}
         )`
-          : sql`1`,
+          : sql`EXISTS (
+          SELECT 1 FROM execution_machines WHERE machine_id = ${principal} AND draining = 0
+        )`,
       )
       return result
     }, retryConflict)

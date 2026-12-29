@@ -38,6 +38,9 @@ export class Machines extends Context.Service<
     readonly contactLost: (
       identity: P.MachineIdentity,
     ) => Effect.Effect<P.Machine, Failure>
+    readonly setDraining: (
+      input: P.SetDrainingInput,
+    ) => Effect.Effect<P.Machine, Failure>
     readonly revoke: (machineId: P.MachineId) => Effect.Effect<void, Failure>
     readonly list: (input: {
       readonly after: P.MachineId | null

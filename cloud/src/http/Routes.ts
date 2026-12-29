@@ -282,6 +282,10 @@ const make = Effect.fnUntraced(function* (options: Options) {
       }),
     ),
     "/api/machines/list": command(MachinePage, machines.list),
+    "/api/machines/set-draining": command(
+      P.SetDrainingInput,
+      machines.setDraining,
+    ),
     "/api/machines/revoke": command(MachineTarget, ({ machineId }) =>
       machines.revoke(machineId),
     ),
@@ -428,6 +432,16 @@ const make = Effect.fnUntraced(function* (options: Options) {
   })
   const clientRoutes = {
     "/api/machines/list": clientCommand(MachinePage, listClientMachines),
+    "/api/machines/set-draining": clientCommand(
+      P.SetDrainingInput,
+      Effect.fnUntraced(function* (input, client) {
+        yield* requireCapability(client, {
+          _tag: "Admin",
+          machineId: input.machineId,
+        })
+        return yield* machines.setDraining(input)
+      }),
+    ),
     "/api/machines/revoke": clientCommand(
       MachineTarget,
       Effect.fnUntraced(function* ({ machineId }, client) {

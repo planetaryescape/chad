@@ -133,6 +133,12 @@ export const ReportCapabilitiesInput = Schema.Struct({
   capabilities: Capabilities,
 })
 export type ReportCapabilitiesInput = typeof ReportCapabilitiesInput.Type
+export const SetDrainingInput = Schema.Struct({
+  machineId: MachineId,
+  expectedRevision: Sequence,
+  draining: Schema.Boolean,
+})
+export type SetDrainingInput = typeof SetDrainingInput.Type
 export const Machine = Schema.Struct({
   machineId: MachineId,
   name: RegisterMachineInput.fields.name,
@@ -140,6 +146,7 @@ export const Machine = Schema.Struct({
   readyCapabilities: Capabilities,
   incarnationId: Schema.NullOr(IncarnationId),
   revoked: Schema.Boolean,
+  draining: Schema.Boolean,
   presence: Schema.Literals(["Connected", "ContactLost"]),
   lastSeenAt: Timestamp,
   revision: Sequence,
