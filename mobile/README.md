@@ -14,11 +14,22 @@ back into `store.json`. An edit to a copy that another device changed first is
 rejected and the phone keeps the server's version. `src/contract.ts` mirrors
 `cloud/src/sync/Contract.ts`; change both together.
 
-The phone authenticates with a normal Workspace client credential kept in the
-Keychain. Swift adds it to each request, so TypeScript never sees it. Set
-`CHAD_WORKSPACE_URL` when generating the project. Debug builds read
-`CHAD_WORKSPACE_CLIENT_ID` and `CHAD_WORKSPACE_TOKEN` from the launch environment
-into the Keychain; release builds have no sign-in screen yet.
+The phone authenticates with a normal Workspace client credential, client
+`iphone`, plus a Cloudflare Access service token for the Access application in
+front of the Worker. Both live in the Keychain with the Worker's URL. Swift adds
+them to each request, so TypeScript never sees them. To sign the phone in, run
+`cloud/scripts/provision-phone-client.ts --apply` on the machine that deploys
+the cloud. It shows a QR code holding `chad://workspace-sync#…`; scan it with
+the Camera, and Chad asks before saving. Running the script again rotates both
+secrets. Settings shows the connection and can disconnect the phone, which
+keeps its reminders and notes. Debug builds also read `CHAD_WORKSPACE_URL`,
+`CHAD_WORKSPACE_CLIENT_ID` and `CHAD_WORKSPACE_TOKEN` from the launch
+environment, for a simulator against a local server.
+
+On first sync, every reminder and note on the phone uploads and the web's come
+down; nothing is removed from either side. A capture the cloud refuses, such as
+one past its 500-item cap, stays on the phone and is retried when the app next
+starts. Notes over 16,000 characters stay on the phone and do not sync.
 
 - `src/` is state, rules and what each screen shows, in TypeScript with Effect SwiftUI.
 - `ios/` is what only Swift can do: the screens (modelled on Reminders and Notes), the storage file and the nagging notifications.

@@ -24,6 +24,7 @@ struct ChadApp: App {
             switch script {
             case .success(let source):
                 EffectSwiftUISurface(script: source, registrations: Self.registrations, services: Self.services)
+                    .workspaceSignIn()
             case .failure(let error):
                 Text("Cannot load app.js: \(error.localizedDescription)")
             }

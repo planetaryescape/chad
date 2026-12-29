@@ -14,6 +14,8 @@ struct VoiceSettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                WorkspaceSyncSection()
+
                 Section("Speech model") {
                     LabeledContent("Language", value: "English")
                     if isPreparingModel {
@@ -83,7 +85,7 @@ struct VoiceSettings: View {
                     }
                 }
             }
-            .navigationTitle("Voice Settings")
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

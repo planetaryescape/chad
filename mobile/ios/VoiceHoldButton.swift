@@ -25,7 +25,7 @@ struct VoiceSettingsButton: View {
         Button(action: action) {
             Image(systemName: "gearshape")
         }
-        .accessibilityLabel("Voice Settings")
+        .accessibilityLabel("Settings")
     }
 }
 

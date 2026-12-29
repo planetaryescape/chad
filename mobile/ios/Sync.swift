@@ -1,12 +1,32 @@
 import EffectSwiftUI
 import Foundation
 import Security
+import SwiftUI
 
-/// The Workspace client key this phone syncs with. It stays in the Keychain and in Swift;
+/// The Workspace client key this phone syncs with, the Worker it syncs to and the
+/// Cloudflare Access service token in front of it. It stays in the Keychain and in Swift;
 /// the app's JavaScript sees only the client ID, which names this phone's sync actor.
-struct WorkspaceCredential: Codable, Sendable {
+struct WorkspaceCredential: Codable, Sendable, Equatable {
+    let url: String
     let clientId: String
     let token: String
+    let accessClientId: String?
+    let accessClientSecret: String?
+
+    var baseURL: URL? {
+        guard let url = URL(string: url), let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
+        else { return nil }
+        // Plain HTTP only reaches a development server on this machine.
+        guard url.scheme == "https" || (url.scheme == "http" && ["127.0.0.1", "localhost"].contains(host))
+        else { return nil }
+        return url
+    }
+
+    var valid: Bool {
+        baseURL != nil && !clientId.isEmpty && !token.isEmpty
+            && (accessClientId?.isEmpty ?? true) == (accessClientSecret?.isEmpty ?? true)
+    }
 }
 
 enum WorkspaceKeychain {
@@ -46,9 +66,12 @@ enum WorkspaceKeychain {
     /// Development builds accept a key at launch, for a simulator against a local server.
     static func seedFromEnvironment() {
         let environment = ProcessInfo.processInfo.environment
-        guard let clientId = environment["CHAD_WORKSPACE_CLIENT_ID"],
+        guard let url = environment["CHAD_WORKSPACE_URL"],
+              let clientId = environment["CHAD_WORKSPACE_CLIENT_ID"],
               let token = environment["CHAD_WORKSPACE_TOKEN"] else { return }
-        try? save(WorkspaceCredential(clientId: clientId, token: token))
+        try? save(WorkspaceCredential(
+            url: url, clientId: clientId, token: token, accessClientId: nil, accessClientSecret: nil
+        ))
     }
     #endif
 
@@ -71,17 +94,115 @@ private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
-enum SyncBridge {
-    static var baseURL: URL? {
-        guard let value = Bundle.main.object(forInfoDictionaryKey: "ChadWorkspaceURL") as? String,
-              let url = URL(string: value), let host = url.host, !host.isEmpty
-        else { return nil }
-        // Plain HTTP only reaches a development server on this machine.
-        guard url.scheme == "https" || (url.scheme == "http" && ["127.0.0.1", "localhost"].contains(host))
-        else { return nil }
-        return url
+/// Signs this phone in from the link in the QR code that
+/// `cloud/scripts/provision-phone-client.ts` shows: `chad://workspace-sync#<base64url JSON>`.
+/// The secret is in the fragment, so no server ever receives the link itself.
+@MainActor
+final class WorkspaceAccount: ObservableObject {
+    static let shared = WorkspaceAccount()
+
+    @Published private(set) var current: WorkspaceCredential?
+    /// A sign-in link waiting for the owner to confirm it.
+    @Published var pending: WorkspaceCredential?
+    @Published private(set) var error = ""
+
+    private init() { current = try? WorkspaceKeychain.read() }
+
+    var host: String { current?.baseURL?.host ?? "" }
+
+    func open(_ link: URL) {
+        guard link.scheme == "chad", link.host == "workspace-sync" else { return }
+        var text = (link.fragment ?? "").replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        text += String(repeating: "=", count: (4 - text.count % 4) % 4)
+        guard let data = Data(base64Encoded: text),
+              let credential = try? JSONDecoder().decode(WorkspaceCredential.self, from: data),
+              credential.valid
+        else {
+            error = "This sign-in code is not valid. Make a new one on your computer."
+            return
+        }
+        error = ""
+        pending = credential
     }
 
+    func confirm() {
+        guard let credential = pending else { return }
+        pending = nil
+        do {
+            try WorkspaceKeychain.save(credential)
+            current = credential
+            error = ""
+        } catch {
+            self.error = "This phone could not save the sign-in. Try the code again."
+            Telemetry.failure("sync.sign_in", error)
+        }
+        NotificationCenter.default.post(name: StoreFile.changed, object: nil)
+    }
+
+    /// Stops syncing. Reminders and notes stay on this phone.
+    func disconnect() {
+        do {
+            try WorkspaceKeychain.clear()
+            current = nil
+        } catch {
+            self.error = "This phone could not remove its sign-in."
+            Telemetry.failure("sync.sign_out", error)
+        }
+        NotificationCenter.default.post(name: StoreFile.changed, object: nil)
+    }
+}
+
+struct WorkspaceSyncSection: View {
+    @ObservedObject private var account = WorkspaceAccount.shared
+
+    var body: some View {
+        Section("Sync") {
+            if let current = account.current {
+                LabeledContent("Connected to", value: account.host)
+                LabeledContent("This phone", value: current.clientId)
+                Text("Reminders and notes sync with the web board while Chad is open.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Disconnect This Phone", role: .destructive) { account.disconnect() }
+            } else {
+                Text("Not connected. On your computer, run the phone sign-in script, then scan its QR code with the Camera app.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            if !account.error.isEmpty {
+                Text(account.error).font(.footnote).foregroundStyle(.red)
+            }
+        }
+    }
+}
+
+extension View {
+    /// Accepts sign-in links and asks before replacing where this phone syncs.
+    func workspaceSignIn() -> some View {
+        modifier(WorkspaceSignIn())
+    }
+}
+
+private struct WorkspaceSignIn: ViewModifier {
+    @ObservedObject private var account = WorkspaceAccount.shared
+
+    func body(content: Content) -> some View {
+        content
+            .onOpenURL { account.open($0) }
+            .alert(
+                account.current == nil ? "Connect This Phone?" : "Replace This Phone's Connection?",
+                isPresented: Binding(get: { account.pending != nil }, set: { if !$0 { account.pending = nil } }),
+                presenting: account.pending
+            ) { _ in
+                Button("Connect") { account.confirm() }
+                Button("Cancel", role: .cancel) { account.pending = nil }
+            } message: { credential in
+                Text("Reminders and notes on this phone will sync with \(credential.baseURL?.host ?? "") as \(credential.clientId). Only continue if you made this code yourself.")
+            }
+    }
+}
+
+enum SyncBridge {
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
@@ -111,7 +232,7 @@ enum SyncBridge {
 
     @MainActor static let requestService = NativeServiceRegistration(name: "SyncRequest") { (input: RequestInput) in
         guard input.kind == "tasks" || input.kind == "notes" else { throw URLError(.badURL) }
-        guard let base = baseURL, let credential = try WorkspaceKeychain.read() else {
+        guard let credential = try WorkspaceKeychain.read(), let base = credential.baseURL else {
             return RequestOutput(status: 401, body: "")
         }
         var request = URLRequest(url: base.appending(path: "api/sync/\(input.kind)"))
@@ -119,6 +240,10 @@ enum SyncBridge {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
         request.setValue(credential.clientId, forHTTPHeaderField: "X-Chad-Client-Id")
+        if let id = credential.accessClientId, let secret = credential.accessClientSecret {
+            request.setValue(id, forHTTPHeaderField: "CF-Access-Client-Id")
+            request.setValue(secret, forHTTPHeaderField: "CF-Access-Client-Secret")
+        }
         request.httpBody = Data(input.body.utf8)
         let data: Data, response: URLResponse
         do {

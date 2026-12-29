@@ -46,6 +46,8 @@
           nodejs_26
           # `script`, which gives a scenario's command a terminal.
           util-linux
+          # The phone sign-in code from cloud/scripts/provision-phone-client.ts.
+          qrencode
         ];
       };
     });

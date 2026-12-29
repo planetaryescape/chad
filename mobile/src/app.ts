@@ -335,17 +335,22 @@ export const ChadMobile = component({
             $.model.sync,
             file,
             file,
-            $.model.account === undefined ? [LoadAccount.make()] : [],
+            // Signing in or out in Settings reloads the store, so the
+            // account is read again each time.
+            [LoadAccount.make()],
           ),
       })
     },
-    Account: ($, { clientId }) => $.evolve({ account: clientId }),
+    Account: ($, { clientId }) =>
+      clientId === ($.model.account ?? null) && $.model.account !== undefined
+        ? $.model
+        : $.evolve({ account: clientId, sync: null }),
     Synced: ($, { tasks, notes, rejected }) => {
       const patch = {
         sync: { tasks, notes },
         ...(rejected > 0 && {
           error:
-            "A change did not sync because it changed on the web first. The phone shows the web version.",
+            "Some changes did not sync. Items changed on the web first show the web version; new items the cloud refused stay on this phone.",
         }),
       }
       if (!$.model.loaded) return $.evolve(patch)
