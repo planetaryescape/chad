@@ -1,5 +1,9 @@
 import { Effect, Schema } from "effect"
 import { Authentication, AuthenticationError } from "../auth/Authentication.ts"
+import {
+  authenticateClientCredentials,
+  requireConnectorOwner,
+} from "../auth/ClientAccess.ts"
 import { credentialsFromRequest } from "../auth/Http.ts"
 import * as P from "../execution/Protocol.ts"
 import { jsonInput } from "../http/Input.ts"
@@ -31,9 +35,38 @@ export const makeCommandsHandler = Effect.gen(function* () {
     )
       return undefined
     return yield* Effect.gen(function* () {
-      const principal = yield* auth.machine(
-        yield* credentialsFromRequest(request),
+      const credentials = yield* credentialsFromRequest(request)
+      const client = yield* authenticateClientCredentials(credentials)
+      if (
+        client !== undefined &&
+        path !== "/api/connections/commands/claim" &&
+        path !== "/api/connections/current"
       )
+        return yield* new AuthenticationError({ reason: "forbidden" })
+      if (request.method !== "POST")
+        return Response.json(
+          { error: { reason: "method_not_allowed" } },
+          { status: 405 },
+        )
+      if (client !== undefined) {
+        if (path === "/api/connections/commands/claim") {
+          const input = yield* jsonInput(request, Claim, 16 * 1024)
+          return Response.json(
+            yield* commands.claim(
+              yield* requireConnectorOwner(client, input),
+              input,
+            ),
+          )
+        }
+        const input = yield* jsonInput(request, Target, 16 * 1024)
+        return Response.json(
+          yield* commands.current(
+            yield* requireConnectorOwner(client, input),
+            input,
+          ),
+        )
+      }
+      const principal = yield* auth.machine(credentials)
       if (principal._tag !== "Machine")
         return yield* new AuthenticationError({ reason: "forbidden" })
       const machineId = yield* Schema.decodeUnknownEffect(P.MachineId)(
@@ -41,18 +74,15 @@ export const makeCommandsHandler = Effect.gen(function* () {
       ).pipe(
         Effect.mapError(() => new AuthenticationError({ reason: "forbidden" })),
       )
-      if (request.method !== "POST")
-        return Response.json(
-          { error: { reason: "method_not_allowed" } },
-          { status: 405 },
-        )
-      if (path === "/api/connections/commands/claim")
+      if (path === "/api/connections/commands/claim") {
+        const input = yield* jsonInput(request, Claim, 16 * 1024)
         return Response.json(
           yield* commands.claim(
-            machineId,
-            yield* jsonInput(request, Claim, 16 * 1024),
+            { workspaceId: input.workspaceId, connectorId: machineId },
+            input,
           ),
         )
+      }
       if (path === "/api/execution/resets/list")
         return Response.json(
           yield* commands.listResets(
@@ -74,13 +104,15 @@ export const makeCommandsHandler = Effect.gen(function* () {
             yield* jsonInput(request, MachineReset, 16 * 1024),
           ),
         )
-      if (path === "/api/connections/current")
+      if (path === "/api/connections/current") {
+        const input = yield* jsonInput(request, Target, 16 * 1024)
         return Response.json(
           yield* commands.current(
-            machineId,
-            yield* jsonInput(request, Target, 16 * 1024),
+            { workspaceId: input.workspaceId, connectorId: machineId },
+            input,
           ),
         )
+      }
       if (path === "/api/connections/commands/claim-reset")
         return Response.json(
           yield* commands.claimReset(

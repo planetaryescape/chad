@@ -46,6 +46,35 @@ export const requireCapability = (
     ? Effect.void
     : Effect.fail(new AuthenticationError({ reason: "forbidden" }))
 
+export const requireConnectorOwner = Effect.fnUntraced(function* (
+  principal: ClientPrincipal,
+  target: { readonly workspaceId: string; readonly connectionId: string },
+) {
+  const grants = principal.grants.flatMap((grant) =>
+    grant._tag === "Connector" &&
+    grant.workspaceId === target.workspaceId &&
+    grant.connectionIds.includes(target.connectionId)
+      ? [grant]
+      : [],
+  )
+  const [grant] = grants
+  if (
+    grant === undefined ||
+    grants.some(
+      (candidate) =>
+        candidate.connectorId !== grant.connectorId ||
+        (candidate.ownershipGeneration ?? 1) !==
+          (grant.ownershipGeneration ?? 1),
+    )
+  )
+    return yield* new AuthenticationError({ reason: "forbidden" })
+  return {
+    workspaceId: grant.workspaceId,
+    connectorId: grant.connectorId,
+    ownershipGeneration: grant.ownershipGeneration ?? 1,
+  }
+})
+
 export const requireClientCapability = Effect.fn(
   "ClientAccess.requireCapability",
 )(function* (request: Request, capability: ClientCapability) {

@@ -738,6 +738,20 @@ it("binds intake, resume and delivery to a connector tenure without duplicating 
   const accepted = await send("/api/connections/ingest", message, old)
   expect(accepted.status, await accepted.clone().text()).toBe(200)
   const receipt = await accepted.json()
+  const target = {
+    workspaceId: message.workspaceId,
+    connectionId: message.connectionId,
+    threadId: message.threadId,
+    actorId: message.actorId,
+  }
+  const command = {
+    ...target,
+    eventId: "claimed-before-handover",
+    command: "safe",
+  }
+  const claimed = await send("/api/connections/commands/claim", command, old)
+  expect(claimed.status, await claimed.clone().text()).toBe(200)
+  expect(await claimed.json()).toEqual({ claimed: true })
   const db = drizzle(env.DB)
   // Storage simulation only: no owner transfer operation is exposed yet.
   for (const [connectorId, ownershipGeneration] of [
@@ -752,6 +766,16 @@ it("binds intake, resume and delivery to a connector tenure without duplicating 
     expect((await send("/api/connections/ingest", message, old)).status).toBe(
       403,
     )
+    for (const path of ["current", "commands/claim"])
+      expect(
+        (
+          await send(
+            `/api/connections/${path}`,
+            path === "current" ? target : command,
+            old,
+          )
+        ).status,
+      ).toBe(403)
     expect(
       (
         await send("/api/connections/ingest", message, {
@@ -819,6 +843,90 @@ it("binds intake, resume and delivery to a connector tenure without duplicating 
       },
     ])
     const credential = { clientId, token: fresh.credential }
+    const currentSession = await send(
+      "/api/connections/current",
+      target,
+      credential,
+    )
+    expect(currentSession.status, await currentSession.clone().text()).toBe(200)
+    expect(await currentSession.json()).toMatchObject({
+      session: { machineId: original.connectorId },
+    })
+    const replayedCommand = await send(
+      "/api/connections/commands/claim",
+      command,
+      credential,
+    )
+    expect(replayedCommand.status, await replayedCommand.clone().text()).toBe(
+      200,
+    )
+    expect(await replayedCommand.json()).toEqual({ claimed: false })
+    const nextCommand = {
+      ...command,
+      eventId: `claimed-after-${ownershipGeneration}`,
+    }
+    const newClaim = await send(
+      "/api/connections/commands/claim",
+      nextCommand,
+      credential,
+    )
+    expect(newClaim.status, await newClaim.clone().text()).toBe(200)
+    expect(await newClaim.json()).toEqual({ claimed: true })
+    expect(
+      (
+        await send(
+          "/api/connections/commands/claim",
+          { ...nextCommand, command: "model" },
+          credential,
+        )
+      ).status,
+    ).toBe(409)
+    for (const invalid of [
+      { ...target, actorId: "stranger" },
+      { ...target, workspaceId: "other-workspace" },
+      { ...target, connectionId: "other-discord" },
+    ]) {
+      expect(
+        (await send("/api/connections/current", invalid, credential)).status,
+      ).toBe(403)
+      expect(
+        (
+          await send(
+            "/api/connections/commands/claim",
+            { ...command, ...invalid },
+            credential,
+          )
+        ).status,
+      ).toBe(403)
+    }
+    for (const path of [
+      "/api/connections/commands/continue-secret",
+      "/api/connections/commands/claim-reset",
+      "/api/execution/resets/list",
+    ])
+      expect((await send(path, {}, credential)).status).toBe(403)
+    const ambiguousId = `ambiguous-${ownershipGeneration}`
+    const ambiguous = await issue(ambiguousId, [
+      grant,
+      {
+        ...grant,
+        connectorId: P.MachineId.make(connectorId),
+        ownershipGeneration,
+      },
+    ])
+    for (const [path, input] of [
+      ["/api/connections/commands/claim", nextCommand],
+      ["/api/connections/current", target],
+      ["/api/connections/ingest", message],
+    ] as const)
+      expect(
+        (
+          await send(path, input, {
+            clientId: ambiguousId,
+            token: ambiguous.credential,
+          })
+        ).status,
+      ).toBe(403)
     const replay = await send("/api/connections/ingest", message, credential)
     expect(replay.status, await replay.clone().text()).toBe(200)
     expect(await replay.json()).toEqual(receipt)

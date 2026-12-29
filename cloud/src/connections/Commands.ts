@@ -15,6 +15,7 @@ import * as T from "../execution/Tables.ts"
 import { sourceReceipts } from "../import/execution-schema.ts"
 import * as Source from "../import/Source.ts"
 import { executionAllowedSql } from "../import/Gate.ts"
+import { ConnectionOwner, ownedBy } from "../persistence/ConnectionStore.ts"
 import { connectionOwners, connectionRecords } from "../persistence/schema.ts"
 import * as M from "../persistence/Model.ts"
 import * as C from "./Model.ts"
@@ -108,11 +109,11 @@ export class Commands extends Context.Service<
   Commands,
   {
     readonly claim: (
-      machineId: P.MachineId,
+      owner: ConnectionOwner,
       input: typeof Claim.Type,
     ) => Effect.Effect<{ readonly claimed: boolean }, Error>
     readonly current: (
-      machineId: P.MachineId,
+      owner: ConnectionOwner,
       input: typeof Target.Type,
     ) => Effect.Effect<{ readonly session: P.Session | null }, Error>
     readonly continueSecret: (
@@ -158,11 +159,9 @@ const targetOf = (input: typeof Target.Type) => ({
   actorId: input.actorId,
 })
 const tagOf = (sessionId: string) => sessionId.replaceAll("-", "").slice(0, 12)
-const permission = (machineId: P.MachineId, input: typeof Target.Type) => sql`
-  EXISTS (SELECT 1 FROM execution_machines WHERE machine_id = ${machineId} AND revoked = 0)
-  AND EXISTS (SELECT 1 FROM persistence_connection_owners WHERE workspace_id = ${input.workspaceId}
-    AND connection_id = ${input.connectionId} AND connector_id = ${machineId}
-    AND ownership_generation = 1)
+const permission = (owner: ConnectionOwner, input: typeof Target.Type) => sql`
+  EXISTS (SELECT 1 FROM execution_machines WHERE machine_id = ${owner.connectorId} AND revoked = 0)
+  AND ${ownedBy(owner, input.connectionId)}
   AND EXISTS (SELECT 1 FROM connection_policies, json_each(connection_policies.actor_ids)
     WHERE workspace_id = ${input.workspaceId} AND connection_id = ${input.connectionId}
     AND json_each.value = ${input.actorId})`
@@ -237,26 +236,23 @@ export const layer = Layer.effect(
       return targets
     })
     const current = Effect.fn("ConnectionCommands.current")(function* (
-      machineId: P.MachineId,
+      rawOwner: ConnectionOwner,
       raw: typeof Target.Type,
     ) {
+      const owner = yield* M.decode(ConnectionOwner, rawOwner)
       const input = yield* M.decode(Target, raw)
       return {
-        session: yield* authority.gatewayCurrent(
-          { workspaceId: input.workspaceId, connectorId: machineId },
-          input,
-        ),
+        session: yield* authority.gatewayCurrent(owner, input),
       }
     })
     const claim = Effect.fn("ConnectionCommands.claim")(function* (
-      machineId: P.MachineId,
+      rawOwner: ConnectionOwner,
       raw: typeof Claim.Type,
     ) {
+      const owner = yield* M.decode(ConnectionOwner, rawOwner)
+      const machineId = yield* M.decode(P.MachineId, owner.connectorId)
       const input = yield* M.decode(Claim, raw)
-      const session = yield* authority.gatewayCurrent(
-        { workspaceId: input.workspaceId, connectorId: machineId },
-        targetOf(input),
-      )
+      const session = yield* authority.gatewayCurrent(owner, targetOf(input))
       const imported = yield* read(() =>
         store.db
           .select()
@@ -311,7 +307,7 @@ export const layer = Layer.effect(
               .where(
                 and(
                   eq(T.machines.machineId, machineId),
-                  permission(machineId, input),
+                  permission(owner, input),
                 ),
               ),
           )
@@ -334,14 +330,10 @@ export const layer = Layer.effect(
       )
       const row = previous[0]
       if (row === undefined) {
-        yield* authority.gatewayCurrent(
-          { workspaceId: input.workspaceId, connectorId: machineId },
-          targetOf(input),
-        )
+        yield* authority.gatewayCurrent(owner, targetOf(input))
         return yield* new ExecutionError({ reason: "RevisionConflict" })
       }
       if (
-        row.machineId !== machineId ||
         row.threadId !== input.threadId ||
         row.actorId !== input.actorId ||
         row.command !== input.command
@@ -694,10 +686,11 @@ export const secretContinuationD1Layer = Layer.effect(
       if (input.machineId !== input.connectorId)
         return yield* new ExecutionError({ reason: "WrongMachine" })
       const target = targetOf(input)
-      const current = yield* authority.gatewayCurrent(
-        { workspaceId: input.workspaceId, connectorId: input.connectorId },
-        target,
-      )
+      const connector = {
+        workspaceId: input.workspaceId,
+        connectorId: input.connectorId,
+      }
+      const current = yield* authority.gatewayCurrent(connector, target)
       if ((yield* store.machine(input.machineId)).safe.revoked)
         return yield* new ExecutionError({ reason: "Forbidden" })
       const key = {
@@ -752,7 +745,7 @@ export const secretContinuationD1Layer = Layer.effect(
               sql`SELECT ${key.workspaceId}, ${key.connectionId}, ${key.eventId},
               ${input.machineId}, ${input.threadId}, ${input.actorId}, ${fingerprint},
               NULL, ${input.canonicalThreadId}, NULL
-              WHERE ${permission(input.connectorId, target)}`,
+              WHERE ${permission(connector, target)}`,
             )
             .returning(),
         )
@@ -856,7 +849,7 @@ export const secretContinuationD1Layer = Layer.effect(
         ${fingerprint},${current.sessionId},${current.threadId},${requestKey})`,
         ],
         undefined,
-        sql`${permission(input.connectorId, target)} AND EXISTS (
+        sql`${permission(connector, target)} AND EXISTS (
           SELECT 1 FROM execution_machines WHERE machine_id = ${input.machineId} AND revoked = 0
         )`,
       )

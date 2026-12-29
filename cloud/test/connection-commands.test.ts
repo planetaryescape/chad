@@ -783,6 +783,31 @@ it("claims local commands without arguments, refuses stale secret forms and atom
         expect((yield* work()).requests).toHaveLength(0)
       }
       yield* Effect.promise(() =>
+        db.update(connectionOwners).set({ ownershipGeneration: 3 }),
+      )
+      beforeMutation = async () => {
+        await db.update(connectionOwners).set({ ownershipGeneration: 4 })
+      }
+      const staleClaim = yield* (yield* Commands.Commands)
+        .claim(
+          {
+            workspaceId: target.workspaceId,
+            connectorId: machineId,
+            ownershipGeneration: 3,
+          },
+          {
+            ...target,
+            eventId: "interaction/stale-replacement",
+            command: "safe",
+          },
+        )
+        .pipe(Effect.result)
+      expect(beforeMutation).toBeUndefined()
+      expect(staleClaim._tag).toBe("Failure")
+      expect(
+        yield* Effect.promise(() => db.select().from(commandClaims)),
+      ).toHaveLength(1)
+      yield* Effect.promise(() =>
         db.update(connectionOwners).set({ ownershipGeneration: 1 }),
       )
       yield* Effect.promise(() =>

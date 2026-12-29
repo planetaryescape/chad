@@ -4,6 +4,7 @@ import {
   authenticateClient,
   authenticateClientCredentials,
   requireCapability,
+  requireConnectorOwner,
 } from "../auth/ClientAccess.ts"
 import type { ClientPrincipal } from "../auth/ClientCredentials.ts"
 import { credentialsFromRequest } from "../auth/Http.ts"
@@ -66,31 +67,9 @@ export const makeConnectionsHandler = Effect.gen(function* () {
       const client = yield* authenticateClientCredentials(credentials)
       if (client !== undefined) {
         const input = yield* jsonInput(request, C.Incoming, 128 * 1024)
-        const grants = client.grants.flatMap((grant) =>
-          grant._tag === "Connector" &&
-          grant.workspaceId === input.workspaceId &&
-          grant.connectionIds.includes(input.connectionId)
-            ? [grant]
-            : [],
-        )
-        const [grant] = grants
-        if (
-          grant === undefined ||
-          grants.some(
-            (candidate) =>
-              candidate.connectorId !== grant.connectorId ||
-              (candidate.ownershipGeneration ?? 1) !==
-                (grant.ownershipGeneration ?? 1),
-          )
-        )
-          return yield* new AuthenticationError({ reason: "forbidden" })
         return Response.json(
           yield* connections.ingest(
-            {
-              workspaceId: grant.workspaceId,
-              connectorId: grant.connectorId,
-              ownershipGeneration: grant.ownershipGeneration ?? 1,
-            },
+            yield* requireConnectorOwner(client, input),
             input,
           ),
         )

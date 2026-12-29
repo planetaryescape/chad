@@ -520,17 +520,24 @@ changes. Ownership is authorization context, not provider-event identity, so a
 new connector replaying an accepted message gets the original receipt rather
 than duplicate work. Existing sessions stay with their assigned executor.
 
-Legacy machine-only local commands and secret continuation stay generation 1,
-including their SQL writes; later-generation Connector command support is not
-implemented. Executor-owned plugin, reset and timer operations remain separate
-from connector authority and continue to use the session assignment. Trusted
+Connector clients can read the canonical conversation through
+`POST /api/connections/current` and claim the existing local command kinds
+through `POST /api/connections/commands/claim`. Both derive the connector and
+generation from an unambiguous authenticated grant. Command inserts repeat the
+captured ownership predicate, and an authorized replacement replaying a claimed
+provider event gets `claimed: false`; changing its actor, thread or command is
+rejected. A claim grants no executor, plugin, Workspace or admin authority.
+Scoped clients cannot run secret continuation or executor reset hooks. Legacy
+machine commands and machine-local secret continuation stay generation 1,
+including their SQL writes. Executor-owned plugin, reset and timer operations
+remain separate from connector authority and use the session assignment. Trusted
 timer/import operations resolve the current owner; connector-originated mapping
 writes keep the captured owner instead of silently upgrading it on retry.
 
 This is handover groundwork, not a usable transfer API. The owner transfer
-operation, scoped command support, connector enrollment and standalone runtime
-remain unfinished. No deployed connection generation has changed, and no
-transfer endpoint exists. Do not manually change ownership rows or issue
+operation, connector enrollment and standalone runtime remain unfinished. No
+deployed connection generation has changed, and no transfer endpoint exists.
+Do not manually change ownership rows or issue
 later-generation credentials as a workaround.
 
 The delivery module can discover existing intents across all executor and
