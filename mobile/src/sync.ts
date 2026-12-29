@@ -250,25 +250,54 @@ let leases:
     }
   | undefined
 
-/** Journals the commands in order; delivery continues in the background. */
+// A capture the server refused, such as one over the workspace's 500-item cap,
+// stays in store.json unsent and would be planned again on every view. Its
+// item is held until the app restarts, so the phone keeps it without resending
+// it in a loop.
+const captures = new Map<string, string>()
+const held = new Set<string>()
+
+const send = (
+  command: Command,
+): Effect.Effect<string, Client.ClientError | Error> => {
+  if (leases === undefined)
+    return Effect.fail(new Error("Sync is not connected."))
+  switch (command.kind) {
+    case "tasks":
+      return command.action === "capture"
+        ? leases.tasks.enqueue(Tasks.actions.capture, command.payload)
+        : leases.tasks.enqueue(Tasks.actions.change, command.payload)
+    case "notes":
+      return command.action === "capture"
+        ? leases.notes.enqueue(Notes.actions.capture, command.payload)
+        : leases.notes.enqueue(Notes.actions.change, command.payload)
+  }
+}
+
+/**
+ * Journals the commands in order; delivery continues in the background. One
+ * command that cannot be journaled does not stop the others.
+ */
 export const enqueue = (commands: ReadonlyArray<Command>) =>
-  Effect.forEach(
-    commands,
-    (command) => {
-      if (leases === undefined)
-        return Effect.fail(new Error("Sync is not connected."))
-      switch (command.kind) {
-        case "tasks":
-          return command.action === "capture"
-            ? leases.tasks.enqueue(Tasks.actions.capture, command.payload)
-            : leases.tasks.enqueue(Tasks.actions.change, command.payload)
-        case "notes":
-          return command.action === "capture"
-            ? leases.notes.enqueue(Notes.actions.capture, command.payload)
-            : leases.notes.enqueue(Notes.actions.change, command.payload)
-      }
-    },
-    { discard: true },
+  Effect.forEach(commands, (command) =>
+    held.has(command.payload.id)
+      ? Effect.succeed(true)
+      : send(command).pipe(
+          Effect.tap((commandId) =>
+            Effect.sync(() => {
+              if (command.action === "capture")
+                captures.set(commandId, command.payload.id)
+            }),
+          ),
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        ),
+  ).pipe(
+    Effect.flatMap((queued) =>
+      queued.every(Boolean)
+        ? Effect.void
+        : Effect.fail(new Error("Some changes could not be queued.")),
+    ),
   )
 
 /**
@@ -315,7 +344,11 @@ export const connect = (
         Effect.as(
           Effect.forEach(
             replica.failures,
-            ({ commandId }) => lease.dismissFailure(commandId),
+            ({ commandId }) => {
+              const id = captures.get(commandId)
+              if (id !== undefined) held.add(id)
+              return lease.dismissFailure(commandId)
+            },
             { discard: true },
           ),
           replica.failures.length,

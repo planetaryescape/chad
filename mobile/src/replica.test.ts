@@ -138,6 +138,16 @@ test("unsent phone entries stay on the phone until they sync", () => {
     notes: [{ id: "draft", title: "", body: "", updatedAt: 1 }],
   }
   expect(tags(before, [])).toEqual(["tasks capture old-phone"])
+  // A title past the cloud's 300 characters keeps its whole text.
+  const long = `${"a".repeat(299)} tail`
+  const [capture] = plan([], [], {
+    ...before,
+    items: [{ ...before.items[0]!, title: long }],
+  }).commands
+  expect(capture?.payload).toMatchObject({
+    title: long.slice(0, 300).trim(),
+    description: long,
+  })
   const written = project([], [], before)
   expect(written.items.map(({ id }) => id)).toEqual(["old-phone"])
   expect(written.notes.map(({ id }) => id)).toEqual(["draft"])

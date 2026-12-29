@@ -212,7 +212,8 @@ export const Command = Schema.Union([
 ])
 export type Command = typeof Command.Type
 
-const taskTitle = (title: string) => title.trim().slice(0, 300) || "Untitled"
+const taskTitle = (title: string) =>
+  title.trim().slice(0, 300).trim() || "Untitled"
 const noteTitle = (note: Domain.Note) =>
   (note.title.trim() || note.body.trim().split("\n")[0]?.trim() || "")
     .slice(0, 300)
@@ -250,7 +251,9 @@ export const plan = (
         payload: {
           id: item.id,
           title: taskTitle(item.title),
-          description: "",
+          // The cloud title stops at 300 characters; the description keeps
+          // the whole text.
+          description: item.title.trim().length > 300 ? item.title.trim() : "",
           project: null,
           priority: 0,
           due: item.due,
