@@ -360,6 +360,12 @@ The response includes that machine's credential. Capture it in a private
 credential store without printing it in logs, chat or command history.
 Use a different identity and credential for every machine.
 
+The registered `capabilities` are the owner's approved plugin names. A process
+reports its current readiness separately through `/api/machines/capabilities`.
+Plugin claims require both approval and readiness; reporting a new plugin does
+not grant permission to run it. A new process incarnation clears readiness and
+must report it again before claiming plugin work.
+
 The native daemon selects cloud mode when these variables are configured:
 
 - `CHAD_CLOUD_URL`: HTTPS public API origin. HTTP is accepted only for localhost.

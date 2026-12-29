@@ -163,7 +163,8 @@ export const executionD1Layer = Layer.effect(
         return yield* new ExecutionError({ reason: "AttemptConflict" })
       if (
         request.work.payload._tag === "Plugin" &&
-        !machine.readyCapabilities.includes(request.work.payload.plugin)
+        (!machine.capabilities.includes(request.work.payload.plugin) ||
+          !machine.readyCapabilities.includes(request.work.payload.plugin))
       ) {
         return yield* new ExecutionError({ reason: "UnavailableCapability" })
       }
@@ -240,8 +241,12 @@ export const executionD1Layer = Layer.effect(
         identity,
         request.work.payload._tag === "Plugin"
           ? sql`EXISTS (
-          SELECT 1 FROM execution_machines,json_each(execution_machines.ready_capabilities) AS capability
-          WHERE machine_id = ${principal} AND capability.value = ${request.work.payload.plugin}
+          SELECT 1 FROM execution_machines,
+            json_each(execution_machines.capabilities) AS approved,
+            json_each(execution_machines.ready_capabilities) AS ready
+          WHERE machine_id = ${principal}
+            AND approved.value = ${request.work.payload.plugin}
+            AND ready.value = ${request.work.payload.plugin}
         )`
           : sql`1`,
       )

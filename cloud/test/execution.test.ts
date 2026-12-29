@@ -714,10 +714,32 @@ const awaitableCount = (sessionId: P.SessionId) =>
     return row?.count
   })
 
-it("does not equate registration declarations with current plugin readiness", () =>
+it("requires both owner-approved capabilities and current plugin readiness", () =>
   run(
     Effect.gen(function* () {
       const { machines, sessions, execution } = yield* fixture
+      yield* sessions.admit(
+        P.AdmitInput.make({
+          sessionId: sessionB,
+          requestKey: P.RequestKey.make("unapproved-plugin"),
+          turnId: P.TurnId.make("unapproved-plugin-turn"),
+          payload: { _tag: "Plugin", plugin: "unapproved", input: {} },
+        }),
+      )
+      yield* machines.reportCapabilities(machineB, {
+        machineId: machineB,
+        incarnationId: incarnationB,
+        capabilities: ["fixture", "unapproved"],
+      })
+      expect(
+        yield* Effect.flip(
+          execution.claim(machineB, {
+            ...claimInput("unapproved-plugin"),
+            incarnationId: incarnationB,
+          }),
+        ),
+      ).toMatchObject({ reason: "UnavailableCapability" })
+      expect(yield* sessions.active(sessionB)).toBeNull()
       const request = P.AdmitInput.make({
         sessionId: sessionA,
         requestKey: P.RequestKey.make("plugin"),
