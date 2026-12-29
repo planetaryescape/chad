@@ -311,6 +311,32 @@ browser authentication; they do not make the dashboard public.
 The private pool gateway credential is server-only. Neither it nor the owner
 API credential belongs in dashboard assets or native executor environments.
 
+### Phone Workspace sign-in
+
+`GET /workspace/connect` shows an owner-authenticated approval page. The phone
+supplies a new `phone-UUID` client ID, name, credential hash and short approval
+deadline. Only explicit same-origin form approval registers that hash in the
+existing client-credential store. The app generates and keeps the secret in
+Keychain before opening the browser. Compare the app's approval code with the
+page's code; it identifies the credential verifier being approved.
+
+Approval grants Workspace only, with a one-year credential lifetime. It never
+grants executor, administration or recording permissions. Registration is
+insert-only and retry-safe: replays cannot overwrite, rotate, extend or revive
+an existing credential. The owner can revoke it through `/api/clients/revoke`.
+There is no separate phone Access service token or pending cloud request table.
+The app verifies its saved credential with a read-only catalog request before
+marking itself connected, including after interrupted approval.
+
+Build the app with `CHAD_WORKSPACE_URL` set to the direct cloud origin. Live
+Access must allow owner browser sign-in on the dashboard and approval routes,
+and let client API traffic reach Chad's authentication without a service token.
+Chad still rejects missing, incorrect, expired and revoked Workspace credentials.
+This code does not change Access policy. Review the deployed route/policy plan
+before approval; do not bypass all application routes or give the phone an owner
+credential. Test signed-in edits with the desktop offline before calling the
+direct-access transition complete.
+
 ### Approved infrastructure deployment
 
 Run deployment commands in a named Rex terminal from the repository root:

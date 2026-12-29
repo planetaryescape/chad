@@ -14,20 +14,37 @@ back into `store.json`. An edit to a copy that another device changed first is
 rejected and the phone keeps the server's version. `src/contract.ts` mirrors
 `cloud/src/sync/Contract.ts`; change both together.
 
-The phone authenticates with a normal Workspace client credential, client
-`iphone`, plus a Cloudflare Access service token for the Access application in
-front of the Worker. Both live in the Keychain with the Worker's URL. Swift adds
-them to each request, so TypeScript never sees them. To sign the phone in, run
-`cloud/scripts/provision-phone-client.ts --apply` on the machine that deploys
-the cloud. It shows a QR code holding `chad://workspace-sync#…`; scan it with
-the Camera, and Chad asks before saving. Running the script again rotates both
-secrets. Settings shows the connection and can disconnect the phone, which
-keeps its reminders and notes. Debug builds also read `CHAD_WORKSPACE_URL`,
-`CHAD_WORKSPACE_CLIENT_ID` and `CHAD_WORKSPACE_TOKEN` from the launch
-environment, for a simulator against a local server.
+Set `CHAD_WORKSPACE_URL` to the direct cloud origin when building. In Settings →
+Sync, tap Connect to Cloud, sign in as the owner in the browser, compare the
+approval code with the app and approve this phone. No computer or phone-specific
+Cloudflare Access service token is needed. The normal revocable Workspace client
+credential stays in Keychain; Swift adds it to requests and TypeScript sees only
+its client ID. The credential cannot execute or administer workers. It expires
+after a year unless revoked earlier through the owner's client-credential API.
 
-On first sync, every reminder and note on the phone uploads and the web's come
-down. Device-only records upload; an existing cloud record with the same ID wins
+The phone saves its pending credential before opening the browser. A retry first
+checks that same credential, including after app termination between approval
+and local confirmation. Browser URLs contain only its public verifier and ID;
+callbacks contain only the ID. A callback alone never starts sync. The app must
+prove the credential works against the cloud before saving the connection.
+Approval links have a client-proposed deadline of at most ten minutes; expiry
+does not revoke a credential already approved. Replaying approval cannot change
+an existing credential, extend it, undo a rotation or restore revoked access.
+
+This source does not change live Cloudflare Access policies. Browser routes need
+owner Access sign-in; client API routes need to reach Chad's own credential
+checks without requiring an Access service token. A service-token-only edge
+policy still blocks this flow. Review and approve that infrastructure change
+before live use. Disconnect stops sync without deleting phone records or cloud
+records; owner revocation separately invalidates a lost phone's credential.
+
+Older QR sign-in links (`chad://workspace-sync#…`) remain readable. Debug builds
+also read `CHAD_WORKSPACE_URL`, `CHAD_WORKSPACE_CLIENT_ID` and
+`CHAD_WORKSPACE_TOKEN` from the launch environment to seed a simulator
+connection, or `CHAD_WORKSPACE_SIGN_IN_URL` to test browser approval locally.
+
+On first sync, phone and cloud records reconcile. Device-only records upload;
+an existing cloud record with the same ID wins
 without overwriting it from an unversioned phone copy. A versioned record missing
 from the cloud is not recreated. Before a cloud view replaces phone contents,
 sync saves the previous phone store in `sync/recovery-local.json`. If that copy

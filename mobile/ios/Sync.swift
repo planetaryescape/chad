@@ -1,7 +1,10 @@
+import AuthenticationServices
+import CryptoKit
 import EffectSwiftUI
 import Foundation
 import Security
 import SwiftUI
+import UIKit
 
 /// The Workspace client key this phone syncs with, the Worker it syncs to and the
 /// Cloudflare Access service token in front of it. It stays in the Keychain and in Swift;
@@ -30,26 +33,43 @@ struct WorkspaceCredential: Codable, Sendable, Equatable {
 }
 
 enum WorkspaceKeychain {
-    private static let query: [CFString: Any] = [
+    private static func query(_ account: String) -> [CFString: Any] { [
         kSecClass: kSecClassGenericPassword,
         kSecAttrService: "dev.planetaryescape.chad.workspace",
-        kSecAttrAccount: "workspace",
-    ]
+        kSecAttrAccount: account,
+    ] }
 
     static func read() throws -> WorkspaceCredential? {
-        var lookup = query
+        try readData("workspace").map { try JSONDecoder().decode(WorkspaceCredential.self, from: $0) }
+    }
+
+    static func readAttempt() throws -> WorkspaceConnectionAttempt? {
+        try readData("pending").map { try JSONDecoder().decode(WorkspaceConnectionAttempt.self, from: $0) }
+    }
+
+    private static func readData(_ account: String) throws -> Data? {
+        var lookup = query(account)
         lookup[kSecReturnData] = true
         lookup[kSecMatchLimit] = kSecMatchLimitOne
         var result: CFTypeRef?
         let status = SecItemCopyMatching(lookup as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else { throw URLError(.userAuthenticationRequired) }
-        return try JSONDecoder().decode(WorkspaceCredential.self, from: data)
+        return data
     }
 
     static func save(_ credential: WorkspaceCredential) throws {
+        try saveData(JSONEncoder().encode(credential), account: "workspace")
+    }
+
+    static func saveAttempt(_ attempt: WorkspaceConnectionAttempt) throws {
+        try saveData(JSONEncoder().encode(attempt), account: "pending")
+    }
+
+    private static func saveData(_ data: Data, account: String) throws {
+        let query = query(account)
         let changes: [CFString: Any] = [
-            kSecValueData: try JSONEncoder().encode(credential),
+            kSecValueData: data,
             kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
@@ -75,9 +95,33 @@ enum WorkspaceKeychain {
     }
     #endif
 
-    static func clear() throws {
-        let status = SecItemDelete(query as CFDictionary)
+    static func clear(account: String = "workspace") throws {
+        let status = SecItemDelete(query(account) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw URLError(.cannotRemoveFile) }
+    }
+}
+
+struct WorkspaceConnectionAttempt: Codable {
+    let credential: WorkspaceCredential
+    let name: String
+    let approvalExpiresAt: Int64
+
+    private var credentialHash: String {
+        SHA256.hash(data: Data(credential.token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    var code: String { String(credentialHash.prefix(8)).uppercased() }
+
+    var approvalURL: URL? {
+        guard let base = credential.baseURL else { return nil }
+        var components = URLComponents(url: base.appending(path: "workspace/connect"), resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "clientId", value: credential.clientId),
+            URLQueryItem(name: "name", value: name),
+            URLQueryItem(name: "credentialHash", value: credentialHash),
+            URLQueryItem(name: "approvalExpiresAt", value: String(approvalExpiresAt)),
+        ]
+        return components?.url
     }
 }
 
@@ -94,23 +138,127 @@ private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/// Signs this phone in from the link in the QR code that
+/// Signs this phone in through owner browser approval or the link in the QR code that
 /// `cloud/scripts/provision-phone-client.ts` shows: `chad://workspace-sync#<base64url JSON>`.
 /// The secret is in the fragment, so no server ever receives the link itself.
 @MainActor
-final class WorkspaceAccount: ObservableObject {
+final class WorkspaceAccount: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
     static let shared = WorkspaceAccount()
 
     @Published private(set) var current: WorkspaceCredential?
     /// A sign-in link waiting for the owner to confirm it.
     @Published var pending: WorkspaceCredential?
     @Published private(set) var error = ""
+    @Published private(set) var busy = false
+    @Published private(set) var pairingCode = ""
+    private var browser: ASWebAuthenticationSession?
+    private var job: Task<Void, Never>?
 
-    private init() { current = try? WorkspaceKeychain.read() }
+    private override init() {
+        super.init()
+        do { current = try WorkspaceKeychain.read() }
+        catch { self.error = "Saved sign-in could not be read. Your phone data is unchanged." }
+    }
 
     var host: String { current?.baseURL?.host ?? "" }
 
+    private var configuredURL: String? {
+        #if DEBUG
+        if let value = ProcessInfo.processInfo.environment["CHAD_WORKSPACE_SIGN_IN_URL"] { return value }
+        #endif
+        return Bundle.main.object(forInfoDictionaryKey: "ChadWorkspaceURL") as? String
+    }
+
+    func connect() {
+        guard !busy, current == nil else { return }
+        busy = true
+        error = ""
+        job = Task { [weak self] in
+            guard let self else { return }
+            defer { busy = false }
+            do {
+                guard let url = configuredURL, !url.isEmpty else {
+                    error = "Cloud sign-in is not configured in this build. Your reminders and notes stay on this phone."
+                    return
+                }
+                guard try WorkspaceKeychain.read() == nil else { throw URLError(.userAuthenticationRequired) }
+                var attempt = try WorkspaceKeychain.readAttempt()
+                if let saved = attempt {
+                    guard saved.credential.valid, saved.credential.url == url else { throw URLError(.badURL) }
+                    // An approval may have committed before the app/browser stopped.
+                    // Prove the saved credential works before allocating another ID.
+                    if try await SyncBridge.verify(saved.credential) {
+                        try finish(saved.credential)
+                        return
+                    }
+                }
+                let now = Int64(Date().timeIntervalSince1970 * 1_000)
+                if (attempt?.approvalExpiresAt ?? 0) <= now {
+                    var bytes = [UInt8](repeating: 0, count: 32)
+                    guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { throw URLError(.unknown) }
+                    let token = Data(bytes).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+                    let credential = WorkspaceCredential(url: url, clientId: "phone-\(UUID().uuidString.lowercased())", token: token, accessClientId: nil, accessClientSecret: nil)
+                    guard credential.valid else { throw URLError(.badURL) }
+                    let created = WorkspaceConnectionAttempt(credential: credential, name: "Chad on iPhone", approvalExpiresAt: now + 590_000)
+                    try WorkspaceKeychain.saveAttempt(created)
+                    attempt = created
+                }
+                guard let attempt, let approvalURL = attempt.approvalURL else { throw URLError(.badURL) }
+                pairingCode = attempt.code
+                try await authorize(approvalURL, clientId: attempt.credential.clientId)
+                guard try await SyncBridge.verify(attempt.credential) else { throw URLError(.userAuthenticationRequired) }
+                try finish(attempt.credential)
+            } catch {
+                self.error = "Sign-in could not be verified. Retry to resume the same request. Your reminders and notes are unchanged."
+                Telemetry.failure("sync.sign_in", error)
+            }
+        }
+    }
+
+    private func finish(_ credential: WorkspaceCredential) throws {
+        try WorkspaceKeychain.save(credential)
+        current = credential
+        pairingCode = ""
+        error = ""
+        // If cleanup fails, the proven current credential still remains durable.
+        do { try WorkspaceKeychain.clear(account: "pending") }
+        catch { Telemetry.failure("sync.sign_in_cleanup", error) }
+        NotificationCenter.default.post(name: StoreFile.changed, object: nil)
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            .first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+    }
+
+    private func authorize(_ url: URL, clientId: String) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            var completed = false
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "chad") { [weak self] callback, _ in
+                Task { @MainActor in
+                    guard !completed else { return }
+                    completed = true
+                    self?.browser = nil
+                    guard let callback, callback.scheme == "chad", callback.host == "workspace-connected",
+                          URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "client" })?.value == clientId
+                    else { continuation.resume(throwing: URLError(.userAuthenticationRequired)); return }
+                    continuation.resume()
+                }
+            }
+            session.presentationContextProvider = self
+            session.prefersEphemeralWebBrowserSession = false
+            browser = session
+            if !session.start() {
+                guard !completed else { return }
+                completed = true
+                browser = nil
+                continuation.resume(throwing: URLError(.cannotConnectToHost))
+            }
+        }
+    }
+
     func open(_ link: URL) {
+        guard !busy else { return }
         guard link.scheme == "chad", link.host == "workspace-sync" else { return }
         var text = (link.fragment ?? "").replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         text += String(repeating: "=", count: (4 - text.count % 4) % 4)
@@ -141,7 +289,9 @@ final class WorkspaceAccount: ObservableObject {
 
     /// Stops syncing. Reminders and notes stay on this phone.
     func disconnect() {
+        guard !busy else { return }
         do {
+            try WorkspaceKeychain.clear(account: "pending")
             try WorkspaceKeychain.clear()
             current = nil
         } catch {
@@ -167,9 +317,14 @@ struct WorkspaceSyncSection: View {
                     .foregroundStyle(.secondary)
                 Button("Disconnect This Phone", role: .destructive) { account.disconnect() }
             } else {
-                Text("Not connected. On your computer, run the phone sign-in script, then scan its QR code with the Camera app.")
+                Button(account.busy ? "Waiting for Approval…" : "Connect to Cloud") { account.connect() }
+                    .disabled(account.busy)
+                Text("Sign in as the owner in your browser, compare the code and approve this phone. No computer or separate Access key is needed.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                if !account.pairingCode.isEmpty {
+                    LabeledContent("Approval code", value: account.pairingCode)
+                }
             }
             if !account.error.isEmpty {
                 Text(account.error).font(.footnote).foregroundStyle(.red)
@@ -232,6 +387,26 @@ enum SyncBridge {
 
     private static var folder: URL { URL.applicationSupportDirectory.appending(path: "sync") }
     private static let names = Set(["journal-tasks", "journal-notes", "snapshot-tasks", "snapshot-notes", "recovery-local"])
+
+    /// A callback is not proof of approval. Confirm using the private credential
+    /// against a read-only Workspace operation, without accepting redirects/cookies.
+    static func verify(_ credential: WorkspaceCredential) async throws -> Bool {
+        guard let base = credential.baseURL else { throw URLError(.badURL) }
+        var request = URLRequest(url: base.appending(path: "api/catalog/get"))
+        request.httpMethod = "POST"
+        request.httpBody = Data("{}".utf8)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
+        request.setValue(credential.clientId, forHTTPHeaderField: "X-Chad-Client-Id")
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if response.statusCode == 401 { return false }
+        guard response.statusCode == 200,
+              response.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("application/json") == true,
+              (try JSONSerialization.jsonObject(with: data)) is [String: Any]
+        else { throw URLError(.userAuthenticationRequired) }
+        return true
+    }
 
     /// A read-only, owner-requested export. Raw file text also preserves damaged
     /// JSON for manual recovery. Credentials are never included. No replay path.

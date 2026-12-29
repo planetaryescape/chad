@@ -14,6 +14,7 @@ import {
   ClientCredentialUpdateInput,
   ClientCredentials,
   ClientGrants,
+  WorkspaceConnectInput,
 } from "./ClientCredentials.ts"
 import { clientCredentials } from "./schema.ts"
 
@@ -154,6 +155,56 @@ export const ClientCredentialStoreLive = Layer.effect(
           metadata: yield* decodeMetadata(row),
         }
       }),
+      connectWorkspace: Effect.fn("ClientCredentialStore.connectWorkspace")(
+        function* (raw) {
+          const input = yield* decodeInput(WorkspaceConnectInput, raw)
+          const now = yield* Clock.currentTimeMillis
+          if (
+            input.approvalExpiresAt <= now ||
+            input.approvalExpiresAt > now + 600_000
+          )
+            return yield* fail("invalid_input")
+          // Insert-only: replay cannot resurrect a revoked client, undo a
+          // rotation, extend its lifetime or replace an existing credential.
+          yield* query(() =>
+            db
+              .insert(clientCredentials)
+              .values({
+                clientId: input.clientId,
+                name: input.name,
+                credentialHash: input.credentialHash,
+                grants: JSON.stringify([{ _tag: "Workspace" }]),
+                revoked: false,
+                revokedAt: null,
+                expiresAt: now + 365 * 86_400_000,
+                revision: 1,
+                createdAt: now,
+                updatedAt: now,
+              })
+              .onConflictDoNothing(),
+          )
+          const row = yield* query(() =>
+            db
+              .select()
+              .from(clientCredentials)
+              .where(eq(clientCredentials.clientId, input.clientId))
+              .get(),
+          )
+          if (row === undefined) return yield* fail("unavailable")
+          const metadata = yield* decodeMetadata(row)
+          if (
+            metadata.revoked ||
+            metadata.revision !== 1 ||
+            metadata.expiresAt <= now ||
+            metadata.name !== input.name ||
+            metadata.grants.length !== 1 ||
+            metadata.grants[0]?._tag !== "Workspace" ||
+            !crypto.matches(row.credentialHash, input.credentialHash)
+          )
+            return yield* fail("conflict")
+          return metadata
+        },
+      ),
       list: Effect.fn("ClientCredentialStore.list")(function* (raw) {
         const input = yield* decodeInput(ClientCredentialListInput, raw)
         const rows = yield* query(() =>

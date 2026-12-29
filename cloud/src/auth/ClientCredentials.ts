@@ -95,6 +95,20 @@ export interface ClientCredentialIssueInput extends Schema.Schema.Type<
   typeof ClientCredentialIssueInput
 > {}
 
+// Browser approval accepts only a new phone identity and a public verifier.
+// Grants and credential lifetime are server-owned, never URL parameters.
+export const WorkspaceConnectInput = Schema.Struct({
+  clientId: ClientId.check(
+    Schema.isPattern(
+      /^phone-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    ),
+  ),
+  name: Name,
+  credentialHash: ClientCredentialRecord.fields.credentialHash,
+  approvalExpiresAt: ClientTimestamp,
+})
+export type WorkspaceConnectInput = typeof WorkspaceConnectInput.Type
+
 export const ClientCredentialListInput = Schema.Struct({
   after: Schema.NullOr(ClientId),
   limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
@@ -131,6 +145,9 @@ export class ClientCredentialStore extends Context.Service<
       },
       ClientCredentialError
     >
+    readonly connectWorkspace: (
+      input: WorkspaceConnectInput,
+    ) => Effect.Effect<ClientCredentialMetadata, ClientCredentialError>
     readonly list: (input: ClientCredentialListInput) => Effect.Effect<
       {
         readonly items: ReadonlyArray<ClientCredentialMetadata>
