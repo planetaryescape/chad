@@ -245,6 +245,9 @@ export const plan = (
   for (const item of next.items) {
     const task = byTask.get(item.id)
     if (task === undefined) {
+      // A revision proves this existed in the cloud. Absence is not a new
+      // capture: keep its displaced contents in recovery, never resurrect it.
+      if (item.revision !== undefined) continue
       commands.push({
         kind: "tasks",
         action: "capture",
@@ -269,7 +272,7 @@ export const plan = (
       continue
     }
     // A copy older than the cloud's is stale, not a change.
-    if (item.revision !== undefined && item.revision !== task.revision) continue
+    if (item.revision === undefined || item.revision !== task.revision) continue
     let revision = task.revision
     let isClosed = closed(task)
     const change = (payload: TaskChange) => {
@@ -314,6 +317,7 @@ export const plan = (
       continue
     }
     if (synced === undefined) {
+      if (note.revision !== undefined) continue
       // An empty new note waits until it has something to sync.
       if (note.title.trim() === "" && note.body.trim() === "") continue
       commands.push({
@@ -328,7 +332,7 @@ export const plan = (
       })
       continue
     }
-    if (note.revision !== undefined && note.revision !== synced.revision)
+    if (note.revision === undefined || note.revision !== synced.revision)
       continue
     const title = noteTitle(note)
     if (title !== synced.title || note.body !== synced.body)
@@ -352,6 +356,7 @@ export const plan = (
       if (
         items.has(item.id) ||
         task === undefined ||
+        item.revision !== task.revision ||
         task.status === "cancelled"
       )
         continue
@@ -383,6 +388,7 @@ export const plan = (
       if (
         kept.has(note.id) ||
         synced === undefined ||
+        note.revision !== synced.revision ||
         synced.state !== "active"
       )
         continue

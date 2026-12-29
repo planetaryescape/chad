@@ -91,6 +91,30 @@ test("a stale phone copy never overwrites a newer web edit", () => {
   })
 })
 
+test("missing cloud records are not resurrected and colliding unrevisioned copies do not overwrite them", () => {
+  const local = project([task("t")], [note("n")], { items: [], notes: [] })
+  expect(plan([], [], local).commands).toEqual([])
+  const collision: Store = {
+    items: local.items.map(({ revision: _revision, ...item }) => ({
+      ...item,
+      title: "Unique phone task",
+    })),
+    notes: local.notes.map(({ revision: _revision, ...entry }) => ({
+      ...entry,
+      body: "Unique phone note",
+    })),
+  }
+  expect(plan([task("t")], [note("n")], collision).commands).toEqual([])
+  expect(
+    plan(
+      [task("t", { revision: 5 })],
+      [note("n", { revision: 6 })],
+      { items: [], notes: [] },
+      local,
+    ).commands,
+  ).toEqual([])
+})
+
 test("phone edits become the server's own changes, in an order it accepts", () => {
   const due = new Date(2026, 11, 28, 9, 0).getTime()
   const tasks = [

@@ -1,5 +1,6 @@
 import type * as Source from "@yielded/sync/Source"
 import { Client } from "@yielded/sync/client"
+import { Intent } from "@yielded/sync/client/Model"
 import { CurrentActor } from "@yielded/sync/client/CurrentActor"
 import {
   JournalRow,
@@ -17,6 +18,7 @@ import * as Schema from "effect/Schema"
 import * as Semaphore from "effect/Semaphore"
 import * as Stream from "effect/Stream"
 import { type Kind, type Note, Notes, type Task, Tasks } from "./contract"
+import { Store } from "./domain"
 import { type Command, NotesClient, TasksClient } from "./replica"
 
 /** How often an open app checks for web and MCP changes. */
@@ -130,10 +132,16 @@ export const transport = (kind: Kind) =>
   )
 
 const Journal = Schema.fromJsonString(
-  Schema.Struct({ rows: Schema.Array(JournalRow) }),
+  Schema.Struct({
+    rows: Schema.Array(JournalRow),
+    recovered: Schema.optionalKey(Schema.Array(JournalRow)),
+  }),
 )
 const decodeJournal = Schema.decodeUnknownEffect(Journal)
 const encodeJournal = Schema.encodeUnknownEffect(Journal)
+const decodeTarget = Schema.decodeUnknownOption(
+  Schema.Struct({ id: Schema.String }),
+)
 
 const unavailable = (message: string) => () =>
   new PersistenceError({ reason: "Unavailable", message })
@@ -151,6 +159,77 @@ const writeFile = (name: string, json: string) =>
     Effect.mapError(unavailable("Sync data could not be saved.")),
   )
 
+const LocalRecovery = Schema.fromJsonString(
+  Schema.Struct({ copies: Schema.Array(Store) }),
+)
+const encodeStoreCopy = Schema.encodeSync(Schema.fromJsonString(Store))
+const recoveryLock = Semaphore.makeUnsafe(1)
+
+/** Keeps displaced device contents before any cloud projection replaces the store.
+ * Copies are export-only, never replayed. Unreadable/full storage blocks replacement.
+ */
+export const preserveProjection = Effect.fn("Mobile.preserveProjection")(
+  function* (store: Store) {
+    if (
+      store.items.length === 0 &&
+      store.notes.length === 0 &&
+      store.voiceReceipt === undefined
+    )
+      return
+    const json = yield* readFile("recovery-local")
+    const saved =
+      json === null
+        ? { copies: [] }
+        : yield* Schema.decodeUnknownEffect(LocalRecovery)(json).pipe(
+            Effect.mapError(
+              unavailable(
+                "Recovery copies are unreadable. Nothing was replaced.",
+              ),
+            ),
+          )
+    if (
+      saved.copies.some(
+        (copy) => encodeStoreCopy(copy) === encodeStoreCopy(store),
+      )
+    )
+      return
+    const next = yield* Schema.encodeEffect(LocalRecovery)({
+      copies: [...saved.copies, store],
+    }).pipe(Effect.mapError(unavailable("Recovery data could not be saved.")))
+    yield* writeFile("recovery-local", next)
+  },
+  recoveryLock.withPermits(1),
+)
+
+/** Reads durable recovery availability, including after restarting the app. */
+export const recovery = Effect.gen(function* () {
+  const held = new Set<string>()
+  let copies = 0
+  for (const kind of ["tasks", "notes"] as const) {
+    const json = yield* readFile(`journal-${kind}`)
+    if (json === null) continue
+    const saved = yield* decodeJournal(json).pipe(
+      Effect.mapError(unavailable("Recovery commands are unreadable.")),
+    )
+    copies += saved.recovered?.length ?? 0
+    for (const row of saved.recovered ?? []) {
+      const intent = Schema.decodeUnknownOption(Intent)(row.value)
+      if (Option.isNone(intent) || intent.value.command.action !== "capture")
+        continue
+      const target = decodeTarget(intent.value.command.payload)
+      if (Option.isSome(target)) held.add(`${kind}:${target.value.id}`)
+    }
+  }
+  const local = yield* readFile("recovery-local")
+  if (local !== null) {
+    const saved = yield* Schema.decodeUnknownEffect(LocalRecovery)(local).pipe(
+      Effect.mapError(unavailable("Recovery copies are unreadable.")),
+    )
+    copies += saved.copies.length
+  }
+  return { copies, held }
+})
+
 /**
  * The pending-command journal and snapshot cache for one source, each one
  * file that Swift replaces atomically. The app runs one sync runtime, and
@@ -163,12 +242,11 @@ export const persistence = (kind: Kind, actorId: string) =>
       const lock = yield* Semaphore.make(1)
       const journalName = `journal-${kind}`
       const snapshotName = `snapshot-${kind}`
-      const rows = readFile(journalName).pipe(
+      const journal = readFile(journalName).pipe(
         Effect.flatMap((json) =>
           json === null
-            ? Effect.succeed([])
+            ? Effect.succeed({ rows: [], recovered: [] })
             : decodeJournal(json).pipe(
-                Effect.map(({ rows }) => rows),
                 Effect.mapError(unavailable("Pending changes are unreadable.")),
               ),
         ),
@@ -177,9 +255,9 @@ export const persistence = (kind: Kind, actorId: string) =>
         actorId,
         intentJournal: {
           load: (address, limit) =>
-            rows.pipe(
-              Effect.map((all) =>
-                all
+            journal.pipe(
+              Effect.map(({ rows }) =>
+                rows
                   .filter(
                     (row) =>
                       row.address.kind === address.kind &&
@@ -190,7 +268,8 @@ export const persistence = (kind: Kind, actorId: string) =>
             ),
           commit: (address, changes) =>
             Effect.gen(function* () {
-              const current = yield* rows
+              const saved = yield* journal
+              const current = saved.rows
               const ids = new Set(current.map((row) => row.commandId))
               const touched = [...changes.insert, ...changes.replace]
               if (
@@ -215,7 +294,27 @@ export const persistence = (kind: Kind, actorId: string) =>
                   .map((row) => replaced.get(row.commandId) ?? row),
                 ...changes.insert,
               ]
-              const json = yield* encodeJournal({ rows: next }).pipe(
+              // Yielded removes a rejected intent before exposing its failure.
+              // Move its original bytes to recovery in the SAME atomic write.
+              // Accepted rows can also be removed in that batch, so consult the
+              // replacement first. Unknown rows are retained conservatively.
+              // An immediately reflected success may remove a Pending row too;
+              // these copies are not a rejection log and must never be replayed.
+              const recovered = new Map(
+                (saved.recovered ?? []).map((row) => [row.commandId, row]),
+              )
+              for (const row of current) {
+                if (!removed.has(row.commandId)) continue
+                const intent = Schema.decodeUnknownOption(Intent)(
+                  (replaced.get(row.commandId) ?? row).value,
+                )
+                if (Option.isNone(intent) || intent.value.phase !== "Accepted")
+                  recovered.set(row.commandId, row)
+              }
+              const json = yield* encodeJournal({
+                rows: next,
+                recovered: [...recovered.values()],
+              }).pipe(
                 Effect.mapError(unavailable("Pending changes are invalid.")),
               )
               yield* writeFile(journalName, json)
@@ -240,6 +339,8 @@ export interface View {
   readonly notes: ReadonlyArray<Note>
   /** Commands the server rejected since the last view, such as a stale edit. */
   readonly rejected: number
+  /** Export-only copies may include changes that already reached the cloud. */
+  readonly recoveryCopies: number
   readonly offline: boolean
 }
 
@@ -249,13 +350,6 @@ let leases:
       readonly notes: Client.Lease<typeof Notes.spec>
     }
   | undefined
-
-// A capture the server refused, such as one over the workspace's 500-item cap,
-// stays in store.json unsent and would be planned again on every view. Its
-// item is held until the app restarts, so the phone keeps it without resending
-// it in a loop.
-const captures = new Map<string, string>()
-const held = new Set<string>()
 
 const send = (
   command: Command,
@@ -279,19 +373,16 @@ const send = (
  * command that cannot be journaled does not stop the others.
  */
 export const enqueue = (commands: ReadonlyArray<Command>) =>
-  Effect.forEach(commands, (command) =>
-    held.has(command.payload.id)
-      ? Effect.succeed(true)
-      : send(command).pipe(
-          Effect.tap((commandId) =>
-            Effect.sync(() => {
-              if (command.action === "capture")
-                captures.set(commandId, command.payload.id)
-            }),
+  Effect.flatMap(recovery, ({ held }) =>
+    Effect.forEach(commands, (command) =>
+      command.action === "capture" &&
+      held.has(`${command.kind}:${command.payload.id}`)
+        ? Effect.succeed(true)
+        : send(command).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
           ),
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        ),
+    ),
   ).pipe(
     Effect.flatMap((queued) =>
       queued.every(Boolean)
@@ -306,7 +397,7 @@ export const enqueue = (commands: ReadonlyArray<Command>) =>
  */
 export const connect = (
   actorId: string,
-): Stream.Stream<View, Client.ClientError> =>
+): Stream.Stream<View, Client.ClientError | PersistenceError> =>
   Stream.unwrap(
     Effect.gen(function* () {
       const open = <S extends Source.Spec>(
@@ -336,7 +427,8 @@ export const connect = (
           leases = undefined
         }),
       )
-      // A rejection is reported once, then dismissed; its row stays as the server has it.
+      // Persistence already moved rejected payloads to recovery before Yielded
+      // exposes the failure. Dismissing this notice cannot discard those bytes.
       const settle = <S extends Source.Spec>(
         lease: Client.Lease<S>,
         replica: Client.State<S>,
@@ -344,11 +436,7 @@ export const connect = (
         Effect.as(
           Effect.forEach(
             replica.failures,
-            ({ commandId }) => {
-              const id = captures.get(commandId)
-              if (id !== undefined) held.add(id)
-              return lease.dismissFailure(commandId)
-            },
+            ({ commandId }) => lease.dismissFailure(commandId),
             { discard: true },
           ),
           replica.failures.length,
@@ -367,8 +455,12 @@ export const connect = (
               tasks: taskValue.tasks,
               notes: noteValue.notes,
               rejected,
+              recoveryCopies: (yield* recovery).copies,
               offline:
-                taskView.error !== undefined || noteView.error !== undefined,
+                taskView.error !== undefined ||
+                noteView.error !== undefined ||
+                taskView.connection !== "live" ||
+                noteView.connection !== "live",
             } satisfies View
           }),
         ),

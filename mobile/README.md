@@ -27,9 +27,26 @@ keeps its reminders and notes. Debug builds also read `CHAD_WORKSPACE_URL`,
 environment, for a simulator against a local server.
 
 On first sync, every reminder and note on the phone uploads and the web's come
-down; nothing is removed from either side. A capture the cloud refuses, such as
-one past its 500-item cap, stays on the phone and is retried when the app next
-starts. Notes over 16,000 characters stay on the phone and do not sync.
+down. Device-only records upload; an existing cloud record with the same ID wins
+without overwriting it from an unversioned phone copy. A versioned record missing
+from the cloud is not recreated. Before a cloud view replaces phone contents,
+sync saves the previous phone store in `sync/recovery-local.json`. If that copy
+cannot be saved or existing recovery data is unreadable, replacement stops.
+
+The journal retains commands removed without a confirmed acceptance in the same
+atomic write that removes them from the pending queue. A refused capture, such as
+one past the cloud's 500-item cap, stays on the phone and is held across restarts
+rather than sent repeatedly. Notes over 16,000 characters stay on the phone and
+do not sync.
+
+Settings → Sync → Export Recovery Copies exposes a read-only export of the
+current store, sync journals, cached snapshots and displaced phone copies. It
+never includes Keychain credentials, replays commands or clears recovery data.
+Save it somewhere private and compare it with the cloud before manually copying
+an edit back. These conservative copies can include changes already synced;
+they are not a list of conflicts. Copies are deduplicated but not pruned, so
+storage use grows with changed stores. They are local recovery, not an off-device
+backup, and cannot protect against losing the phone.
 
 - `src/` is state, rules and what each screen shows, in TypeScript with Effect SwiftUI.
 - `ios/` is what only Swift can do: the screens (modelled on Reminders and Notes), the storage file and the nagging notifications.

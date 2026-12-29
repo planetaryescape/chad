@@ -1,6 +1,8 @@
 import { defineNativeView } from "effect-swiftui"
 import { defineNativeService } from "effect-swiftui/service"
 import { Effect, Schema } from "effect"
+import type { Store } from "./domain"
+import { preserveProjection } from "./sync"
 import type { NoteRow, Reminder } from "./view"
 
 export const Root = <Event>() =>
@@ -26,6 +28,8 @@ export interface SaveStoreInput {
   readonly json: string
   readonly expectedJson: string
   readonly saveId: number
+  /** Previous device contents displaced by a cloud projection, saved first. */
+  readonly recovery?: Store
   readonly voice?: {
     readonly id: string
     readonly kind: "reminder" | "note" | "append"
@@ -60,7 +64,19 @@ const nativeSaveStore = defineNativeService<SaveStoreInput, unknown>(
 export const saveStore = Effect.fn("Mobile.saveStore")(function* (
   input: SaveStoreInput,
 ) {
-  const response = yield* nativeSaveStore(input).pipe(
+  const { recovery, ...save } = input
+  if (recovery !== undefined)
+    yield* preserveProjection(recovery).pipe(
+      Effect.mapError(
+        (failure) =>
+          new MobileNativeFailure({
+            operation: "save",
+            category: "bridge",
+            message: failure.message,
+          }),
+      ),
+    )
+  const response = yield* nativeSaveStore(save).pipe(
     Effect.mapError(
       () =>
         new MobileNativeFailure({

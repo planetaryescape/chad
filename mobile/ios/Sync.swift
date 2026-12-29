@@ -154,6 +154,8 @@ final class WorkspaceAccount: ObservableObject {
 
 struct WorkspaceSyncSection: View {
     @ObservedObject private var account = WorkspaceAccount.shared
+    @State private var recoveryExport: String?
+    @State private var recoveryError = ""
 
     var body: some View {
         Section("Sync") {
@@ -171,6 +173,23 @@ struct WorkspaceSyncSection: View {
             }
             if !account.error.isEmpty {
                 Text(account.error).font(.footnote).foregroundStyle(.red)
+            }
+            Button("Export Recovery Copies") {
+                recoveryExport = nil
+                do {
+                    recoveryExport = try SyncBridge.exportRecovery()
+                    recoveryError = ""
+                } catch {
+                    recoveryError = "Recovery files could not be read. Nothing was removed."
+                }
+            }
+            if let recoveryExport {
+                ShareLink("Share Recovery Export", item: recoveryExport)
+                Text("Contains private task and note text, retained commands and displaced phone copies. Some may already be synced. Save the export somewhere private, compare it with the cloud and manually copy only the edits you want to keep. Exporting never sends commands or clears these files.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if !recoveryError.isEmpty {
+                Text(recoveryError).font(.footnote).foregroundStyle(.red)
             }
         }
     }
@@ -212,7 +231,24 @@ enum SyncBridge {
     }()
 
     private static var folder: URL { URL.applicationSupportDirectory.appending(path: "sync") }
-    private static let names = Set(["journal-tasks", "journal-notes", "snapshot-tasks", "snapshot-notes"])
+    private static let names = Set(["journal-tasks", "journal-notes", "snapshot-tasks", "snapshot-notes", "recovery-local"])
+
+    /// A read-only, owner-requested export. Raw file text also preserves damaged
+    /// JSON for manual recovery. Credentials are never included. No replay path.
+    @MainActor static func exportRecovery() throws -> String {
+        var files: [String: String] = [:]
+        for name in names.sorted() {
+            let url = folder.appending(path: "\(name).json")
+            if FileManager.default.fileExists(atPath: url.path) {
+                files["\(name).json"] = try String(contentsOf: url, encoding: .utf8)
+            }
+        }
+        if FileManager.default.fileExists(atPath: StoreFile.url.path) {
+            files["store.json"] = try String(contentsOf: StoreFile.url, encoding: .utf8)
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["format": 1, "files": files], options: [.prettyPrinted, .sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
 
     private struct RequestInput: Decodable {
         let kind: String

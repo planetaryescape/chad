@@ -301,3 +301,71 @@ test("phone changes, including lock-screen ones, are sent as sync commands", () 
     sent(ChadMobile.update(saved, Message.Loaded({ json: stale }), {})),
   ).toEqual([])
 })
+
+test("cloud projections carry displaced phone data into the durable recovery save", () => {
+  const local = {
+    items: [],
+    notes: [
+      {
+        id: "note",
+        title: "Phone",
+        body: "Only on phone",
+        revision: 1,
+        updatedAt: 2,
+        lastVoiceCaptureId: "voice",
+      },
+    ],
+  }
+  const loaded = modelOf(
+    ChadMobile.update(
+      modelOf(ChadMobile.init({})),
+      Message.Loaded({ json: JSON.stringify(local) }),
+      {},
+    ),
+  )
+  for (const notes of [
+    [],
+    [
+      {
+        id: "note",
+        title: "Cloud",
+        body: "New cloud version",
+        revision: 2,
+        state: "active" as const,
+        project: null,
+        createdAt: 1,
+        updatedAt: 3,
+      },
+    ],
+  ]) {
+    const next = ChadMobile.update(
+      loaded,
+      Message.Synced({
+        tasks: [],
+        notes,
+        rejected: 1,
+        offline: true,
+        recoveryCopies: 2,
+      }),
+      {},
+    )
+    expect(commandsOf(next)).toContainEqual(
+      expect.objectContaining({
+        name: "Save",
+        args: expect.objectContaining({ recovery: local }),
+      }),
+    )
+    expect(
+      commandsOf(next).some(
+        (command) => "name" in command && command.name === "Enqueue",
+      ),
+    ).toBe(false)
+    const model = modelOf(next)
+    const saved = modelOf(
+      ChadMobile.update(model, Message.Saved({ saveId: model.saveSeq }), {}),
+    )
+    expect(saved.syncStatus).toBe(model.syncStatus)
+    expect(saved.syncStatus).toContain("Offline")
+    expect(saved.syncStatus).toContain("Recovery")
+  }
+})

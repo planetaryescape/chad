@@ -36,6 +36,7 @@ const Save = Command.make(
       expectedJson: Schema.String,
       saveId: Schema.Number,
       voice: Schema.optionalKey(Domain.VoiceReference),
+      recovery: Schema.optionalKey(Domain.Store),
     },
     mode: "queue",
   },
@@ -109,6 +110,7 @@ const Model = Schema.Struct({
   loaded: Schema.Boolean,
   now: Schema.Number,
   error: Schema.String,
+  syncStatus: Schema.String,
   saveSeq: Schema.Number,
   savedSeq: Schema.Number,
   pendingSaves: Schema.Array(
@@ -134,6 +136,7 @@ export const Message = UiSchema.TaggedEnum({
     ...Synced.fields,
     rejected: Schema.Number,
     offline: Schema.Boolean,
+    recoveryCopies: Schema.optionalKey(Schema.Number),
   },
   Enqueued: {},
   SyncFailed: {},
@@ -188,6 +191,7 @@ const changed = (
   model: Model,
   store: Domain.Store,
   voice?: Domain.VoiceReference,
+  recovery?: Domain.Store,
 ) => {
   const saveId = model.saveSeq + 1
   return {
@@ -207,6 +211,7 @@ const changed = (
       expectedJson: encodeStore(model.store),
       saveId,
       ...(voice === undefined ? {} : { voice }),
+      ...(recovery === undefined ? {} : { recovery }),
     }),
   }
 }
@@ -267,7 +272,7 @@ const reconcile = (
   const store = Replica.project(sync.tasks, sync.notes, current)
   if (encodeStore(store) === encodeStore(current))
     return runAll($.evolve(model), [...commands, ...sends])
-  const { next, save } = changed(model, store)
+  const { next, save } = changed(model, store, undefined, current)
   return runAll($.evolve(next), [...commands, ...sends, save])
 }
 
@@ -287,6 +292,7 @@ export const ChadMobile = component({
     loaded: false,
     now: Date.now(),
     error: "",
+    syncStatus: "",
     saveSeq: 0,
     savedSeq: 0,
     pendingSaves: [],
@@ -345,12 +351,22 @@ export const ChadMobile = component({
       clientId === ($.model.account ?? null) && $.model.account !== undefined
         ? $.model
         : $.evolve({ account: clientId, sync: null }),
-    Synced: ($, { tasks, notes, rejected }) => {
+    Synced: ($, { tasks, notes, rejected, offline, recoveryCopies }) => {
+      const status = []
+      if (offline)
+        status.push(
+          "Offline or sync interrupted: showing the last available view.",
+        )
+      if (recoveryCopies !== undefined && recoveryCopies > 0)
+        status.push(
+          "Local recovery copies are available in Settings → Sync → Export Recovery Copies. Some may already be synced; review before reapplying.",
+        )
       const patch = {
         sync: { tasks, notes },
+        syncStatus: status.join(" "),
         ...(rejected > 0 && {
           error:
-            "Some changes did not sync. Items changed on the web first show the web version; new items the cloud refused stay on this phone.",
+            "Some changes did not sync. Their commands are saved in local recovery. Cloud versions are shown; refused new items stay on this phone. Export from Settings → Sync.",
         }),
       }
       if (!$.model.loaded) return $.evolve(patch)
@@ -366,7 +382,8 @@ export const ChadMobile = component({
     Enqueued: ($) => $.model,
     SyncFailed: ($) =>
       $.evolve({
-        error: "Sync is not working right now. Changes stay on this phone.",
+        syncStatus:
+          "Sync is not working right now. Check save errors; queued changes and recovery copies remain on this phone.",
       }),
     Saved: ($, { saveId }) =>
       $.evolve({
@@ -521,6 +538,7 @@ export const ChadMobile = component({
       store,
       now,
       error,
+      syncStatus,
       loaded,
       saveFailed,
       failedNonVoice,
@@ -536,7 +554,7 @@ export const ChadMobile = component({
           reminders: openReminders(store, now),
           completed: completedReminders(store, now),
           notes: noteRows(store, now),
-          error,
+          error: [error, syncStatus].filter((text) => text !== "").join("\n"),
           loaded,
           canReloadVoice:
             saveFailed &&
