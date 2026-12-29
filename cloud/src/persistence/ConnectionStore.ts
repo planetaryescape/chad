@@ -1,4 +1,4 @@
-import { and, eq, gt } from "drizzle-orm"
+import { and, eq, gt, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { Context, Effect, Layer, Schema } from "effect"
 import { D1Binding } from "../storage/D1.ts"
@@ -8,10 +8,21 @@ import { connectionOwners, connectionRecords as records } from "./schema.ts"
 export const ConnectionOwner = Schema.Struct({
   workspaceId: M.Identifier,
   connectorId: M.Identifier,
+  // An absent generation is the original tenure, never the current tenure.
+  ownershipGeneration: Schema.optionalKey(M.StoredRevision),
 })
 export interface ConnectionOwner extends Schema.Schema.Type<
   typeof ConnectionOwner
 > {}
+
+/** Rechecked inside each SQL read/write, after any earlier authorization read. */
+export const ownedBy = (owner: ConnectionOwner, connectionId: string) => sql`
+  EXISTS (SELECT 1 FROM ${connectionOwners}
+    WHERE ${connectionOwners.workspaceId} = ${owner.workspaceId}
+      AND ${connectionOwners.connectionId} = ${connectionId}
+      AND ${connectionOwners.connectorId} = ${owner.connectorId}
+      AND ${connectionOwners.ownershipGeneration} = ${owner.ownershipGeneration ?? 1})`
+
 export const Address = Schema.Struct({
   connectionId: M.Identifier,
   shardId: M.Identifier,
@@ -109,12 +120,16 @@ export const layer = Layer.effect(
       const stored = yield* M.decode(
         Schema.Struct({
           ...ConnectionOwner.fields,
+          ownershipGeneration: M.StoredRevision,
           connectionId: M.Identifier,
         }),
         row,
         "corrupt_store",
       )
-      if (stored.connectorId !== owner.connectorId)
+      if (
+        stored.connectorId !== owner.connectorId ||
+        stored.ownershipGeneration !== (owner.ownershipGeneration ?? 1)
+      )
         return yield* new M.PersistenceError({ reason: "forbidden" })
     })
     const designate = Effect.fn("ConnectionStore.designate")(function* (
@@ -123,6 +138,8 @@ export const layer = Layer.effect(
     ) {
       const owner = yield* M.decode(ConnectionOwner, rawOwner)
       const input = yield* M.decode(Connection, raw)
+      if ((owner.ownershipGeneration ?? 1) !== 1)
+        return yield* new M.PersistenceError({ reason: "forbidden" })
       yield* M.query(() =>
         db
           .insert(connectionOwners)
@@ -151,6 +168,7 @@ export const layer = Layer.effect(
               eq(records.workspaceId, owner.workspaceId),
               eq(records.connectionId, input.connectionId),
               eq(records.shardId, input.shardId),
+              ownedBy(owner, input.connectionId),
             ),
           )
           .limit(1),
@@ -173,13 +191,11 @@ export const layer = Layer.effect(
         if (input.expectedRevision === 0)
           return db
             .insert(records)
-            .values({
-              ...owner,
-              connectionId: input.connectionId,
-              shardId: input.shardId,
-              revision: 1,
-              resume,
-            })
+            .select(
+              sql`SELECT ${owner.workspaceId}, ${input.connectionId},
+              ${input.shardId}, ${owner.connectorId}, 1, ${resume}
+              WHERE ${ownedBy(owner, input.connectionId)}`,
+            )
             .onConflictDoNothing()
             .returning()
         return db
@@ -195,6 +211,7 @@ export const layer = Layer.effect(
               eq(records.connectionId, input.connectionId),
               eq(records.shardId, input.shardId),
               eq(records.revision, input.expectedRevision),
+              ownedBy(owner, input.connectionId),
             ),
           )
           .returning()
@@ -224,6 +241,7 @@ export const layer = Layer.effect(
               eq(records.workspaceId, owner.workspaceId),
               eq(records.connectorId, owner.connectorId),
               eq(records.connectionId, input.connectionId),
+              ownedBy(owner, input.connectionId),
               input.after === undefined
                 ? undefined
                 : gt(records.shardId, input.after),

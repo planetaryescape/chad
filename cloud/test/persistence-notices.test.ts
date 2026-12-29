@@ -8,7 +8,7 @@ import { machines } from "../src/execution/Tables.ts"
 import { ConnectionStore } from "../src/persistence/ConnectionStore.ts"
 import * as Persistence from "../src/persistence/Live.ts"
 import { Notices, type Notice } from "../src/persistence/Notices.ts"
-import { noticeRecords } from "../src/persistence/schema.ts"
+import { connectionOwners, noticeRecords } from "../src/persistence/schema.ts"
 import { D1Binding } from "../src/storage/D1.ts"
 
 const layer = Persistence.layer.pipe(
@@ -31,7 +31,7 @@ const intent = {
 } satisfies Parameters<Notices["Service"]["recordIntent"]>[1]
 const address = { scope, key: intent.key, connectionId: target.connectionId }
 
-it("fences producer inserts and updates when approval is removed after the authorization read", async () => {
+it("fences notice and resume writes when approval or connector tenure changes after authorization", async () => {
   const db = drizzle(env.DB)
   const producer = {
     _tag: "Producer",
@@ -76,7 +76,9 @@ it("fences producer inserts and updates when approval is removed after the autho
                 if (key === "raw")
                   return async (...args: Parameters<typeof statement.raw>) => {
                     if (
-                      /^(insert into|update) "persistence_notices"/i.test(text)
+                      /^(insert into|update) "persistence_(notices|connection_records)"/i.test(
+                        text,
+                      )
                     ) {
                       const beforeWrite = interrupt
                       interrupt = undefined
@@ -128,6 +130,115 @@ it("fences producer inserts and updates when approval is removed after the autho
     if (existing) expect(stored?.text).toBe(intent.text)
     else expect(stored).toBeNull()
   }
+  const changeTenure = async () => {
+    await db.update(connectionOwners).set({ ownershipGeneration: 2 })
+  }
+  const current = { ...owner, ownershipGeneration: 2 }
+  const resume = { _tag: "Json", content: { sequence: 17 } } as const
+  for (const existing of [false, true]) {
+    await db.update(connectionOwners).set({ ownershipGeneration: 1 })
+    const address = { connectionId: "discord", shardId: "resume" }
+    if (existing)
+      await run(
+        Effect.flatMap(ConnectionStore, (connections) =>
+          connections.update(owner, {
+            ...address,
+            expectedRevision: 0,
+            resume,
+          }),
+        ),
+      )
+    interrupt = changeTenure
+    const result = await Effect.runPromise(
+      Effect.flatMap(ConnectionStore, (connections) =>
+        connections.update(owner, {
+          ...address,
+          expectedRevision: existing ? 1 : 0,
+          resume: null,
+        }),
+      ).pipe(Effect.flip, Effect.provide(raced)),
+    )
+    expect(result.reason).toBe("forbidden")
+    expect(interrupt).toBeUndefined()
+    const stored = await run(
+      Effect.flatMap(ConnectionStore, (connections) =>
+        connections.get(current, address),
+      ),
+    )
+    expect(stored?.resume ?? null).toEqual(existing ? resume : null)
+  }
+  for (const existing of [false, true]) {
+    await db.update(connectionOwners).set({ ownershipGeneration: 1 })
+    if (existing)
+      await run(
+        Effect.flatMap(Notices, (notices) =>
+          notices.recordIntent(owner, intent),
+        ),
+      )
+    interrupt = changeTenure
+    const result = await Effect.runPromise(
+      Effect.flatMap(Notices, (notices) =>
+        notices.recordIntent(owner, { ...intent, text: "Stale tenure" }),
+      ).pipe(Effect.flip, Effect.provide(raced)),
+    )
+    expect(result.reason).toBe("forbidden")
+    expect(interrupt).toBeUndefined()
+    expect(
+      (
+        await run(
+          Effect.flatMap(Notices, (notices) => notices.get(current, address)),
+        )
+      )?.text ?? null,
+    ).toBe(existing ? intent.text : null)
+  }
+  await db.update(connectionOwners).set({ ownershipGeneration: 1 })
+  const reservation = {
+    ...address,
+    generation: 1,
+    expectedRevision: 1,
+    reservationId: "send",
+  }
+  interrupt = changeTenure
+  expect(
+    (
+      await Effect.runPromise(
+        Effect.flatMap(Notices, (notices) =>
+          notices.reserve(owner, reservation),
+        ).pipe(Effect.flip, Effect.provide(raced)),
+      )
+    ).reason,
+  ).toBe("forbidden")
+  await db.update(connectionOwners).set({ ownershipGeneration: 1 })
+  await run(
+    Effect.flatMap(Notices, (notices) => notices.reserve(owner, reservation)),
+  )
+  interrupt = changeTenure
+  expect(
+    (
+      await Effect.runPromise(
+        Effect.flatMap(Notices, (notices) =>
+          notices.acknowledge(owner, {
+            ...address,
+            generation: 1,
+            reservationId: "send",
+            result: "Delivered",
+          }),
+        ).pipe(Effect.flip, Effect.provide(raced)),
+      )
+    ).reason,
+  ).toBe("forbidden")
+  expect(
+    (
+      await run(
+        Effect.flatMap(Notices, (notices) => notices.get(current, address)),
+      )
+    )?.delivery,
+  ).toEqual({
+    _tag: "Reserved",
+    reservationId: "send",
+    target,
+    text: intent.text,
+  })
 })
 
 it("discovers deliveries across executor scopes with collision-safe pagination and connection ownership", async () => {

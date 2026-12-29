@@ -1,6 +1,6 @@
 import { Clock, Context, Effect, Layer, Redacted, Schema } from "effect"
 import { MachineId } from "../execution/Protocol.ts"
-import { Identifier } from "../persistence/Model.ts"
+import { Identifier, StoredRevision } from "../persistence/Model.ts"
 import { AuthenticationError, CredentialCrypto } from "./Authentication.ts"
 
 export const ClientId = Schema.String.check(
@@ -27,6 +27,7 @@ export const ClientGrant = Schema.Union([
     _tag: Schema.Literal("Connector"),
     workspaceId: Identifier,
     connectorId: MachineId,
+    ownershipGeneration: Schema.optionalKey(StoredRevision),
     connectionIds: Schema.Array(Identifier).check(
       Schema.isMinLength(1),
       Schema.isMaxLength(64),

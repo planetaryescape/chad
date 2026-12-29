@@ -1,0 +1,1 @@
+ALTER TABLE `persistence_connection_owners` ADD `ownership_generation` integer DEFAULT 1 NOT NULL;

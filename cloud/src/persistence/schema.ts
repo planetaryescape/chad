@@ -104,6 +104,7 @@ export const connectionOwners = sqliteTable(
     workspaceId: text("workspace_id").notNull(),
     connectionId: text("connection_id").notNull(),
     connectorId: text("connector_id").notNull(),
+    ownershipGeneration: integer("ownership_generation").notNull().default(1),
   },
   (table) => [primaryKey({ columns: [table.workspaceId, table.connectionId] })],
 )

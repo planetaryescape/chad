@@ -11,6 +11,7 @@ export type ClientCapability =
       readonly workspaceId: string
       readonly connectorId: string
       readonly connectionId: string
+      readonly ownershipGeneration?: number
     }
 
 const includesMachine = (
@@ -42,12 +43,13 @@ export const allows = (
     ),
     Match.when(
       { _tag: "Connector" },
-      ({ workspaceId, connectorId, connectionId }) =>
+      ({ workspaceId, connectorId, connectionId, ownershipGeneration }) =>
         principal.grants.some(
           (grant) =>
             grant._tag === "Connector" &&
             grant.workspaceId === workspaceId &&
             grant.connectorId === connectorId &&
+            (grant.ownershipGeneration ?? 1) === (ownershipGeneration ?? 1) &&
             grant.connectionIds.includes(connectionId),
         ),
     ),

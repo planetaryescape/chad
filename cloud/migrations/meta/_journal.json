@@ -120,6 +120,13 @@
       "when": 1798539957473,
       "tag": "0016_connection_producers",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1798541549819,
+      "tag": "0017_connector_generation",
+      "breakpoints": true
     }
   ]
 }

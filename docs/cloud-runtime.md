@@ -472,8 +472,9 @@ notices independently of connector ownership. This list is separate from
 `targetMachineId`: choosing where new conversations run does not grant outbound
 permission or revoke an older conversation's executor. Omit the list to preserve
 it on edits; send `[]` to remove all explicit producers. An Admin client must
-administer every machine it adds. The designated connector retains its existing
-combined-runtime permission without an explicit entry.
+administer every machine it adds. The original connector retains its existing
+combined-runtime permission only during ownership generation 1. Later tenures
+require explicit producer approval, even if the original machine returns.
 
 Executors use `owner: { _tag: "Producer", workspaceId, machineId }` on notice
 record-intent, clear, get and list requests. Their machine credential and notice
@@ -498,6 +499,21 @@ for one intake address fail closed. Expiry, rotation and revocation use the
 existing client credential lifecycle, independently of machine credentials.
 The standalone connector runtime and worker pairing for this grant are not
 implemented yet; existing combined machine operation is unchanged.
+
+Connection persistence and notice delivery also check `ownershipGeneration`.
+An absent generation in an owner address or Connector grant means 1, never the
+latest generation. Persistence requests must match both the stored connector
+and generation; a client cannot claim another generation than its grant.
+Legacy machine credentials cannot select a later generation. SQL reads and
+mutations repeat the ownership predicate, including resume inserts/updates and
+notice reservation/acknowledgement, so a stale authorization read cannot write
+after ownership changes. Stored resumes and queued notices remain intact.
+
+This is persistence groundwork, not a usable transfer API. Intake, commands,
+timer mappings and private-pool admission still need their captured ownership
+fences before transfer can be exposed. No deployed connection generation has
+changed, and no transfer endpoint exists. Do not manually change ownership rows
+or issue later-generation credentials as a workaround.
 
 The delivery module can discover existing intents across all executor and
 workspace scopes through `POST /api/persistence/notices/deliveries`. Supply the

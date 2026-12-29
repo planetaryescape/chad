@@ -17,7 +17,11 @@ import {
   layer as archives,
 } from "../src/persistence/ImportArchive.ts"
 import type { Payload, Provenance, Scope } from "../src/persistence/Model.ts"
-import { pluginRecords } from "../src/persistence/schema.ts"
+import {
+  connectionOwners,
+  connectionRecords,
+  pluginRecords,
+} from "../src/persistence/schema.ts"
 
 const layer = Layer.mergeAll(plugins, connections, archives).pipe(
   Layer.provide(Layer.succeed(D1Binding, env.DB)),
@@ -283,6 +287,37 @@ describe("cloud auxiliary persistence", () => {
             )
             .pipe(Effect.flip)).reason,
         ).toBe("not_found")
+        // Simulate tenure changes in storage; no transfer endpoint exists yet.
+        const preserved = yield* store.get(owner, address)
+        for (const [connectorId, ownershipGeneration] of [
+          ["laptop", 2],
+          ["desktop", 3],
+        ] as const) {
+          yield* Effect.promise(() =>
+            drizzle(env.DB).batch([
+              drizzle(env.DB)
+                .update(connectionOwners)
+                .set({ connectorId, ownershipGeneration }),
+              drizzle(env.DB).update(connectionRecords).set({ connectorId }),
+            ]),
+          )
+          for (const read of [
+            store.get(owner, address).pipe(Effect.asVoid),
+            store
+              .list(owner, { connectionId: "discord", limit: 1 })
+              .pipe(Effect.asVoid),
+            store
+              .update(owner, {
+                ...address,
+                expectedRevision: 2,
+                resume: null,
+              })
+              .pipe(Effect.asVoid),
+          ])
+            expect((yield* read.pipe(Effect.flip)).reason).toBe("forbidden")
+          const current = { ...owner, connectorId, ownershipGeneration }
+          expect(yield* store.get(current, address)).toEqual(preserved)
+        }
       }),
     )
   })

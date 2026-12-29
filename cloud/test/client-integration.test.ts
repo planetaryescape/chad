@@ -1,10 +1,15 @@
 import { env } from "cloudflare:workers"
 import { SELF } from "cloudflare:test"
+import { drizzle } from "drizzle-orm/d1"
 import { Effect, Schema } from "effect"
 import { expect, it } from "vitest"
 import type { ClientGrant } from "../src/auth/ClientCredentials.ts"
 import { WorkerPair } from "../src/auth/WorkerPairing.ts"
 import * as P from "../src/execution/Protocol.ts"
+import {
+  connectionOwners,
+  connectionRecords,
+} from "../src/persistence/schema.ts"
 import worker from "../src/worker.ts"
 
 const ownerToken = "client-integration-owner-fixture-".repeat(2)
@@ -660,6 +665,155 @@ it("limits connector clients to intake, resume state and delivery for their assi
       await send("/api/persistence/notices/get", noticeAddress, owner)
     ).json(),
   ).toMatchObject({ delivery: { _tag: "Observed", result: "Unknown" } })
+})
+
+it("binds resume and delivery access to a connector tenure even when a previous identity returns", async () => {
+  const firstMachine = await register("connector-a")
+  await register("connector-b")
+  const owner = { token: ownerToken }
+  const original = {
+    workspaceId: "workspace",
+    connectorId: P.MachineId.make("connector-a"),
+  }
+  const grant = {
+    _tag: "Connector",
+    ...original,
+    connectionIds: ["discord"],
+  } as const
+  const issued = await issue("tenure-original", [grant])
+  const old = { clientId: "tenure-original", token: issued.credential }
+  expect(
+    (
+      await send(
+        "/api/persistence/connections/designate",
+        { owner: original, connectionId: "discord" },
+        owner,
+      )
+    ).status,
+  ).toBe(200)
+  const resume = {
+    _tag: "Json",
+    content: { sessionId: "preserved", sequence: 42 },
+  }
+  const address = {
+    owner: original,
+    connectionId: "discord",
+    shardId: "key-value-store",
+  }
+  expect(
+    (
+      await send(
+        "/api/persistence/connections/update",
+        { ...address, expectedRevision: 0, resume },
+        old,
+      )
+    ).status,
+  ).toBe(200)
+  const notice = {
+    owner: original,
+    scope: { _tag: "Workspace", workspaceId: "workspace" },
+    key: "persisted-reply",
+    target: { connectionId: "discord", threadId: "thread", direct: true },
+    text: "Keep this reply",
+    mode: "Raise",
+  }
+  expect(
+    (await send("/api/persistence/notices/record-intent", notice, owner))
+      .status,
+  ).toBe(200)
+  const db = drizzle(env.DB)
+  // Storage simulation only: transfer stays unexposed until intake is fenced too.
+  for (const [connectorId, ownershipGeneration] of [
+    ["connector-b", 2],
+    ["connector-a", 3],
+  ] as const) {
+    await db.batch([
+      db.update(connectionOwners).set({ connectorId, ownershipGeneration }),
+      db.update(connectionRecords).set({ connectorId }),
+    ])
+    const current = { ...original, connectorId, ownershipGeneration }
+    for (const actor of [original, current])
+      expect(
+        (
+          await send(
+            "/api/persistence/connections/get",
+            { ...address, owner: actor },
+            old,
+          )
+        ).status,
+      ).toBe(403)
+    expect(
+      (
+        await send(
+          "/api/persistence/connections/get",
+          { ...address, owner: current },
+          { machineId: "connector-a", token: firstMachine.token },
+        )
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await send(
+          "/api/persistence/notices/record-intent",
+          {
+            ...notice,
+            owner: {
+              _tag: "Producer",
+              workspaceId: "workspace",
+              machineId: "connector-a",
+            },
+            scope: {
+              _tag: "Machine",
+              workspaceId: "workspace",
+              machineId: "connector-a",
+            },
+          },
+          { machineId: "connector-a", token: firstMachine.token },
+        )
+      ).status,
+    ).toBe(403)
+    const deliveries = {
+      owner: current,
+      connectionId: "discord",
+      phase: "Pending",
+      limit: 10,
+    }
+    expect(
+      (await send("/api/persistence/notices/deliveries", deliveries, old))
+        .status,
+    ).toBe(403)
+    const clientId = `tenure-${ownershipGeneration}`
+    const fresh = await issue(clientId, [
+      {
+        ...grant,
+        connectorId: P.MachineId.make(connectorId),
+        ownershipGeneration,
+      },
+    ])
+    const credential = { clientId, token: fresh.credential }
+    const read = await send(
+      "/api/persistence/connections/get",
+      { ...address, owner: current },
+      credential,
+    )
+    expect(read.status, await read.clone().text()).toBe(200)
+    expect(await read.json()).toMatchObject({ resume, revision: 1 })
+    const pending = await send(
+      "/api/persistence/notices/deliveries",
+      deliveries,
+      credential,
+    )
+    expect(pending.status).toBe(200)
+    expect(await pending.json()).toMatchObject({
+      items: [
+        { key: notice.key, text: notice.text, delivery: { _tag: "Pending" } },
+      ],
+    })
+    expect(
+      (await send("/api/persistence/connections/get", address, credential))
+        .status,
+    ).toBe(403)
+  }
 })
 
 it("pairs a worker with owner-selected capabilities without delivering an owner key or losing collection on retry", async () => {

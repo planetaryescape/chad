@@ -4,7 +4,7 @@ import { Clock, Context, Effect, Layer, Schema } from "effect"
 import { connectionPolicies } from "../connections/schema.ts"
 import { machines } from "../execution/Tables.ts"
 import { D1Binding } from "../storage/D1.ts"
-import { ConnectionOwner, ConnectionStore } from "./ConnectionStore.ts"
+import { ConnectionOwner, ConnectionStore, ownedBy } from "./ConnectionStore.ts"
 import * as M from "./Model.ts"
 import { connectionOwners, noticeRecords as records } from "./schema.ts"
 
@@ -30,11 +30,17 @@ const producerAllowed = (producer: Producer, connectionId: string) => sql`
   AND EXISTS (SELECT 1 FROM ${connectionOwners}
     WHERE ${connectionOwners.workspaceId} = ${producer.workspaceId}
       AND ${connectionOwners.connectionId} = ${connectionId}
-      AND (${connectionOwners.connectorId} = ${producer.machineId}
+      AND ((${connectionOwners.connectorId} = ${producer.machineId}
+          AND ${connectionOwners.ownershipGeneration} = 1)
         OR EXISTS (SELECT 1 FROM ${connectionPolicies}, json_each(${connectionPolicies.producerMachineIds})
           WHERE ${connectionPolicies.workspaceId} = ${producer.workspaceId}
             AND ${connectionPolicies.connectionId} = ${connectionId}
             AND json_each.value = ${producer.machineId})))`
+
+const allowed = (actor: NoticeActor, connectionId: string) =>
+  isProducer(actor)
+    ? producerAllowed(actor, connectionId)
+    : ownedBy(actor, connectionId)
 
 const Timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const Content = Schema.NonEmptyString.check(Schema.isMaxLength(8192))
@@ -294,7 +300,13 @@ export const layer = Layer.effect(
         db
           .select()
           .from(records)
-          .where(and(scoped(input.scope), eq(records.key, input.key)))
+          .where(
+            and(
+              scoped(input.scope),
+              eq(records.key, input.key),
+              allowed(owner, input.connectionId),
+            ),
+          )
           .limit(1),
       )
       if (rows[0] === undefined) return null
@@ -331,9 +343,7 @@ export const layer = Layer.effect(
         revision: notice.revision,
         record,
       }
-      const approval = isProducer(owner)
-        ? producerAllowed(owner, notice.target.connectionId)
-        : sql`1`
+      const approval = allowed(owner, notice.target.connectionId)
       const rows = yield* M.query(() => {
         if (before === null)
           return db
@@ -462,6 +472,7 @@ export const layer = Layer.effect(
               scoped(input.scope),
               eq(records.connectionId, input.connectionId),
               eq(records.phase, input.phase),
+              allowed(owner, input.connectionId),
               input.after === undefined
                 ? undefined
                 : gt(records.key, input.after),
@@ -493,6 +504,7 @@ export const layer = Layer.effect(
               eq(records.workspaceId, owner.workspaceId),
               eq(records.connectionId, input.connectionId),
               eq(records.phase, input.phase),
+              ownedBy(owner, input.connectionId),
               after === undefined
                 ? undefined
                 : sql`(${records.scopeKind}, ${records.scopeOwner}, ${records.key})

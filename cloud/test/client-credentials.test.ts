@@ -188,6 +188,22 @@ it("authorizes client capability bundles without implying other bundles or other
         },
       ])
       expect(allows(connectorOnly, connection)).toBe(true)
+      expect(
+        allows(connectorOnly, { ...connection, ownershipGeneration: 3 }),
+      ).toBe(false)
+      const newTenure = yield* decode([
+        {
+          _tag: "Connector",
+          workspaceId: connection.workspaceId,
+          connectorId: machineA,
+          connectionIds: [connection.connectionId],
+          ownershipGeneration: 3,
+        },
+      ])
+      expect(allows(newTenure, { ...connection, ownershipGeneration: 3 })).toBe(
+        true,
+      )
+      expect(allows(newTenure, connection)).toBe(false)
       for (const capability of [
         { ...connection, workspaceId: "other-workspace" },
         { ...connection, connectorId: machineB },

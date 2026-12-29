@@ -78,7 +78,11 @@ const connectionOwner = (
       connectionId,
     })
   if (principal._tag === "Owner") return Effect.void
-  if (principal._tag === "Machine" && owner.connectorId === principal.machineId)
+  if (
+    principal._tag === "Machine" &&
+    owner.connectorId === principal.machineId &&
+    (owner.ownershipGeneration ?? 1) === 1
+  )
     return Effect.void
   return Effect.fail(new AuthenticationError({ reason: "forbidden" }))
 }
