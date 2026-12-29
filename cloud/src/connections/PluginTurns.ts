@@ -240,6 +240,25 @@ export const layer = Layer.effect(
       input: typeof Target.Type,
       mode: "Gateway" | "Executor",
     ) {
+      const policy = yield* read(() =>
+        store.db
+          .select({ targetMachineId: connectionPolicies.targetMachineId })
+          .from(connectionPolicies)
+          .where(
+            and(
+              eq(connectionPolicies.workspaceId, input.workspaceId),
+              eq(connectionPolicies.connectionId, input.connectionId),
+            ),
+          )
+          .get(),
+      )
+      if (policy === undefined)
+        return yield* new M.PersistenceError({ reason: "forbidden" })
+      const configured = yield* M.decode(
+        C.Policy.fields.targetMachineId,
+        policy.targetMachineId,
+        "corrupt_store",
+      )
       const rows = yield* read(() =>
         store.db
           .select({
@@ -260,8 +279,10 @@ export const layer = Layer.effect(
         return yield* new ExecutionError({ reason: "WrongMachine" })
       const targetId = yield* M.decode(
         P.MachineId,
-        rows[0]?.machineId ?? machineId,
+        configured ?? rows[0]?.machineId ?? machineId,
       )
+      if (rows.some((row) => row.machineId !== targetId))
+        return yield* new ExecutionError({ reason: "WrongMachine" })
       if (mode === "Executor" && targetId !== machineId)
         return yield* new ExecutionError({ reason: "WrongMachine" })
       const thread = yield* hash([
@@ -285,12 +306,13 @@ export const layer = Layer.effect(
               AND connector_id = ${connectorId})
           AND EXISTS (SELECT 1 FROM connection_policies, json_each(connection_policies.actor_ids)
             WHERE workspace_id = ${input.workspaceId} AND connection_id = ${input.connectionId}
+              AND target_machine_id IS ${configured}
               AND json_each.value = ${input.actorId})
           AND NOT EXISTS (SELECT 1 FROM ${cronJobs}
             WHERE ${cronJobs.workspaceId} = ${input.workspaceId} AND ${cronJobs.jobId} IS NOT NULL
               AND json_extract(${cronJobs.job}, '$.thread') = ${`discord:${input.threadId}`}
               AND ${cronJobs.targetMachineId} <> ${targetId})
-          AND (${targetId} = ${connectorId} OR EXISTS (SELECT 1 FROM ${cronJobs}
+          AND (${targetId} = ${connectorId} OR ${targetId} = ${configured} OR EXISTS (SELECT 1 FROM ${cronJobs}
             WHERE ${cronJobs.workspaceId} = ${input.workspaceId} AND ${cronJobs.jobId} IS NOT NULL
               AND json_extract(${cronJobs.job}, '$.thread') = ${`discord:${input.threadId}`}
               AND ${cronJobs.targetMachineId} = ${targetId}))

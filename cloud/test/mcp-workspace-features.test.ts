@@ -625,6 +625,19 @@ it("filters workspace client discovery and calls by annotations and rejects ambi
   expect(workspaceNames).not.toContain("session_create")
   expect(workspaceNames).not.toContain("machine_status")
 
+  await insertClient("mcp-connector", workspaceToken, [
+    {
+      _tag: "Connector",
+      workspaceId: "workspace",
+      connectorId: MachineId.make("connector"),
+      connectionIds: ["discord"],
+    },
+  ])
+  const connectorList = await decodeWorkerList(
+    await clientRpc("mcp-connector", workspaceToken, "tools/list"),
+  )
+  expect(connectorList.result.tools).toEqual([])
+
   const memory = await decodeWorkerRpc(
     await clientRpc(workspaceClient, workspaceToken, "tools/call", {
       name: "memorySnapshot",

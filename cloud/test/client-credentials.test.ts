@@ -173,6 +173,32 @@ it("authorizes client capability bundles without implying other bundles or other
         true,
       )
 
+      const connection = {
+        _tag: "Connector" as const,
+        workspaceId: "workspace",
+        connectorId: machineA,
+        connectionId: "discord",
+      }
+      const connectorOnly = yield* decode([
+        {
+          _tag: "Connector",
+          workspaceId: connection.workspaceId,
+          connectorId: machineA,
+          connectionIds: [connection.connectionId],
+        },
+      ])
+      expect(allows(connectorOnly, connection)).toBe(true)
+      for (const capability of [
+        { ...connection, workspaceId: "other-workspace" },
+        { ...connection, connectorId: machineB },
+        { ...connection, connectionId: "other-discord" },
+        { _tag: "Workspace" as const },
+        { _tag: "Executor" as const, machineId: machineA },
+        { _tag: "Admin" as const, machineId: machineA },
+      ])
+        expect(allows(connectorOnly, capability)).toBe(false)
+      expect(allows(all, connection)).toBe(false)
+
       expect(
         Schema.decodeUnknownResult(ClientCredentialRecord)({
           clientId,

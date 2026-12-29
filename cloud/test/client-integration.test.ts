@@ -284,6 +284,270 @@ it("keeps owner-only client lifecycle nonsecret except one-time provisioning and
   ).toBe(401)
 })
 
+it("limits connector clients to intake, resume state and delivery for their assigned connections", async () => {
+  const connectorId = P.MachineId.make("hetzner-connector")
+  const executorId = P.MachineId.make("desktop-executor")
+  await register(connectorId)
+  await register(executorId)
+  const owner = { token: ownerToken }
+  const address = { workspaceId: "workspace", connectionId: "discord" }
+  const connectionOwner = { workspaceId: address.workspaceId, connectorId }
+  for (const connection of [
+    address,
+    { ...address, workspaceId: "other-workspace" },
+    { ...address, connectionId: "other-discord" },
+  ]) {
+    expect(
+      (
+        await send(
+          "/api/connections/configure",
+          {
+            ...connection,
+            connectorId,
+            targetMachineId: executorId,
+            actorIds: ["owner"],
+            expectedRevision: 0,
+          },
+          owner,
+        )
+      ).status,
+    ).toBe(200)
+  }
+  const issued = await send(
+    "/api/clients/issue",
+    {
+      clientId: "hetzner-discord",
+      name: "Hetzner Discord",
+      grants: [
+        { _tag: "Connector", ...connectionOwner, connectionIds: ["discord"] },
+        {
+          _tag: "Connector",
+          workspaceId: address.workspaceId,
+          connectorId: executorId,
+          connectionIds: ["other-discord"],
+        },
+      ],
+      expiresAt: expiresAt(),
+    },
+    owner,
+  )
+  expect(issued.status, await issued.clone().text()).toBe(200)
+  const credential = await decode(issued, IssuedCredential)
+  const connector = {
+    clientId: "hetzner-discord",
+    token: credential.credential,
+  }
+  const incoming = {
+    ...address,
+    actorId: "owner",
+    threadId: "thread",
+    messageId: "message",
+    text: "Run on the desktop",
+  }
+  const admitted = await send("/api/connections/ingest", incoming, connector)
+  expect(admitted.status).toBe(200)
+  expect(
+    await (await send("/api/connections/ingest", incoming, connector)).json(),
+  ).toEqual(await admitted.json())
+  for (const input of [
+    { ...incoming, workspaceId: "other-workspace" },
+    { ...incoming, connectionId: "other-discord" },
+    { ...incoming, actorId: "stranger" },
+  ])
+    expect(
+      (await send("/api/connections/ingest", input, connector)).status,
+    ).toBe(403)
+
+  const resumeAddress = {
+    owner: connectionOwner,
+    connectionId: "discord",
+    shardId: "key-value-store",
+  }
+  const resume = { _tag: "Json", content: { sequence: 17 } }
+  expect(
+    (
+      await send(
+        "/api/persistence/connections/update",
+        { ...resumeAddress, expectedRevision: 0, resume },
+        connector,
+      )
+    ).status,
+  ).toBe(200)
+  const readResume = await send(
+    "/api/persistence/connections/get",
+    resumeAddress,
+    connector,
+  )
+  expect(await readResume.json()).toMatchObject({ revision: 1, resume })
+  for (const input of [
+    { ...resumeAddress, connectionId: "other-discord" },
+    {
+      ...resumeAddress,
+      owner: { ...connectionOwner, workspaceId: "other-workspace" },
+    },
+    {
+      ...resumeAddress,
+      owner: { ...connectionOwner, connectorId: executorId },
+    },
+    { ...resumeAddress, shardId: "timer-target/private" },
+  ])
+    expect(
+      (await send("/api/persistence/connections/get", input, connector)).status,
+    ).toBe(403)
+
+  const scope = {
+    _tag: "Machine",
+    workspaceId: "workspace",
+    machineId: executorId,
+  }
+  const noticeAddress = {
+    owner: connectionOwner,
+    scope,
+    connectionId: "discord",
+    key: "answer",
+  }
+  const intent = {
+    owner: connectionOwner,
+    scope,
+    key: "answer",
+    mode: "Raise",
+    text: "Persisted answer",
+    target: { connectionId: "discord", threadId: "thread", direct: true },
+  }
+  expect(
+    (await send("/api/persistence/notices/record-intent", intent, owner))
+      .status,
+  ).toBe(200)
+  const pending = await send(
+    "/api/persistence/notices/list",
+    {
+      owner: connectionOwner,
+      scope,
+      connectionId: "discord",
+      phase: "Pending",
+      limit: 10,
+    },
+    connector,
+  )
+  expect(pending.status).toBe(200)
+  expect(await pending.json()).toMatchObject({
+    items: [{ key: "answer", delivery: { _tag: "Pending" } }],
+  })
+  const reservation = {
+    ...noticeAddress,
+    generation: 1,
+    expectedRevision: 1,
+    reservationId: "delivery-attempt",
+  }
+  const reserved = await send(
+    "/api/persistence/notices/reserve",
+    reservation,
+    connector,
+  )
+  expect(reserved.status).toBe(200)
+  expect(await reserved.json()).toMatchObject({
+    _tag: "Granted",
+    dispatch: { text: "Persisted answer" },
+  })
+  expect(
+    await (
+      await send("/api/persistence/notices/reserve", reservation, connector)
+    ).json(),
+  ).toMatchObject({ _tag: "AlreadyReserved" })
+  expect(
+    (
+      await send(
+        "/api/persistence/notices/acknowledge",
+        {
+          ...noticeAddress,
+          generation: 1,
+          reservationId: "delivery-attempt",
+          result: "Unknown",
+        },
+        connector,
+      )
+    ).status,
+  ).toBe(200)
+  const crossConnection = { ...noticeAddress, connectionId: "other-discord" }
+  expect(
+    (await send("/api/persistence/notices/get", crossConnection, connector))
+      .status,
+  ).toBe(403)
+
+  for (const [path, body] of [
+    [
+      "/api/connections/configure",
+      { ...address, connectorId, actorIds: ["owner"], expectedRevision: 1 },
+    ],
+    [
+      "/api/persistence/connections/designate",
+      { owner: connectionOwner, connectionId: "discord" },
+    ],
+    [
+      "/api/persistence/connections/list",
+      { owner: connectionOwner, connectionId: "discord", limit: 10 },
+    ],
+    ["/api/persistence/notices/record-intent", { ...intent, key: "forged" }],
+    ["/api/persistence/notices/clear", noticeAddress],
+    [
+      "/api/persistence/notices/resolve",
+      {
+        ...noticeAddress,
+        generation: 1,
+        reservationId: "delivery-attempt",
+        result: "NotDelivered",
+        evidence: "manual-evidence",
+      },
+    ],
+    [
+      "/api/persistence/plugins/get",
+      { scope, plugin: "private", key: "secret" },
+    ],
+    [
+      "/api/sessions/create",
+      {
+        sessionId: "connector-denied",
+        threadId: "denied",
+        machineId: executorId,
+      },
+    ],
+    ["/api/machines/list", { after: null, limit: 10 }],
+  ] as const)
+    expect((await send(path, body, connector)).status, path).toBe(403)
+  expect((await get("/api/todos?limit=10", connector)).status).toBe(403)
+  expect((await get("/api/notes?limit=10", connector)).status).toBe(403)
+  expect(
+    (
+      await send(
+        "/api/execution/work",
+        { incarnationId: "process", after: null, limit: 10 },
+        connector,
+      )
+    ).status,
+  ).toBe(401)
+  expect(
+    (
+      await send(
+        "/api/clients/revoke",
+        { clientId: connector.clientId, expectedRevision: 1 },
+        owner,
+      )
+    ).status,
+  ).toBe(200)
+  expect(
+    (await send("/api/connections/ingest", incoming, connector)).status,
+  ).toBe(401)
+  expect(
+    (await send("/api/persistence/notices/get", noticeAddress, connector))
+      .status,
+  ).toBe(401)
+  expect(
+    await (
+      await send("/api/persistence/notices/get", noticeAddress, owner)
+    ).json(),
+  ).toMatchObject({ delivery: { _tag: "Observed", result: "Unknown" } })
+})
+
 it("pairs a worker with owner-selected capabilities without delivering an owner key or losing collection on retry", async () => {
   const id = "aaaabbbb-1111-4111-8111-111111111111"
   const machineId = "paired-executor"
@@ -812,21 +1076,27 @@ it("authorizes workspace, executor and admin clients only through explicit machi
     ).status,
   ).toBe(401)
 
-  expect(
-    (
-      await send(
-        "/api/connections/configure",
-        {
-          workspaceId: "workspace-a",
-          connectionId: "discord-a",
-          connectorId: machineA,
-          actorIds: ["owner"],
-          expectedRevision: 0,
-        },
-        client("amp-admin", adminToken),
-      )
-    ).status,
-  ).toBe(200)
+  for (const [targetMachineId, status] of [
+    [machineB, 403],
+    [machineA, 200],
+  ] as const) {
+    expect(
+      (
+        await send(
+          "/api/connections/configure",
+          {
+            workspaceId: "workspace-a",
+            connectionId: "discord-a",
+            connectorId: machineA,
+            targetMachineId,
+            actorIds: ["owner"],
+            expectedRevision: 0,
+          },
+          client("amp-admin", adminToken),
+        )
+      ).status,
+    ).toBe(status)
+  }
   expect(
     (
       await send(

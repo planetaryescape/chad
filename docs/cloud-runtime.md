@@ -454,6 +454,29 @@ The owner must designate each connection through
 connection ID, allowed actor IDs and expected policy revision. Local
 configuration alone grants no cloud connection authority.
 
+Set `targetMachineId` to choose the executor for new conversations separately
+from the connector. Omit it when editing an existing policy to keep that choice;
+explicit `null` restores the combined connector/executor default. The target
+must be registered and not revoked. A scoped Admin client needs permission for
+both the connector and the selected executor. An offline target can receive
+queued work; it is never replaced by the connector just because it is offline.
+Changing the default does not move existing sessions. Conflicting cron targets
+block first admission instead of selecting a different executor silently.
+
+The independent connector protocol accepts a dedicated client credential with
+`{ _tag: "Connector", workspaceId, connectorId, connectionIds }`, sent with
+`x-chad-client-id` and its bearer token, without a machine-identity header. This
+grant permits allowlisted intake, the connection's `key-value-store` resume
+shard, and reading, reserving and acknowledging existing notices for those
+connections. It grants no task/note access, executor work, policy changes,
+plugin data, notice creation or manual uncertain-delivery resolution. The
+persisted connection designation must still match the grant's connector ID;
+granting access does not transfer ownership. Conflicting connector identities
+for one intake address fail closed. Expiry, rotation and revocation use the
+existing client credential lifecycle, independently of machine credentials.
+The standalone connector runtime and worker pairing for this grant are not
+implemented yet; existing combined machine operation is unchanged.
+
 ## Ownership and recovery
 
 Sessions stay assigned to a machine. An offline machine's work waits; another

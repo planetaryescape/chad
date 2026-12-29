@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { MachineId } from "../execution/Protocol.ts"
 import * as M from "../persistence/Model.ts"
 
 export const Address = Schema.Struct({
@@ -8,12 +9,14 @@ export const Address = Schema.Struct({
 export const Policy = Schema.Struct({
   ...Address.fields,
   actorIds: Schema.Array(M.Identifier).check(Schema.isMaxLength(100)),
+  targetMachineId: Schema.NullOr(MachineId),
   revision: M.StoredRevision,
 })
 export const Configure = Schema.Struct({
   ...Address.fields,
   connectorId: M.Identifier,
   actorIds: Policy.fields.actorIds,
+  targetMachineId: Schema.optionalKey(Policy.fields.targetMachineId),
   expectedRevision: M.Revision,
 })
 export const ChatSource = Schema.TaggedStruct("ChatSource", {

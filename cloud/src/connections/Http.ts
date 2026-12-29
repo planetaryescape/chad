@@ -1,6 +1,10 @@
 import { Effect, Schema } from "effect"
 import { Authentication, AuthenticationError } from "../auth/Authentication.ts"
-import { authenticateClient, requireCapability } from "../auth/ClientAccess.ts"
+import {
+  authenticateClient,
+  authenticateClientCredentials,
+  requireCapability,
+} from "../auth/ClientAccess.ts"
 import type { ClientPrincipal } from "../auth/ClientCredentials.ts"
 import { credentialsFromRequest } from "../auth/Http.ts"
 import * as P from "../execution/Protocol.ts"
@@ -49,8 +53,30 @@ export const makeConnectionsHandler = Effect.gen(function* () {
             _tag: "Admin",
             machineId: connectorId,
           })
+          if (input.targetMachineId != null)
+            yield* requireCapability(client, {
+              _tag: "Admin",
+              machineId: input.targetMachineId,
+            })
         }
         return Response.json(yield* connections.configure(input))
+      }
+      const client = yield* authenticateClientCredentials(credentials)
+      if (client !== undefined) {
+        const input = yield* jsonInput(request, C.Incoming, 128 * 1024)
+        const connectorIds = new Set(
+          client.grants.flatMap((grant) =>
+            grant._tag === "Connector" &&
+            grant.workspaceId === input.workspaceId &&
+            grant.connectionIds.includes(input.connectionId)
+              ? [grant.connectorId]
+              : [],
+          ),
+        )
+        const [connectorId] = connectorIds
+        if (connectorIds.size !== 1 || connectorId === undefined)
+          return yield* new AuthenticationError({ reason: "forbidden" })
+        return Response.json(yield* connections.ingest(connectorId, input))
       }
       const principal = yield* auth.machine(credentials)
       if (principal._tag !== "Machine")

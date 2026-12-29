@@ -4,6 +4,13 @@ import type { Config } from "../executor/Config.ts"
 import { Control } from "../executor/Wire.ts"
 import * as RequestTiming from "../executor/RequestTiming.ts"
 
+export interface ScopedConfig {
+  readonly url: string
+  readonly connectorId: string
+  readonly clientId: string
+  readonly token: Redacted.Redacted<string>
+}
+
 const Id = Schema.NonEmptyString.check(Schema.isMaxLength(256))
 const Revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 export const ChatSource = Schema.TaggedStruct("ChatSource", {
@@ -120,11 +127,17 @@ export class Client extends Context.Service<
   }
 >()("chad/cloud-connectors/Client") {}
 
-export const layer = (config: Config) =>
+export const layer = (config: Config | ScopedConfig) =>
   Layer.effect(
     Client,
     Effect.gen(function* () {
       const http = yield* HttpClient.HttpClient
+      const identity =
+        "clientId" in config
+          ? { header: "x-chad-client-id", id: config.clientId }
+          : { header: "x-chad-machine-id", id: config.machineId }
+      const connectorId =
+        "clientId" in config ? config.connectorId : config.machineId
       const post = Effect.fnUntraced(
         function* <A>(path: string, schema: Schema.Codec<A>, body: unknown) {
           const parsed = yield* Schema.decodeUnknownEffect(Schema.Json)(
@@ -138,10 +151,7 @@ export const layer = (config: Config) =>
             .execute(
               HttpClientRequest.post(config.url + path).pipe(
                 HttpClientRequest.bearerToken(Redacted.value(config.token)),
-                HttpClientRequest.setHeader(
-                  "x-chad-machine-id",
-                  config.machineId,
-                ),
+                HttpClientRequest.setHeader(identity.header, identity.id),
                 HttpClientRequest.bodyJsonUnsafe(parsed),
               ),
             )
@@ -173,7 +183,7 @@ export const layer = (config: Config) =>
       )
       const owner = (workspaceId: string) => ({
         workspaceId,
-        connectorId: config.machineId,
+        connectorId,
       })
       return Client.of({
         get: (workspaceId, connectionId) =>

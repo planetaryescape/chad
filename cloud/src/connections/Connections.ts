@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { Context, Effect, Layer, Schema } from "effect"
 import * as P from "../execution/Protocol.ts"
+import { machines } from "../execution/Tables.ts"
 import type { Failure } from "../execution/Errors.ts"
 import { ConnectionStore } from "../persistence/ConnectionStore.ts"
 import * as M from "../persistence/Model.ts"
@@ -63,6 +64,23 @@ export const layer = Layer.effect(
       raw: typeof C.Configure.Type,
     ) {
       const input = yield* M.decode(C.Configure, raw)
+      const targetMachineId = input.targetMachineId
+      if (targetMachineId != null) {
+        const target = yield* M.query(() =>
+          db
+            .select({ machineId: machines.machineId })
+            .from(machines)
+            .where(
+              and(
+                eq(machines.machineId, targetMachineId),
+                eq(machines.revoked, false),
+              ),
+            )
+            .get(),
+        )
+        if (target === undefined)
+          return yield* new M.PersistenceError({ reason: "invalid_input" })
+      }
       yield* store.designate(
         { workspaceId: input.workspaceId, connectorId: input.connectorId },
         { connectionId: input.connectionId },
@@ -71,6 +89,9 @@ export const layer = Layer.effect(
         workspaceId: input.workspaceId,
         connectionId: input.connectionId,
         actorIds: JSON.stringify(input.actorIds),
+        ...(input.targetMachineId === undefined
+          ? {}
+          : { targetMachineId: input.targetMachineId }),
         revision: input.expectedRevision + 1,
       }
       const rows = yield* M.query(() =>
@@ -94,7 +115,10 @@ export const layer = Layer.effect(
       )
       if (rows[0] === undefined)
         return yield* new M.PersistenceError({ reason: "conflict" })
-      return yield* M.decode(C.Policy, { ...values, actorIds: input.actorIds })
+      return yield* M.decode(C.Policy, {
+        ...rows[0],
+        actorIds: input.actorIds,
+      })
     })
     const policy = Effect.fn("Connections.policy")(function* (
       raw: typeof PolicyReadInput.Type,

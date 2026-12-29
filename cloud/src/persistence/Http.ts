@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect"
+import { Authentication, AuthenticationError } from "../auth/Authentication.ts"
 import {
-  Authentication,
-  AuthenticationError,
-  type Principal,
-} from "../auth/Authentication.ts"
+  authenticateClientCredentials,
+  requireCapability,
+  type AccessPrincipal,
+} from "../auth/ClientAccess.ts"
 import { credentialsFromRequest } from "../auth/Http.ts"
 import { InputError, jsonInput } from "../http/Input.ts"
 import * as Connections from "./ConnectionStore.ts"
@@ -15,7 +16,7 @@ import * as Notices from "./Notices.ts"
 type Failure = AuthenticationError | InputError | M.PersistenceError
 type Route = (
   request: Request,
-  principal: Principal,
+  principal: AccessPrincipal,
 ) => Effect.Effect<unknown, Failure>
 
 const json = (
@@ -49,12 +50,12 @@ const errorResponse = (error: Failure) => {
   }
 }
 
-const ownerOnly = (principal: Principal) =>
+const ownerOnly = (principal: AccessPrincipal) =>
   principal._tag === "Owner"
     ? Effect.void
     : Effect.fail(new AuthenticationError({ reason: "forbidden" }))
 
-const pluginScope = (principal: Principal, scope: M.Scope) => {
+const pluginScope = (principal: AccessPrincipal, scope: M.Scope) => {
   if (principal._tag === "Owner") return Effect.void
   if (
     principal._tag === "Machine" &&
@@ -66,14 +67,26 @@ const pluginScope = (principal: Principal, scope: M.Scope) => {
 }
 
 const connectionOwner = (
-  principal: Principal,
+  principal: AccessPrincipal,
   owner: Connections.ConnectionOwner,
+  connectionId: string,
 ) => {
+  if (principal._tag === "Client")
+    return requireCapability(principal, {
+      _tag: "Connector",
+      ...owner,
+      connectionId,
+    })
   if (principal._tag === "Owner") return Effect.void
   if (principal._tag === "Machine" && owner.connectorId === principal.machineId)
     return Effect.void
   return Effect.fail(new AuthenticationError({ reason: "forbidden" }))
 }
+
+const resumeScope = (principal: AccessPrincipal, shardId: string) =>
+  principal._tag !== "Client" || shardId === "key-value-store"
+    ? Effect.void
+    : Effect.fail(new AuthenticationError({ reason: "forbidden" }))
 
 const ConnectionGet = Schema.Struct({
   owner: Connections.ConnectionOwner,
@@ -126,7 +139,7 @@ export const makePersistenceHandler = Effect.gen(function* () {
   const command =
     <A, B>(
       schema: Schema.ConstraintDecoder<A>,
-      run: (input: A, principal: Principal) => Effect.Effect<B, Failure>,
+      run: (input: A, principal: AccessPrincipal) => Effect.Effect<B, Failure>,
     ): Route =>
     (request, principal) =>
       jsonInput(request, schema, 128 * 1024).pipe(
@@ -175,7 +188,7 @@ export const makePersistenceHandler = Effect.gen(function* () {
     "/api/persistence/notices/record-intent": command(
       NoticeIntent,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner).pipe(
+        connectionOwner(principal, owner, input.target.connectionId).pipe(
           Effect.andThen(pluginScope(principal, input.scope)),
           Effect.andThen(notices.recordIntent(owner, input)),
         ),
@@ -183,7 +196,7 @@ export const makePersistenceHandler = Effect.gen(function* () {
     "/api/persistence/notices/clear": command(
       NoticeAddress,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner).pipe(
+        connectionOwner(principal, owner, input.connectionId).pipe(
           Effect.andThen(pluginScope(principal, input.scope)),
           Effect.andThen(notices.clear(owner, input)),
         ),
@@ -191,28 +204,28 @@ export const makePersistenceHandler = Effect.gen(function* () {
     "/api/persistence/notices/get": command(
       NoticeAddress,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner).pipe(
+        connectionOwner(principal, owner, input.connectionId).pipe(
           Effect.andThen(notices.get(owner, input)),
         ),
     ),
     "/api/persistence/notices/list": command(
       NoticeList,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner).pipe(
+        connectionOwner(principal, owner, input.connectionId).pipe(
           Effect.andThen(notices.list(owner, input)),
         ),
     ),
     "/api/persistence/notices/reserve": command(
       NoticeReserve,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner).pipe(
+        connectionOwner(principal, owner, input.connectionId).pipe(
           Effect.andThen(notices.reserve(owner, input)),
         ),
     ),
     "/api/persistence/notices/acknowledge": command(
       NoticeAcknowledge,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner).pipe(
+        connectionOwner(principal, owner, input.connectionId).pipe(
           Effect.andThen(notices.acknowledge(owner, input)),
         ),
     ),
@@ -247,14 +260,16 @@ export const makePersistenceHandler = Effect.gen(function* () {
     "/api/persistence/connections/get": command(
       ConnectionGet,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner).pipe(
+        connectionOwner(principal, owner, input.connectionId).pipe(
+          Effect.andThen(resumeScope(principal, input.shardId)),
           Effect.andThen(connections.get(owner, input)),
         ),
     ),
     "/api/persistence/connections/update": command(
       ConnectionUpdate,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner).pipe(
+        connectionOwner(principal, owner, input.connectionId).pipe(
+          Effect.andThen(resumeScope(principal, input.shardId)),
           Effect.andThen(
             principal._tag !== "Owner" &&
               (input.shardId.startsWith("timer-target/") ||
@@ -268,7 +283,12 @@ export const makePersistenceHandler = Effect.gen(function* () {
     "/api/persistence/connections/list": command(
       ConnectionList,
       ({ owner, ...input }, principal) =>
-        connectionOwner(principal, owner).pipe(
+        connectionOwner(principal, owner, input.connectionId).pipe(
+          Effect.andThen(
+            principal._tag === "Client"
+              ? Effect.fail(new AuthenticationError({ reason: "forbidden" }))
+              : Effect.void,
+          ),
           Effect.andThen(connections.list(owner, input)),
         ),
     ),
@@ -304,10 +324,12 @@ export const makePersistenceHandler = Effect.gen(function* () {
     if (route === undefined) return undefined
     return yield* Effect.gen(function* () {
       const credentials = yield* credentialsFromRequest(request)
+      const client = yield* authenticateClientCredentials(credentials)
       const principal =
-        credentials.machineId === undefined
+        client ??
+        (credentials.machineId === undefined
           ? yield* auth.owner(credentials)
-          : yield* auth.machine(credentials)
+          : yield* auth.machine(credentials))
       if (principal._tag === "Dashboard")
         return yield* new AuthenticationError({ reason: "forbidden" })
       if (request.method !== "POST")

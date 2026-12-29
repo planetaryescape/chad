@@ -6,7 +6,7 @@ Production status: the owner-approved database-only release applied `0009_client
 
 - `ClientCredentials.ts` defines `ClientId`, `ClientGrant`, `ClientCredentialRecord`, `ClientPrincipal`, `ClientCredentialStore` with its input and metadata schemas, the read-only `ClientCredentials` service and `ClientAuthentication`.
 - `ClientCredentialsD1.ts` provides the D1-backed `ClientCredentialStoreLive` and `ClientCredentialsLive`. `schema.ts` declares the additive `client_credentials` table and its migration is `0009_client_credentials.sql`.
-- Grants are capability bundles: `Workspace`, `Executor` bound to explicit machine IDs, and `Admin` bound to explicit machine IDs. They are independent: one bundle never implies another.
+- Grants are capability bundles: `Workspace`, `Executor` bound to explicit machine IDs, `Admin` bound to explicit machine IDs, and `Connector` bound to one workspace, connector identity and explicit connection IDs. They are independent: one bundle never implies another. Connector support is implemented on the development branch, not deployed.
 - A record stores only the credential hash, current grants, `revoked` and `expiresAt`. The verifier reads the record on every request, rejects an unknown client, a revoked record, an expired record (`now >= expiresAt`) or a hash mismatch as `unauthenticated`, and exposes only the client ID and grants in the principal.
 - Adding a capability to an existing bundle happens in code. A caller checks the bundle through `allows` in `ClientAuthorization.ts`, not a stored tool name or per-tool approval list. Existing clients with that bundle receive the capability without changing the credential.
 - `ClientPrincipal` is intentionally separate from `Owner`, `Dashboard` and `Machine` in `Authentication.ts`. Those legacy authenticators reject a client ID rather than treating it as another identity.
@@ -22,11 +22,12 @@ Do not reuse `execution_machines`, whose rows mean native workers. Do not cache 
 
 ## Capability and MCP map
 
-| Bundle                  | User-facing operations                                                                                                                                              |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Workspace               | Todos, notes, catalog, metadata, memory reads and queued actions, note memory sync, activity, host/Sentry projections, pull-request reads                           |
-| Executor, machine-bound | Session creation, reads, admission, control, cancellation, reassignment, reset and stopped-attempt resolution; cron schedule lifecycle; interactive timer lifecycle |
-| Admin, machine-bound    | Machine metadata and revocation, connection policy, status, plugin removal, timer purge and connection removal                                                      |
+| Bundle                      | User-facing operations                                                                                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workspace                   | Todos, notes, catalog, metadata, memory reads and queued actions, note memory sync, activity, host/Sentry projections, pull-request reads                           |
+| Executor, machine-bound     | Session creation, reads, admission, control, cancellation, reassignment, reset and stopped-attempt resolution; cron schedule lifecycle; interactive timer lifecycle |
+| Admin, machine-bound        | Machine metadata and revocation, connection policy, status, plugin removal, timer purge and connection removal                                                      |
+| Connector, connection-bound | Allowlisted intake, the connector resume shard, and reading/reserving/acknowledging existing notices; no MCP tools                                                  |
 
 Workspace records use a singleton schema, not per-workspace tenant isolation. Machine-bound grants constrain executor/admin targets, not the entire workspace dataset.
 
@@ -40,7 +41,7 @@ The old cron/timer HTTP actor conversion explicitly rejects Clients instead of t
 
 ## Separate protocols and remaining coverage
 
-These bundles do not authorize native machine connect/heartbeat/capabilities, execution claim/checkpoint/complete/reconcile/snapshot/events, task-state reporting, plugin turns/commands, persistence chunk protocols, or timer dispatch. `session_resolve_stopped` is the human control path, not native predecessor reconciliation.
+These bundles do not authorize native machine connect/heartbeat/capabilities, execution claim/checkpoint/complete/reconcile/snapshot/events, task-state reporting, plugin turns/commands, persistence chunk protocols, or timer dispatch. `session_resolve_stopped` is the human control path, not native predecessor reconciliation. Connector persistence access excludes plugin data and internal timer routing shards. Creating/clearing notices and resolving uncertain deliveries are not Connector operations. Connection designation remains an independent authority check on each operation; issuing a grant cannot designate or transfer a connection.
 
 Secure provisioning remains separate from model-visible MCP: owner and machine credential issuance, client issue/rotation, OAuth, secret delivery, phone pairing and binary recording transfers.
 

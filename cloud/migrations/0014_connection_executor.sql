@@ -1,0 +1,1 @@
+ALTER TABLE `connection_policies` ADD `target_machine_id` text;

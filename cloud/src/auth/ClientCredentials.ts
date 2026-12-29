@@ -1,5 +1,6 @@
 import { Clock, Context, Effect, Layer, Redacted, Schema } from "effect"
 import { MachineId } from "../execution/Protocol.ts"
+import { Identifier } from "../persistence/Model.ts"
 import { AuthenticationError, CredentialCrypto } from "./Authentication.ts"
 
 export const ClientId = Schema.String.check(
@@ -21,6 +22,15 @@ export const ClientGrant = Schema.Union([
   Schema.Struct({
     _tag: Schema.Literal("Admin"),
     machineIds: MachineIds,
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal("Connector"),
+    workspaceId: Identifier,
+    connectorId: MachineId,
+    connectionIds: Schema.Array(Identifier).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(64),
+    ),
   }),
 ])
 export type ClientGrant = typeof ClientGrant.Type

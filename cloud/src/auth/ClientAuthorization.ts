@@ -6,6 +6,12 @@ export type ClientCapability =
   | { readonly _tag: "Workspace" }
   | { readonly _tag: "Executor"; readonly machineId: MachineId }
   | { readonly _tag: "Admin"; readonly machineId: MachineId }
+  | {
+      readonly _tag: "Connector"
+      readonly workspaceId: string
+      readonly connectorId: string
+      readonly connectionId: string
+    }
 
 const includesMachine = (
   machineIds: ReadonlyArray<MachineId>,
@@ -33,6 +39,17 @@ export const allows = (
           grant._tag === "Admin" &&
           includesMachine(grant.machineIds, machineId),
       ),
+    ),
+    Match.when(
+      { _tag: "Connector" },
+      ({ workspaceId, connectorId, connectionId }) =>
+        principal.grants.some(
+          (grant) =>
+            grant._tag === "Connector" &&
+            grant.workspaceId === workspaceId &&
+            grant.connectorId === connectorId &&
+            grant.connectionIds.includes(connectionId),
+        ),
     ),
     Match.exhaustive,
   )

@@ -26,6 +26,7 @@ import { D1Binding } from "../src/storage/D1.ts"
 const ownerToken = "fixture-owner-".repeat(8)
 const machineToken = "fixture-machine-".repeat(8)
 const machineId = P.MachineId.make("connector")
+const executorId = P.MachineId.make("executor")
 const authentication = Authentication.layer({
   ownerToken: Redacted.make(ownerToken),
 }).pipe(
@@ -55,7 +56,7 @@ const authentication = Authentication.layer({
   ),
 )
 
-it("only the designated machine admits allowlisted messages with stable deduplication, without owner administration", async () => {
+it("routes allowlisted messages from the designated connector to a separate executor with stable deduplication and control", async () => {
   await env.DB.exec(
     "CREATE TABLE IF NOT EXISTS connection_policies (workspace_id TEXT NOT NULL, connection_id TEXT NOT NULL, actor_ids TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(workspace_id, connection_id))",
   )
@@ -71,6 +72,14 @@ it("only the designated machine admits allowlisted messages with stable deduplic
           name: "Connector",
           capabilities: [],
           credentialHash: "fixture",
+        }),
+      )
+      yield* machines.register(
+        P.RegisterMachineInput.make({
+          machineId: executorId,
+          name: "Executor",
+          capabilities: [],
+          credentialHash: "fixture-executor",
         }),
       )
       yield* machines.connect(
@@ -100,10 +109,17 @@ it("only the designated machine admits allowlisted messages with stable deduplic
         workspaceId: "workspace",
         connectionId: "discord",
         connectorId: machineId,
+        targetMachineId: executorId,
         actorIds: ["owner"],
         expectedRevision: 0,
       }
       expect((yield* call("configure", config, "connector"))?.status).toBe(401)
+      expect(
+        (yield* call("configure", {
+          ...config,
+          targetMachineId: "missing-executor",
+        }))?.status,
+      ).toBe(400)
       expect((yield* call("configure", config))?.status).toBe(200)
       const message = {
         workspaceId: "workspace",
@@ -137,8 +153,23 @@ it("only the designated machine admits allowlisted messages with stable deduplic
         (yield* call("ingest", { ...message, text: "changed" }, "connector"))
           ?.status,
       ).toBe(409)
-      const work = yield* (yield* Execution).listWork(machineId, {
-        incarnationId: P.IncarnationId.make("process"),
+      yield* machines.connect(
+        executorId,
+        P.ConnectInput.make({
+          machineId: executorId,
+          incarnationId: P.IncarnationId.make("executor-process"),
+          protocolVersion: 1,
+        }),
+      )
+      expect(
+        (yield* (yield* Execution).listWork(machineId, {
+          incarnationId: P.IncarnationId.make("process"),
+          after: null,
+          limit: 10,
+        })).requests,
+      ).toHaveLength(0)
+      const work = yield* (yield* Execution).listWork(executorId, {
+        incarnationId: P.IncarnationId.make("executor-process"),
         after: null,
         limit: 10,
       })
@@ -159,9 +190,9 @@ it("only the designated machine admits allowlisted messages with stable deduplic
       const initial = work.requests[0]
       if (initial === undefined)
         return yield* Effect.die("Missing admitted request")
-      const claim = yield* execution.claim(machineId, {
+      const claim = yield* execution.claim(executorId, {
         requestKey: initial.requestKey,
-        incarnationId: P.IncarnationId.make("process"),
+        incarnationId: P.IncarnationId.make("executor-process"),
         operationId: P.OperationId.make("claim-first"),
       })
       if (claim._tag !== "Granted")
@@ -212,7 +243,7 @@ it("only the designated machine admits allowlisted messages with stable deduplic
       const admission = yield* Admission
       const bareInput = {
         sessionId: initial.sessionId,
-        machineId,
+        machineId: executorId,
         requestKey: P.RequestKey.make("bare-message"),
         turnId: P.TurnId.make("bare-turn"),
         payload: P.RequestPayload.cases.Message.make({
@@ -234,7 +265,7 @@ it("only the designated machine admits allowlisted messages with stable deduplic
           }),
         ),
       ).toMatchObject({ _tag: "Failure", failure: { reason: "InvalidInput" } })
-      yield* execution.complete(machineId, {
+      yield* execution.complete(executorId, {
         execution: claim.execution,
         operationId: P.OperationId.make("finish-first"),
         outcome: { _tag: "Succeeded", result: null },
@@ -249,8 +280,8 @@ it("only the designated machine admits allowlisted messages with stable deduplic
         ),
       ).toEqual(steered)
       expect(
-        (yield* execution.listWork(machineId, {
-          incarnationId: P.IncarnationId.make("process"),
+        (yield* execution.listWork(executorId, {
+          incarnationId: P.IncarnationId.make("executor-process"),
           after: null,
           limit: 10,
         })).requests,
@@ -284,10 +315,9 @@ it("only the designated machine admits allowlisted messages with stable deduplic
         yield* Effect.promise(() => afterReset.json()),
       )
       expect(afterResetReceipt._tag).toBe("Admitted")
-      if (
-        resetReceipt._tag === "Reset" &&
-        afterResetReceipt._tag === "Admitted"
-      )
+      if (afterResetReceipt._tag !== "Admitted")
+        return yield* Effect.die("Missing successor admission")
+      if (resetReceipt._tag === "Reset")
         expect(afterResetReceipt.request.sessionId).toBe(
           resetReceipt.session.sessionId,
         )
@@ -305,17 +335,63 @@ it("only the designated machine admits allowlisted messages with stable deduplic
         ))?.status,
       ).toBe(200)
       expect(
-        (yield* execution.listWork(machineId, {
-          incarnationId: P.IncarnationId.make("process"),
+        (yield* execution.listWork(executorId, {
+          incarnationId: P.IncarnationId.make("executor-process"),
           after: null,
           limit: 10,
         })).requests,
       ).toHaveLength(0)
+      const retained = yield* call("configure", {
+        ...config,
+        targetMachineId: undefined,
+        expectedRevision: 1,
+      })
+      expect(retained?.status).toBe(200)
+      if (retained === undefined)
+        return yield* Effect.die("Missing policy update response")
+      expect(yield* Effect.promise(() => retained.json())).toMatchObject({
+        targetMachineId: executorId,
+      })
+      expect(
+        (yield* call("configure", {
+          ...config,
+          targetMachineId: machineId,
+          expectedRevision: 2,
+        }))?.status,
+      ).toBe(200)
+      expect(
+        (yield* call(
+          "ingest",
+          { ...message, messageId: "existing-thread" },
+          "connector",
+        ))?.status,
+      ).toBe(200)
+      expect(
+        (yield* call(
+          "ingest",
+          { ...message, threadId: "new-thread", messageId: "new-thread" },
+          "connector",
+        ))?.status,
+      ).toBe(200)
+      expect(
+        (yield* execution.listWork(executorId, {
+          incarnationId: P.IncarnationId.make("executor-process"),
+          after: null,
+          limit: 10,
+        })).requests.map((request) => request.sessionId),
+      ).toEqual([afterResetReceipt.request.sessionId])
+      const connectorWork = yield* execution.listWork(machineId, {
+        incarnationId: P.IncarnationId.make("process"),
+        after: null,
+        limit: 10,
+      })
+      expect(connectorWork.requests).toHaveLength(1)
+      expect(connectorWork.requests[0]?.sessionId).not.toBe(initial.sessionId)
       expect(
         (yield* call("configure", {
           ...config,
           actorIds: [],
-          expectedRevision: 1,
+          expectedRevision: 3,
         }))?.status,
       ).toBe(200)
       expect(

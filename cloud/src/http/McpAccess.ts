@@ -29,12 +29,13 @@ export const groupsOf = (caller: McpCaller): ReadonlyArray<McpGroup> =>
     Match.when({ _tag: "Machine" }, () => ["workspace"]),
     Match.when({ _tag: "Client" }, ({ grants }) => [
       ...new Set(
-        grants.map((grant) =>
+        grants.flatMap((grant) =>
           Match.value(grant).pipe(
-            Match.withReturnType<McpGroup>(),
-            Match.when({ _tag: "Workspace" }, () => "workspace"),
-            Match.when({ _tag: "Executor" }, () => "executor"),
-            Match.when({ _tag: "Admin" }, () => "admin"),
+            Match.withReturnType<ReadonlyArray<McpGroup>>(),
+            Match.when({ _tag: "Workspace" }, () => ["workspace"]),
+            Match.when({ _tag: "Executor" }, () => ["executor"]),
+            Match.when({ _tag: "Admin" }, () => ["admin"]),
+            Match.when({ _tag: "Connector" }, () => []),
             Match.exhaustive,
           ),
         ),
