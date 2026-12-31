@@ -85,6 +85,7 @@ import * as Reset from "./Reset.ts"
 import * as ResetControl from "./ResetControl.ts"
 import * as RemoteChat from "./Chat.ts"
 import * as PluginChat from "./PluginChat.ts"
+import * as Announcements from "./Announcements.ts"
 
 type InteractionPorts = Effect.Success<ReturnType<typeof Commands.make>>
 type ResetHandler = NonNullable<
@@ -556,6 +557,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
       const connection = candidates[0]
       const actorId = source?.actorId ?? connection?.owners[0]
       if (
+        candidates.length !== 1 ||
         connection === undefined ||
         actorId === undefined ||
         !connection.owners.includes(actorId)
@@ -566,6 +568,12 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
         })
       return { connectionId: connection.name, threadId: thread.id, actorId }
     })
+    const announcements = yield* Announcements.make(config, {
+      workspaceId: connector.workspaceId,
+      address,
+      redact: (plugin, text) =>
+        redaction.scrub(plugin, redaction.scrub("cloud-executor", text)),
+    }).pipe(Effect.provide(world))
     const pluginChat = PluginChat.make({
       bind: bindChat,
       current: active.current,
@@ -796,6 +804,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
       },
       stopping: () => state.stopping,
       notices: notices.service,
+      announcements,
       turns: (plugin) => ({
         start: (input) =>
           ensureTurns(plugin).pipe(

@@ -10,10 +10,11 @@ import {
   Layer,
   type Path,
   Predicate,
+  Schema,
   Scope,
 } from "effect"
 import type { Tool, Toolkit } from "effect/ai"
-import { type Chat, ChatInteraction } from "effect/chat"
+import { type Chat, ChatInteraction, type ChatThread } from "effect/chat"
 import type { HttpClient } from "effect/http"
 import type { KeyValueStore } from "effect/persistence"
 import type { Activity } from "./Activity.ts"
@@ -52,6 +53,7 @@ export type Services =
   | Activity
   | Turns
   | Chat.Chat
+  | Announcements
   | HttpClient.HttpClient
   | FileSystem.FileSystem
   | Path.Path
@@ -110,6 +112,34 @@ export class PluginContext extends Context.Service<
     readonly owners: ReadonlyArray<string>
   }
 >()("chad/Plugin/PluginContext") {}
+
+export class AnnouncementError extends Schema.TaggedError<AnnouncementError>()(
+  "AnnouncementError",
+  {
+    reason: Schema.Literals([
+      "InvalidInput",
+      "Forbidden",
+      "Conflict",
+      "Unavailable",
+    ]),
+  },
+) {}
+
+/**
+ * An immutable background event. In cloud mode success means durable acceptance,
+ * not provider delivery. Retry with the same eventId, thread and text. The local
+ * daemon retains its synchronous, best-effort provider behavior.
+ */
+export class Announcements extends Context.Service<
+  Announcements,
+  {
+    readonly publish: (input: {
+      readonly eventId: string
+      readonly thread: ChatThread.ChatThread
+      readonly text: string
+    }) => Effect.Effect<void, AnnouncementError>
+  }
+>()("chad/Plugin/Announcements") {}
 
 /** Where a contribution puts itself, which is the plugin's own load. */
 const contributions = Effect.gen(function* () {

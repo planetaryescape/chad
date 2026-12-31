@@ -203,8 +203,12 @@ it.effect(
       ])
       expect(yield* admission.read).toEqual([alert])
 
-      const reopened = yield* makeAdmission(store)
+      const reopened = yield* makeAdmission(store, () => ({
+        thread: { platform: "discord", id: "123" },
+        text: "New configuration must not replay historical receipts",
+      }))
       expect((yield* reopened.admit(alert)).status).toBe("duplicate")
+      expect(yield* reopened.pendingAnnouncements).toEqual([])
       const conflict = yield* parse(request(payload({ level: "warning" })), now)
       expect(conflict.deliveryId).toBe(alert.deliveryId)
       expect((yield* reopened.admit(conflict).pipe(Effect.flip))._tag).toBe(

@@ -1,4 +1,5 @@
 import { Context, Effect, Schema, Semaphore } from "effect"
+import { ChatThread } from "effect/chat"
 import type { KeyValueStore } from "effect/persistence"
 import { Alert, serializeAlert } from "./Alert.ts"
 
@@ -6,9 +7,21 @@ const workspaceKey = "sentry/alerts/v2"
 const maxWorkspaceBytes = 1024 * 1024
 const maxAlerts = 1000
 
+const Announcement = Schema.Struct({
+  thread: ChatThread.ChatThread,
+  text: Schema.String,
+})
+
 const Receipt = Schema.Struct({
   alert: Alert,
   dispatch: Schema.Literals(["pending", "scheduled"]),
+  // Absence means a historical receipt or admission with announcements disabled, never pending work.
+  announcement: Schema.optionalKey(
+    Schema.Struct({
+      ...Announcement.fields,
+      status: Schema.Literals(["pending", "handed-off"]),
+    }),
+  ),
 })
 type Receipt = typeof Receipt.Type
 
@@ -70,11 +83,18 @@ export class Admission extends Context.Service<
   {
     readonly admit: (
       input: unknown,
-      /** Shown in the announcement only, never saved. */
+      /** Transient webhook evidence, never saved or included in durable announcements. */
       title?: string,
     ) => Effect.Effect<AdmissionResult, AdmissionUnavailable | DeliveryConflict>
     readonly read: Effect.Effect<ReadonlyArray<Alert>, AdmissionUnavailable>
     readonly pending: Effect.Effect<ReadonlyArray<Alert>, AdmissionUnavailable>
+    readonly pendingAnnouncements: Effect.Effect<
+      ReadonlyArray<typeof Announcement.Type & { readonly eventId: string }>,
+      AdmissionUnavailable
+    >
+    readonly markAnnounced: (
+      deliveryId: string,
+    ) => Effect.Effect<void, AdmissionUnavailable>
     readonly list: (input: unknown) => Effect.Effect<Page, AdmissionUnavailable>
     readonly markScheduled: (
       deliveryId: string,
@@ -82,8 +102,10 @@ export class Admission extends Context.Service<
   }
 >()("chad/plugins/sentry/Admission") {}
 
+/** Atomically saves accepted metadata and its optional immutable, title-free announcement intent. */
 export const makeAdmission = Effect.fnUntraced(function* (
   store: Pick<KeyValueStore.KeyValueStore, "get" | "set">,
+  prepareAnnouncement?: (alert: Alert) => typeof Announcement.Type,
 ) {
   const semaphore = yield* Semaphore.make(1)
   const storageFailure = () =>
@@ -142,7 +164,17 @@ export const makeAdmission = Effect.fnUntraced(function* (
       }
       return { status: "duplicate", alert: existing.alert }
     }
-    yield* writeWorkspace([...receipts, { alert, dispatch: "pending" }])
+    const announcement = prepareAnnouncement?.(alert)
+    yield* writeWorkspace([
+      ...receipts,
+      {
+        alert,
+        dispatch: "pending",
+        ...(announcement === undefined
+          ? {}
+          : { announcement: { ...announcement, status: "pending" as const } }),
+      },
+    ])
     return { status: "accepted", alert }
   }, semaphore.withPermits(1))
 
@@ -158,6 +190,43 @@ export const makeAdmission = Effect.fnUntraced(function* (
     ),
     semaphore.withPermits(1),
   )
+  const pendingAnnouncements = readWorkspace.pipe(
+    Effect.map((receipts) =>
+      receipts.flatMap((receipt) =>
+        receipt.announcement?.status === "pending"
+          ? [
+              {
+                eventId: receipt.alert.deliveryId,
+                thread: receipt.announcement.thread,
+                text: receipt.announcement.text,
+              },
+            ]
+          : [],
+      ),
+    ),
+    semaphore.withPermits(1),
+  )
+  const markAnnounced = Effect.fnUntraced(function* (deliveryId: string) {
+    const receipts = yield* readWorkspace
+    const receipt = receipts.find(
+      (entry) => entry.alert.deliveryId === deliveryId,
+    )
+    if (receipt === undefined) {
+      return yield* new AdmissionUnavailable({ reason: "not_found" })
+    }
+    if (receipt.announcement?.status !== "pending") return
+    yield* writeWorkspace(
+      receipts.map((entry): Receipt =>
+        entry.alert.deliveryId === deliveryId &&
+        entry.announcement !== undefined
+          ? {
+              ...entry,
+              announcement: { ...entry.announcement, status: "handed-off" },
+            }
+          : entry,
+      ),
+    )
+  }, semaphore.withPermits(1))
   const markScheduled = Effect.fnUntraced(function* (input: string) {
     const deliveryId = yield* Schema.decodeEffect(Alert.fields.deliveryId)(
       input,
@@ -177,7 +246,7 @@ export const makeAdmission = Effect.fnUntraced(function* (
     yield* writeWorkspace(
       receipts.map((entry): Receipt =>
         entry.alert.deliveryId === deliveryId
-          ? { alert: entry.alert, dispatch: "scheduled" }
+          ? { ...entry, dispatch: "scheduled" }
           : entry,
       ),
     )
@@ -223,6 +292,8 @@ export const makeAdmission = Effect.fnUntraced(function* (
     admit,
     read,
     pending,
+    pendingAnnouncements,
+    markAnnounced,
     markScheduled,
     list,
   })

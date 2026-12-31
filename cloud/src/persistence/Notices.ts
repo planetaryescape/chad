@@ -50,6 +50,14 @@ const allowed = (actor: NoticeActor, connectionId: string) =>
 
 const Timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const Content = Schema.NonEmptyString.check(Schema.isMaxLength(8192))
+const Event = Schema.Struct({
+  plugin: M.Identifier,
+  eventId: M.Identifier,
+  actorId: M.Identifier,
+})
+const eventPrefix = "event:"
+const eventKey = (event: typeof Event.Type) =>
+  `${eventPrefix}${JSON.stringify([event.plugin, event.eventId])}`
 export const Target = Schema.Struct({
   connectionId: M.Identifier,
   threadId: Schema.NonEmptyString.check(Schema.isMaxLength(1024)),
@@ -93,6 +101,7 @@ export const Notice = Schema.Struct({
   lastSentAt: Schema.NullOr(Timestamp),
   text: Content,
   target: Target,
+  event: Schema.optionalKey(Event),
   attempts: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
   delivery: Delivery,
 })
@@ -108,6 +117,17 @@ export const Intent = Schema.Struct({
   target: Target,
   text: Content,
   mode: Schema.Literals(["Raise", "Record"]),
+})
+/** Immutable event acceptance, not a receipt from the chat provider. */
+export const Announcement = Schema.Struct({
+  plugin: Event.fields.plugin,
+  eventId: Event.fields.eventId,
+  text: Content,
+  target: Schema.Struct({
+    connectionId: M.Identifier,
+    threadId: Target.fields.threadId,
+    actorId: Event.fields.actorId,
+  }),
 })
 export const List = Schema.Struct({
   scope: M.Scope,
@@ -160,6 +180,10 @@ export type ReservationResult =
 export class Notices extends Context.Service<
   Notices,
   {
+    readonly announce: (
+      producer: typeof Producer.Type,
+      input: typeof Announcement.Type,
+    ) => Effect.Effect<Notice, M.PersistenceError>
     readonly recordIntent: (
       owner: NoticeActor,
       input: Schema.Schema.Type<typeof Intent>,
@@ -241,6 +265,10 @@ const parseRow = Effect.fn("Notices.parseRow")(function* (
     row.phase !== phase(notice) ||
     row.revision !== notice.revision ||
     notice.revision < notice.generation ||
+    (notice.event !== undefined &&
+      (notice.key !== eventKey(notice.event) ||
+        !notice.holds ||
+        notice.generation !== 1)) ||
     ((delivery._tag === "Reserved" || delivery._tag === "Observed") &&
       (notice.attempts === 0 ||
         delivery.target.connectionId !== notice.target.connectionId)) ||
@@ -338,6 +366,7 @@ export const layer = Layer.effect(
       owner: NoticeActor,
       before: Notice | null,
       candidate: Notice,
+      extraApproval?: SQL,
     ) {
       const notice = yield* M.decode(Notice, candidate)
       const record = yield* M.encode(notice)
@@ -349,7 +378,10 @@ export const layer = Layer.effect(
         revision: notice.revision,
         record,
       }
-      const approval = allowed(owner, notice.target.connectionId)
+      const approval = and(
+        allowed(owner, notice.target.connectionId),
+        extraApproval,
+      )
       const rows = yield* M.query(() => {
         if (before === null)
           return db
@@ -381,11 +413,98 @@ export const layer = Layer.effect(
       }
       return yield* parseRow(rows[0])
     })
+    const announce = Effect.fn("Notices.announce")(function* (
+      rawProducer: typeof Producer.Type,
+      raw: typeof Announcement.Type,
+    ) {
+      const producer = yield* M.decode(Producer, rawProducer)
+      const input = yield* M.decode(Announcement, raw)
+      if (new TextEncoder().encode(input.text).length > 16384)
+        return yield* new M.PersistenceError({ reason: "invalid_input" })
+      const event = {
+        plugin: input.plugin,
+        eventId: input.eventId,
+        actorId: input.target.actorId,
+      }
+      const key = yield* M.decode(M.Identifier, eventKey(event))
+      const scope = {
+        _tag: "Machine",
+        workspaceId: producer.workspaceId,
+        machineId: producer.machineId,
+      } as const
+      const target = yield* M.decode(Target, {
+        connectionId: input.target.connectionId,
+        threadId: `discord:${input.target.threadId}`,
+        direct: null,
+      })
+      const approval = sql`
+        EXISTS (SELECT 1 FROM ${machines}, json_each(${machines.capabilities})
+          WHERE ${machines.machineId} = ${producer.machineId}
+            AND ${machines.revoked} = 0 AND json_each.value = ${input.plugin})
+        AND EXISTS (SELECT 1 FROM ${connectionPolicies}, json_each(${connectionPolicies.actorIds})
+          WHERE ${connectionPolicies.workspaceId} = ${producer.workspaceId}
+            AND ${connectionPolicies.connectionId} = ${target.connectionId}
+            AND json_each.value = ${event.actorId})`
+      const authorizeEvent = Effect.gen(function* () {
+        yield* authorize(producer, scope, target.connectionId)
+        const rows = yield* M.query(() =>
+          db
+            .select({ key: machines.machineId })
+            .from(machines)
+            .where(and(eq(machines.machineId, producer.machineId), approval))
+            .limit(1),
+        )
+        if (rows[0] === undefined)
+          return yield* new M.PersistenceError({ reason: "forbidden" })
+      })
+      yield* authorizeEvent
+      const address = { scope, key, connectionId: target.connectionId }
+      const replay = (notice: Notice) =>
+        notice.text === input.text &&
+        same(notice.target, target) &&
+        notice.event?.plugin === event.plugin &&
+        notice.event.eventId === event.eventId &&
+        notice.event.actorId === event.actorId
+          ? Effect.succeed(notice)
+          : Effect.fail(conflict())
+      const before = yield* get(producer, address)
+      if (before !== null) return yield* replay(before)
+      const now = yield* Clock.currentTimeMillis
+      return yield* write(
+        producer,
+        null,
+        {
+          scope,
+          key,
+          target,
+          event,
+          text: input.text,
+          revision: 1,
+          generation: 1,
+          holds: true,
+          recordedAt: now,
+          lastSentAt: null,
+          attempts: 0,
+          delivery: { _tag: "Pending" },
+        },
+        approval,
+      ).pipe(
+        Effect.catchTag("PersistenceError", (error) => {
+          if (error.reason !== "conflict") return Effect.fail(error)
+          return Effect.gen(function* () {
+            yield* authorizeEvent
+            const current = yield* get(producer, address)
+            return current === null ? yield* conflict() : yield* replay(current)
+          })
+        }),
+      )
+    })
     const recordIntent = Effect.fn("Notices.recordIntent")(function* (
       owner: NoticeActor,
       raw: Schema.Schema.Type<typeof Intent>,
     ) {
       const input = yield* M.decode(Intent, raw)
+      if (input.key.startsWith(eventPrefix)) return yield* conflict()
       if (new TextEncoder().encode(input.text).length > 16384)
         return yield* new M.PersistenceError({ reason: "invalid_input" })
       const before = yield* get(owner, {
@@ -455,6 +574,7 @@ export const layer = Layer.effect(
       raw: Schema.Schema.Type<typeof Address>,
     ) {
       const input = yield* M.decode(Address, raw)
+      if (input.key.startsWith(eventPrefix)) return yield* conflict()
       const before = yield* required(owner, input)
       if (!before.holds) return before
       return yield* write(owner, before, {
@@ -628,6 +748,7 @@ export const layer = Layer.effect(
       return yield* observe(owner, observation, evidence)
     })
     return Notices.of({
+      announce,
       recordIntent,
       clear,
       get,

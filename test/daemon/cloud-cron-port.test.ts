@@ -612,6 +612,7 @@ test("cron tools save before scheduling, reject foreign runs and removals, and b
           Layer.succeed(Activity, {
             recent: () => Effect.succeed({ turns: [], next: null }),
           }),
+          Layer.succeed(Plugin.Announcements, { publish: () => Effect.void }),
           ChatTest.layer(),
           NodeServices.layer,
           DateTime.layerCurrentZoneNamed("UTC"),

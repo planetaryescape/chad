@@ -352,6 +352,7 @@ export const make = Effect.fnUntraced(function* (options: {
   readonly notices: Notices.Notices["Service"]
   /** The `Turns` of one plugin. Each call waits for the plugin's activation before it reaches here. */
   readonly turns: (plugin: string) => Turns["Service"]
+  readonly announcements?: (plugin: string) => Plugin.Announcements["Service"]
   /**
    * Where a `${NAME}` in a plugin's settings finds its value: the secret store, then process env. With none,
    * a name resolves nowhere.
@@ -772,8 +773,21 @@ export const make = Effect.fnUntraced(function* (options: {
           [Contributions.key]: plugin.contributions,
         }
         const turns = options.turns(entry.name)
-        const waiting = <A>(effect: Effect.Effect<A>) =>
+        const waiting = <A, E>(effect: Effect.Effect<A, E>) =>
           Effect.andThen(Deferred.await(plugin.active), effect)
+        const announcements = options.announcements?.(entry.name) ?? {
+          publish: Effect.fn("Plugins.announce")(function* (
+            input: Parameters<Plugin.Announcements["Service"]["publish"]>[0],
+          ) {
+            yield* Context.get(supplied, Chat.Chat)
+              .post(input.thread, { markdown: input.text })
+              .pipe(
+                Effect.mapError(
+                  () => new Plugin.AnnouncementError({ reason: "Unavailable" }),
+                ),
+              )
+          }),
+        }
         // A plugin gets only the services of its API. The daemon's own, `SqlClient` among them, stay out of reach.
         const services = Context.mergeAll(
           Context.pick(
@@ -783,6 +797,9 @@ export const make = Effect.fnUntraced(function* (options: {
             Path.Path,
           )(supplied),
           Context.make(Plugin.PluginContext, context),
+          Context.make(Plugin.Announcements, {
+            publish: (input) => waiting(announcements.publish(input)),
+          }),
           Context.make(Activity.Activity, activity),
           Option.isSome(cronPersistence)
             ? Context.make(CronJobs.Persistence, cronPersistence.value)

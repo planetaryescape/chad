@@ -91,7 +91,7 @@ export default Plugin.make(NotesTools)
 ```
 
 - Each contribution helper returns a `Layer`. Provide its dependencies with `Layer.provide`, then pass all contribution layers to `Plugin.make`.
-- chad automatically supplies `PluginContext`, `Turns`, `Chat`, `HttpClient`, `FileSystem`, `Path`, and `DateTime.CurrentTimeZone`. You must provide anything else before passing the layer to `Plugin.make`, or TypeScript will fail and name the missing service.
+- chad automatically supplies `PluginContext`, `Turns`, `Chat`, `Plugin.Announcements`, `HttpClient`, `FileSystem`, `Path`, and `DateTime.CurrentTimeZone`. You must provide anything else before passing the layer to `Plugin.make`, or TypeScript will fail and name the missing service.
 - Multiple contributions that provide the same `Layer` share a single instance of it.
 
 ## Loader constraints
@@ -162,7 +162,7 @@ export default Plugin.make(NotesTools)
 - A background fiber waiting on `Turns.start` loses the result if the plugin reloads. Read outcomes in `afterTurn` or from the store instead.
 - `Turns.schedule`, `cancel`, and `scheduled` manage timers that survive restarts.
 - If a plugin-started turn replies with exactly `[SILENT]`, nothing is posted.
-- To post a message without invoking the agent, use `Chat`.
+- Inside a turn, use `Chat` to post without invoking the agent. For background text events, use `Plugin.Announcements.publish({ eventId, thread, text })`. Save the immutable event ID, destination and text with the state that creates the event, and recover pending handoffs after activation. Cloud success means durable acceptance, not delivery; retry the same payload until accepted. The local daemon remains synchronous and best-effort. Keep secrets and transient private input out of durable event text.
 
 ## Buttons
 

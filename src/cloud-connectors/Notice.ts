@@ -12,6 +12,17 @@ const Reservation = {
   text: Schema.String,
   target: Target,
 }
+const Event = Schema.Struct({ plugin: Id, eventId: Id, actorId: Id })
+export const Announcement = Schema.Struct({
+  plugin: Event.fields.plugin,
+  eventId: Event.fields.eventId,
+  text: Schema.NonEmptyString.check(Schema.isMaxLength(8192)),
+  target: Schema.Struct({
+    connectionId: Id,
+    threadId: Schema.NonEmptyString.check(Schema.isMaxLength(1024)),
+    actorId: Event.fields.actorId,
+  }),
+})
 export const Notice = Schema.Struct({
   scope: Schema.Union([
     Schema.TaggedStruct("Machine", { workspaceId: Id, machineId: Id }),
@@ -25,6 +36,7 @@ export const Notice = Schema.Struct({
   lastSentAt: Schema.NullOr(Schema.Number),
   text: Schema.String,
   target: Target,
+  event: Schema.optionalKey(Event),
   attempts: Schema.Int,
   delivery: Schema.Union([
     Schema.TaggedStruct("Pending", {}),

@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers"
+import { drizzle } from "drizzle-orm/d1"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { expect, it } from "vitest"
 import {
@@ -13,6 +14,9 @@ import { makePersistenceHandler } from "../src/persistence/Http.ts"
 import * as Persistence from "../src/persistence/Live.ts"
 import { Notice } from "../src/persistence/Notices.ts"
 import { D1Binding } from "../src/storage/D1.ts"
+import { machines as machineRecords } from "../src/execution/Tables.ts"
+import { connectionPolicies } from "../src/connections/schema.ts"
+import { connectionOwners } from "../src/persistence/schema.ts"
 
 const ownerToken = "fixture-persistence-owner-token-".repeat(3)
 const machineToken = "fixture-persistence-machine-token-".repeat(3)
@@ -454,4 +458,71 @@ it("enforces persistence HTTP scopes and connector ownership while owner-only ar
   )
   expect(get?.status).toBe(405)
   expect(get?.headers.get("allow")).toBe("POST")
+})
+
+it("authenticates plugin event producers independently from connector delivery", async () => {
+  const db = drizzle(env.DB)
+  await db.insert(machineRecords).values({
+    machineId: "desktop",
+    name: "Desktop",
+    capabilities: '["cron"]',
+    credentialHash: "0".repeat(64),
+    presence: "{}",
+    lastSeenAt: 0,
+  })
+  await db.insert(connectionOwners).values({
+    workspaceId: "workspace",
+    connectionId: "discord",
+    connectorId: "hetzner",
+  })
+  await db.insert(connectionPolicies).values({
+    workspaceId: "workspace",
+    connectionId: "discord",
+    actorIds: '["discord:owner"]',
+    producerMachineIds: '["desktop"]',
+    revision: 1,
+  })
+  const handle = await Effect.runPromise(
+    makePersistenceHandler.pipe(Effect.provide(layer)),
+  )
+  const event = {
+    producer: {
+      _tag: "Producer",
+      workspaceId: "workspace",
+      machineId: "desktop",
+    },
+    plugin: "cron",
+    eventId: "job/run",
+    text: "Paused job",
+    target: {
+      connectionId: "discord",
+      threadId: "thread",
+      actorId: "discord:owner",
+    },
+  }
+  const call = (machineId: string, body: unknown) =>
+    Effect.runPromise(
+      handle(
+        new Request("https://chad.example/api/persistence/notices/announce", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${machineToken}`,
+            "x-chad-machine-id": machineId,
+          },
+          body: JSON.stringify(body),
+        }),
+      ),
+    )
+  expect((await call("laptop", event))?.status).toBe(403)
+  expect((await call("desktop", { ...event, plugin: "other" }))?.status).toBe(
+    403,
+  )
+  const accepted = await call("desktop", event)
+  expect(accepted?.status).toBe(200)
+  const notice = Schema.decodeUnknownSync(Notice)(await accepted?.json())
+  expect(notice.delivery._tag).toBe("Pending")
+  expect(notice.event?.eventId).toBe(event.eventId)
+  const replay = await call("desktop", event)
+  expect(await replay?.json()).toEqual(notice)
 })

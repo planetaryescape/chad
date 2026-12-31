@@ -31,6 +31,119 @@ const intent = {
 } satisfies Parameters<Notices["Service"]["recordIntent"]>[1]
 const address = { scope, key: intent.key, connectionId: target.connectionId }
 
+it("keeps plugin announcement events immutable and deduplicated through delivery without granting producer delivery authority", async () => {
+  const db = drizzle(env.DB)
+  const producer = {
+    _tag: "Producer",
+    workspaceId: "workspace",
+    machineId: "laptop",
+  } as const
+  await db.insert(machines).values({
+    machineId: producer.machineId,
+    name: "Laptop",
+    capabilities: JSON.stringify(["cron"]),
+    credentialHash: "0".repeat(64),
+    presence: "{}",
+    lastSeenAt: 0,
+  })
+  await db.insert(connectionPolicies).values({
+    workspaceId: "workspace",
+    connectionId: "discord",
+    actorIds: JSON.stringify(["discord:owner", "discord:second"]),
+    producerMachineIds: JSON.stringify([producer.machineId]),
+    revision: 1,
+  })
+  await run(
+    Effect.gen(function* () {
+      const notices = yield* Notices
+      yield* (yield* ConnectionStore).designate(owner, {
+        connectionId: "discord",
+      })
+      const event = {
+        plugin: "cron",
+        eventId: "job-a/turn-1",
+        target: {
+          connectionId: "discord",
+          threadId: "thread",
+          actorId: "discord:owner",
+        },
+        text: "Paused after repeated failures",
+      }
+      const [first, duplicate] = yield* Effect.all(
+        [notices.announce(producer, event), notices.announce(producer, event)],
+        { concurrency: 2 },
+      )
+      expect(duplicate).toEqual(first)
+      expect(first.delivery).toEqual({ _tag: "Pending" })
+      expect(first.target.threadId).toBe("discord:thread")
+      const eventAddress = {
+        scope: first.scope,
+        key: first.key,
+        connectionId: "discord",
+      }
+      for (const changed of [
+        { ...event, text: "Changed text" },
+        { ...event, target: { ...event.target, threadId: "other" } },
+        { ...event, target: { ...event.target, actorId: "discord:second" } },
+      ])
+        expect(
+          (yield* notices.announce(producer, changed).pipe(Effect.flip)).reason,
+        ).toBe("conflict")
+      expect(
+        (yield* notices.clear(producer, eventAddress).pipe(Effect.flip)).reason,
+      ).toBe("conflict")
+      expect(
+        (yield* notices
+          .recordIntent(producer, {
+            ...intent,
+            scope: first.scope,
+            key: first.key,
+          })
+          .pipe(Effect.flip)).reason,
+      ).toBe("conflict")
+      yield* notices.reserve(owner, {
+        ...eventAddress,
+        generation: first.generation,
+        expectedRevision: first.revision,
+        reservationId: "event-send",
+      })
+      const sent = yield* notices.acknowledge(owner, {
+        ...eventAddress,
+        generation: first.generation,
+        reservationId: "event-send",
+        result: "Delivered",
+      })
+      expect(yield* notices.announce(producer, event)).toEqual(sent)
+      expect(
+        (yield* notices.announce(producer, {
+          ...event,
+          eventId: "job-a/turn-2",
+        })).delivery,
+      ).toEqual({ _tag: "Pending" })
+      for (const changed of [
+        { ...event, plugin: "unapproved" },
+        { ...event, target: { ...event.target, actorId: "discord:stranger" } },
+      ])
+        expect(
+          (yield* notices.announce(producer, changed).pipe(Effect.flip)).reason,
+        ).toBe("forbidden")
+    }),
+  )
+  await db.update(machines).set({ revoked: true })
+  const pending = await run(
+    Effect.flatMap(Notices, (notices) =>
+      notices.deliveries(owner, {
+        connectionId: "discord",
+        phase: "Pending",
+        limit: 50,
+      }),
+    ),
+  )
+  expect(pending.items.map((notice) => notice.text)).toEqual([
+    "Paused after repeated failures",
+  ])
+})
+
 it("fences notice and resume writes when approval or connector tenure changes after authorization", async () => {
   const db = drizzle(env.DB)
   const producer = {
@@ -129,6 +242,50 @@ it("fences notice and resume writes when approval or connector tenure changes af
     )
     if (existing) expect(stored?.text).toBe(intent.text)
     else expect(stored).toBeNull()
+  }
+  const event = {
+    plugin: "cron",
+    eventId: "raced-event",
+    target: { connectionId: "discord", threadId: "thread", actorId: "owner" },
+    text: "Must not be accepted after approval removal",
+  }
+  for (const removeApproval of [
+    async () => {
+      await db.update(machines).set({ capabilities: "[]" })
+    },
+    async () => {
+      await db.update(connectionPolicies).set({ actorIds: "[]" })
+    },
+    revoke,
+  ]) {
+    await db.update(machines).set({ capabilities: JSON.stringify(["cron"]) })
+    await db.update(connectionPolicies).set({
+      actorIds: JSON.stringify(["owner"]),
+      producerMachineIds: JSON.stringify([producer.machineId]),
+    })
+    interrupt = removeApproval
+    expect(
+      (
+        await Effect.runPromise(
+          Effect.flatMap(Notices, (notices) =>
+            notices.announce(producer, event),
+          ).pipe(Effect.flip, Effect.provide(raced)),
+        )
+      ).reason,
+    ).toBe("forbidden")
+    expect(interrupt).toBeUndefined()
+    const events = await run(
+      Effect.flatMap(Notices, (notices) =>
+        notices.deliveries(owner, {
+          connectionId: "discord",
+          phase: "Pending",
+          limit: 50,
+        }),
+      ),
+    )
+    expect(events.items.some((notice) => notice.event !== undefined)).toBe(
+      false,
+    )
   }
   const changeTenure = async () => {
     await db.update(connectionOwners).set({ ownershipGeneration: 2 })

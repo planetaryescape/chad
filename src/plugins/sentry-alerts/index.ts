@@ -1,4 +1,4 @@
-import { Config, Effect, Layer, Option, Schedule } from "effect"
+import { Config, Context, Effect, Layer, Option, Schedule } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import { ChatThread } from "effect/chat"
 import * as Plugin from "../../Plugin.ts"
@@ -9,7 +9,7 @@ import {
   makeAdmission,
   Page,
 } from "./Admission.ts"
-import { announcing } from "./Announce.ts"
+import { announcement, AnnouncementRecovery, announcing } from "./Announce.ts"
 import { DispatchUnavailable, makeDispatch } from "./Dispatch.ts"
 import { server } from "./Http.ts"
 
@@ -30,19 +30,33 @@ export const handlers = tools.toLayer(
   }),
 )
 
-const admissionLayer = Layer.effect(
-  Admission,
+const admissionLayer = Layer.effectContext(
   Effect.gen(function* () {
     const context = yield* Plugin.PluginContext
-    const admission = yield* makeAdmission(context.store)
     const postTo = yield* Config.schema(ChatThread.FromString, "postTo").pipe(
       Config.option,
     )
-    return Option.isSome(postTo)
-      ? yield* announcing(admission, postTo.value)
-      : admission
+    const thread = Option.getOrUndefined(postTo)
+    const admission = yield* makeAdmission(
+      context.store,
+      thread === undefined
+        ? undefined
+        : (alert) => ({ thread, text: announcement(alert) }),
+    )
+    const bound = yield* announcing(admission)
+    return Context.make(Admission, bound).pipe(
+      Context.add(AnnouncementRecovery, { run: bound.announcePending }),
+    )
   }),
 )
+
+const announcementRecovery = Effect.gen(function* () {
+  const recovery = yield* AnnouncementRecovery
+  yield* recovery.run.pipe(
+    Effect.ignore,
+    Effect.repeat(Schedule.spaced("5 seconds")),
+  )
+})
 
 const recovery = Effect.gen(function* () {
   const invalidSettings = () =>
@@ -71,6 +85,7 @@ export default Plugin.make(
   Layer.mergeAll(
     Plugin.toolkit(tools).pipe(Layer.provide(handlers)),
     Plugin.background(server),
+    Plugin.background(announcementRecovery),
     Plugin.background(recovery),
   ).pipe(Layer.provide(admissionLayer)),
 )

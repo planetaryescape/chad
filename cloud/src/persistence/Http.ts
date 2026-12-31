@@ -146,6 +146,10 @@ const NoticeIntent = Schema.Struct({
   owner: Notices.NoticeActor,
   ...Notices.Intent.fields,
 })
+const NoticeAnnouncement = Schema.Struct({
+  producer: Notices.Producer,
+  ...Notices.Announcement.fields,
+})
 const NoticeAddress = Schema.Struct({
   owner: Notices.NoticeActor,
   ...Notices.Address.fields,
@@ -364,6 +368,20 @@ export const makePersistenceHandler = Effect.gen(function* () {
         pluginScope(principal, input.scope).pipe(
           Effect.andThen(plugins.chunks(input)),
         ),
+    ),
+    "/api/persistence/notices/announce": command(
+      NoticeAnnouncement,
+      ({ producer, ...input }, principal) =>
+        noticeActor(
+          principal,
+          producer,
+          {
+            _tag: "Machine",
+            workspaceId: producer.workspaceId,
+            machineId: producer.machineId,
+          },
+          input.target.connectionId,
+        ).pipe(Effect.andThen(notices.announce(producer, input))),
     ),
     "/api/persistence/notices/record-intent": command(
       NoticeIntent,

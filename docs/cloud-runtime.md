@@ -646,10 +646,29 @@ History and thread-detail reads share this client but are not yet wired into
 every executor caller. In-turn plugin Chat resolves the calling session's current
 execution and admitted source on every call, including when a stream is consumed.
 Missing, stale or expired turn authority fails with a typed error; it never
-selects background authority. Background plugin Chat still uses local adapters
-and needs a separately scoped durable path before connector transfer. The relay
+selects background authority. Background plugins use `Plugin.Announcements`
+for immutable text events; raw background Chat still uses local adapters and
+must be removed from remaining callers before connector transfer. The relay
 refuses thread creation, user lookups and interaction follow-ups with typed
 Unsupported errors rather than dropping content or using a local token.
+
+`POST /api/persistence/notices/announce` accepts a plugin event only from its
+approved producer machine, with that plugin capability and an allowlisted actor
+on the connection. D1 checks those approvals again at insertion. The machine,
+plugin and event ID identify one immutable text/destination pair; retries return
+the existing notice, including after delivery. Generic condition-notice calls
+cannot clear or reopen these events. Success means durable cloud acceptance,
+not provider delivery. The connector uses the existing reservation and result
+acknowledgement protocol, so uncertain sends remain visible without automatic
+resends. Revoking a producer prevents new acceptance without discarding events
+already accepted for delivery.
+
+Sentry saves a title-free announcement checkpoint atomically with each newly
+accepted alert. Activation and duplicate-webhook recovery retry that same event
+until cloud acceptance, independently of automatic investigation settings.
+Historical receipts without a checkpoint do not replay old alerts. The local
+daemon's publisher remains synchronous and best-effort; only cloud mode provides
+immutable-event deduplication across lost acknowledgements.
 
 The remaining Chat operations, executor wiring, command
 handoff, standalone connector startup and enrollment are still required before removing
