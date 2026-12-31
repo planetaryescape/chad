@@ -20,6 +20,7 @@ export const makeConnectionsHandler = Effect.gen(function* () {
     const path = new URL(request.url).pathname
     if (
       path !== "/api/connections/configure" &&
+      path !== "/api/connections/policy" &&
       path !== "/api/connections/ingest"
     )
       return undefined
@@ -65,6 +66,18 @@ export const makeConnectionsHandler = Effect.gen(function* () {
         return Response.json(yield* connections.configure(input))
       }
       const client = yield* authenticateClientCredentials(credentials)
+      if (path === "/api/connections/policy") {
+        if (client === undefined)
+          return yield* new AuthenticationError({ reason: "forbidden" })
+        const input = yield* jsonInput(request, C.Address, 16 * 1024)
+        const owner = yield* requireConnectorOwner(client, input)
+        return Response.json(
+          yield* connections.policy({
+            ...owner,
+            connectionId: input.connectionId,
+          }),
+        )
+      }
       if (client !== undefined) {
         const input = yield* jsonInput(request, C.Incoming, 128 * 1024)
         return Response.json(

@@ -516,8 +516,9 @@ persisted connection designation must still match the grant's connector ID;
 granting access does not transfer ownership. Conflicting connector identities
 for one intake address fail closed. Expiry, rotation and revocation use the
 existing client credential lifecycle, independently of machine credentials.
-The standalone connector runtime and worker pairing for this grant are not
-implemented yet; existing combined machine operation is unchanged.
+The development branch includes the standalone `chad connector` runtime below.
+Connector enrollment is not implemented yet; existing combined machine operation
+is unchanged.
 
 Connection persistence and notice delivery also check `ownershipGeneration`.
 An absent generation in an owner address or Connector grant means 1, never the
@@ -554,7 +555,7 @@ timer/import operations resolve the current owner; connector-originated mapping
 writes keep the captured owner instead of silently upgrading it on retry.
 
 This is handover groundwork, not a usable transfer API. The owner transfer
-operation, connector enrollment and standalone runtime remain unfinished. No
+operation and connector enrollment remain unfinished. No
 deployed connection generation has changed, and no transfer endpoint exists.
 Do not manually change ownership rows or issue
 later-generation credentials as a workaround.
@@ -745,12 +746,40 @@ Cloud-mode `chad channel add/remove` refuses local writes and directs the owner
 to `/mention`; the same guard applies offline, including damaged enrollment.
 Local-only daemons retain their existing channel commands.
 
-Standalone connector startup and enrollment are still required for an operational
-handover to an independently hosted connector and for connection transfer. Executors
-can already start without bot credentials when another connector dispatches their
-cloud operations. Secrets,
-one-time values and OAuth submissions remain executor-local; this protocol
-adds no durable secret-input relay.
+### Independent communications runtime
+
+`chad connector` runs the existing Discord gateway, cloud resume store, ordinary
+command intake, notice delivery and chat-operation dispatcher without constructing
+an executor, model services, plugins or an application database. The bot token
+stays on this host. Executors can start separately without bot credentials.
+
+`CHAD_CONNECTOR_CONFIG` names a private JSON file containing `url`, `workspaceId`,
+`connectorId`, `clientId`, `token`, `ownershipGeneration`, `connectionId` and
+`botToken`. Provision it outside the repository with owner-only permissions.
+`token` is the connection-scoped client credential, never an owner or machine
+credential. The runtime requires an explicit generation and a matching existing
+designation; starting it does not enroll a host or transfer a connection.
+
+The runtime reads the actor allowlist from
+`POST /api/connections/policy` at startup and refreshes it while running. That
+endpoint derives ownership from the scoped grant and repeats the generation
+check in its SQL read. No local owner or channel list becomes authoritative.
+Fresh connections initialize an empty mention baseline once; existing cloud
+mention settings are retained. Each admitted operation still checks cloud policy
+independently. A cloud 401/403 closes the runtime and its gateway rather than
+leaving a revoked sender running. Temporary failures of one delivery stream do
+not cancel sends in the other stream.
+
+Ordinary slash commands, text commands and the Stop button retain their cloud
+routes. Secret, one-time and OAuth controls never open forms here, and submitted
+values are discarded without cloud storage. An owner clicking an unsupported
+control receives a generic executor-local handoff message. Plugin-specific
+controls are not forwarded yet. Secrets, one-time values and OAuth submissions
+remain executor-local; this protocol adds no durable secret-input relay.
+
+Connector enrollment and a fenced owner-transfer operation are still required
+before the live Hetzner handover. Do not start this runtime alongside the current
+responder for the same connection.
 
 ## Ownership and recovery
 

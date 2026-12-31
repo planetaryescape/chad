@@ -344,6 +344,23 @@ it("limits connector clients to intake, resume state and delivery for their assi
     clientId: "hetzner-discord",
     token: credential.credential,
   }
+  const policy = await send("/api/connections/policy", address, connector)
+  expect(policy.status, await policy.clone().text()).toBe(200)
+  expect(await policy.json()).toMatchObject({
+    ...address,
+    actorIds: ["owner"],
+    revision: 1,
+  })
+  for (const input of [
+    { ...address, workspaceId: "other-workspace" },
+    { ...address, connectionId: "other-discord" },
+  ])
+    expect(
+      (await send("/api/connections/policy", input, connector)).status,
+    ).toBe(403)
+  expect(
+    (await send("/api/connections/policy", address, executor)).status,
+  ).toBe(403)
   const incoming = {
     ...address,
     actorId: "owner",
@@ -766,16 +783,17 @@ it("binds intake, resume and delivery to a connector tenure without duplicating 
     expect((await send("/api/connections/ingest", message, old)).status).toBe(
       403,
     )
-    for (const path of ["current", "commands/claim"])
-      expect(
-        (
-          await send(
-            `/api/connections/${path}`,
-            path === "current" ? target : command,
-            old,
-          )
-        ).status,
-      ).toBe(403)
+    for (const [path, input] of [
+      ["current", target],
+      ["commands/claim", command],
+      [
+        "policy",
+        { workspaceId: target.workspaceId, connectionId: target.connectionId },
+      ],
+    ] as const)
+      expect((await send(`/api/connections/${path}`, input, old)).status).toBe(
+        403,
+      )
     expect(
       (
         await send("/api/connections/ingest", message, {
@@ -843,6 +861,16 @@ it("binds intake, resume and delivery to a connector tenure without duplicating 
       },
     ])
     const credential = { clientId, token: fresh.credential }
+    const policy = await send(
+      "/api/connections/policy",
+      {
+        workspaceId: target.workspaceId,
+        connectionId: target.connectionId,
+      },
+      credential,
+    )
+    expect(policy.status, await policy.clone().text()).toBe(200)
+    expect(await policy.json()).toMatchObject({ actorIds: ["owner"] })
     const currentSession = await send(
       "/api/connections/current",
       target,

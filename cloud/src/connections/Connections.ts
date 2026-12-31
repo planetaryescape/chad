@@ -7,6 +7,7 @@ import type { Failure } from "../execution/Errors.ts"
 import {
   ConnectionOwner,
   ConnectionStore,
+  ownedBy,
 } from "../persistence/ConnectionStore.ts"
 import * as M from "../persistence/Model.ts"
 import { D1Binding } from "../storage/D1.ts"
@@ -18,7 +19,7 @@ import * as ImportedReceipts from "./ImportedReceipts.ts"
 import { commandClaims } from "./commands-schema.ts"
 
 export const PolicyReadInput = Schema.Struct({
-  workspaceId: M.Identifier,
+  ...ConnectionOwner.fields,
   connectorId: P.MachineId,
   connectionId: M.Identifier,
 })
@@ -137,10 +138,7 @@ export const layer = Layer.effect(
       raw: typeof PolicyReadInput.Type,
     ) {
       const input = yield* M.decode(PolicyReadInput, raw)
-      yield* store.authorize(
-        { workspaceId: input.workspaceId, connectorId: input.connectorId },
-        input.connectionId,
-      )
+      yield* store.authorize(input, input.connectionId)
       const rows = yield* M.query(() =>
         db
           .select()
@@ -149,6 +147,7 @@ export const layer = Layer.effect(
             and(
               eq(connectionPolicies.workspaceId, input.workspaceId),
               eq(connectionPolicies.connectionId, input.connectionId),
+              ownedBy(input, input.connectionId),
             ),
           )
           .limit(1),

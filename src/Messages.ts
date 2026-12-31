@@ -2257,3 +2257,13 @@ export const workerJoinStopped = (state: "Denied" | "Expired") =>
   `chad worker join: request ${state.toLowerCase()}. Its local recovery file was retained. Start a new request only after reviewing or privately removing state/worker-pair.json; no existing enrollment was changed.`
 export const workerJoined = (machineId: string) =>
   `Enrolled ${machineId}. Start chad serve on this volume to check in. The cloud still waits for this worker's readiness report.`
+
+export const connectorStarted = "The cloud communications connector is running."
+export const connectorAwaitingCloud =
+  "The communications connector is waiting for Cloudflare; uncertain sends will not be repeated."
+export const connectorCommandFailed =
+  "A connector command could not be accepted."
+export const connectorLocalInput =
+  "This control needs the assigned executor. Enter secrets, one-time values and sign-in details through its local interface; this connector does not collect them. Plugin controls are not available here yet."
+export const connectorFailed =
+  "chad connector: stopped. Check its private configuration, cloud connection ownership and scoped credential before restarting."
