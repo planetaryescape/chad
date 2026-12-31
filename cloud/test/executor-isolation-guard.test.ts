@@ -348,6 +348,12 @@ it("relay permits only required native machine paths and rejects identity, brows
     "/api/cron/save",
     "/api/admin/machine/status",
     "/api/connections/ingest",
+    "/api/connections/machine-context",
+    "/api/connections/commands/authorize",
+    "/api/persistence/notices/announce",
+    "/api/persistence/chat/enqueue",
+    "/api/persistence/chat/get",
+    "/api/persistence/chat/media/content",
   ]) {
     const decision = decide(path, {
       method: "POST",
@@ -364,6 +370,15 @@ it("relay permits only required native machine paths and rejects identity, brows
     "/api/machines/revoke",
     "/api/import/plan",
     "/api/connections/configure",
+    "/api/connections/transfer",
+    "/api/connections/policy",
+    "/api/persistence/chat/reserve",
+    "/api/persistence/chat/complete",
+    "/api/persistence/chat/deliveries",
+    "/api/persistence/chat/media/upload",
+    "/api/persistence/chat/post/content",
+    "/api/persistence/chat/post/upload/extra",
+    "/api/persistence/notices/deliveries",
     "/api/persistence/notices/resolve",
     "/api/persistence/connections/designate",
     "/api/persistence/archive/export",
@@ -451,4 +466,137 @@ it("relay permits only required native machine paths and rejects identity, brows
       },
     }).allow,
   ).toBe(true)
+})
+
+it("relay bounds outbound binary staging to its exact MIME, execution metadata and declared file size", () => {
+  const path = "/api/persistence/chat/post/upload"
+  const input = {
+    id: "chat-1",
+    execution: {
+      sessionId: "session-1",
+      requestKey: "request-1",
+      turnId: "turn-1",
+      attemptId: "attempt-1",
+      machine: { machineId: isolation.machineId, incarnationId: "boot-1" },
+    },
+    target: {
+      workspaceId: "workspace",
+      connectionId: "connection",
+      threadId: "thread",
+      actorId: "owner",
+    },
+    index: 0,
+    file: {
+      name: "outbound.bin",
+      contentType: "application/octet-stream",
+      media: { bytes: 25 * 1024 * 1024, sha256: "a".repeat(64) },
+    },
+  }
+  const metadata = (value: unknown) => encodeURIComponent(JSON.stringify(value))
+  const headers = {
+    authorization: "Bearer machine-fixture",
+    "content-type": "application/octet-stream",
+    "x-chad-chat-media": metadata(input),
+    "x-chad-protocol-version": "1",
+  }
+  expect(decide(path, { method: "POST", headers })).toMatchObject({
+    allow: true,
+    maxBodyBytes: input.file.media.bytes,
+    bodyBytes: input.file.media.bytes,
+    headers: {
+      "x-chad-machine-id": isolation.machineId,
+      "x-chad-chat-media": headers["x-chad-chat-media"],
+      "x-chad-protocol-version": "1",
+    },
+  })
+  for (const length of [undefined, String(input.file.media.bytes)]) {
+    expect(
+      decide(path, {
+        method: "POST",
+        headers: {
+          ...headers,
+          ...(length === undefined ? {} : { "content-length": length }),
+        },
+      }).allow,
+    ).toBe(true)
+  }
+  for (const wrong of [
+    { "content-type": "application/json" },
+    { "content-type": "Application/Octet-Stream" },
+    { "content-type": "application/octet-stream; charset=utf-8" },
+    { "content-type": "" },
+    { "x-chad-chat-media": "" },
+    { "x-chad-chat-media": "%GG" },
+    { "x-chad-chat-media": "not-json" },
+    { "x-chad-chat-media": "a".repeat(32769) },
+    { "x-chad-chat-media": metadata({ ...input, execution: undefined }) },
+    {
+      "x-chad-chat-media": metadata({
+        ...input,
+        execution: {
+          ...input.execution,
+          machine: { ...input.execution.machine, machineId: "other" },
+        },
+      }),
+    },
+    {
+      "x-chad-chat-media": metadata({
+        ...input,
+        execution: { ...input.execution, attemptId: "invalid attempt" },
+      }),
+    },
+    { "x-chad-chat-media": metadata({ ...input, owner: {} }) },
+    {
+      "x-chad-chat-media": metadata({
+        ...input,
+        file: {
+          ...input.file,
+          media: { ...input.file.media, bytes: 26214401 },
+        },
+      }),
+    },
+    { "content-length": String(input.file.media.bytes + 1) },
+    { "content-length": String(input.file.media.bytes - 1) },
+    { "content-length": "026214400" },
+    { "content-length": "-1" },
+    { "x-chad-machine-id": "other" },
+    { "x-chad-client-id": "connector" },
+    { "cf-access-client-secret": "fixture" },
+    { cookie: "session=fixture" },
+    { origin: "https://browser.example" },
+    { authorization: "" },
+  ]) {
+    expect(
+      decide(path, { method: "POST", headers: { ...headers, ...wrong } }).allow,
+      Object.keys(wrong).join(","),
+    ).toBe(false)
+  }
+  const { "x-chad-chat-media": _media, ...missingMedia } = headers
+  expect(decide(path, { method: "POST", headers: missingMedia }).allow).toBe(
+    false,
+  )
+  expect(decide(path, { headers }).allow).toBe(false)
+  for (const neighbor of [
+    "/api/persistence/chat/media/upload",
+    "/api/persistence/chat/post/content",
+    "/api/persistence/chat/enqueue",
+    "/api/execution/claim",
+  ]) {
+    expect(decide(neighbor, { method: "POST", headers }).allow).toBe(false)
+  }
+  const json = decide("/api/persistence/chat/enqueue", {
+    method: "POST",
+    headers: {
+      ...headers,
+      "content-type": "application/json",
+      "content-length": String(isolation.maxBodyBytes + 1),
+    },
+  })
+  expect(json).toMatchObject({ allow: false, status: 413 })
+  const ordinary = decide("/api/persistence/chat/enqueue", {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json" },
+  })
+  if (!ordinary.allow) throw new Error("JSON executor request was rejected")
+  expect(ordinary.headers["x-chad-chat-media"]).toBeUndefined()
 })

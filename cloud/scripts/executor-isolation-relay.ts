@@ -1,3 +1,8 @@
+import type { ClientRequest, IncomingMessage } from "node:http"
+import type { RequestOptions } from "node:https"
+import { Schema } from "effect"
+import { ExecutionRef } from "../src/execution/Protocol.ts"
+import { Identifier } from "../src/persistence/Model.ts"
 import { isolation } from "./executor-isolation-policy.ts"
 
 const GET_PATHS = new Set([
@@ -33,7 +38,9 @@ const POST_PATHS = new Set([
   "/api/connections/turns/admit",
   "/api/connections/turns/outcome",
   "/api/connections/current",
+  "/api/connections/machine-context",
   "/api/connections/commands/claim",
+  "/api/connections/commands/authorize",
   "/api/connections/commands/continue-secret",
   "/api/connections/commands/claim-reset",
   "/api/todos",
@@ -94,6 +101,7 @@ const POST_PATHS = new Set([
   "/api/persistence/plugins/commit",
   "/api/persistence/plugins/chunks",
   "/api/persistence/plugins/compare-and-set",
+  "/api/persistence/notices/announce",
   "/api/persistence/notices/record-intent",
   "/api/persistence/notices/clear",
   "/api/persistence/notices/get",
@@ -103,7 +111,41 @@ const POST_PATHS = new Set([
   "/api/persistence/connections/get",
   "/api/persistence/connections/update",
   "/api/persistence/connections/list",
+  "/api/persistence/chat/enqueue",
+  "/api/persistence/chat/get",
+  "/api/persistence/chat/media/content",
+  "/api/persistence/chat/post/upload",
 ])
+
+const postUploadPath = "/api/persistence/chat/post/upload"
+// Mirror only the transport boundary in persistence/ChatOperations.ts and
+// ChatMediaStorage.ts: the desktop imports this source directly with Node,
+// so it must not load the Worker service graph or its build-time .js specifiers.
+const PostUpload = Schema.Struct({
+  id: Identifier,
+  execution: ExecutionRef,
+  target: Schema.Struct({
+    workspaceId: Identifier,
+    connectionId: Identifier,
+    threadId: Identifier,
+    actorId: Identifier,
+  }),
+  index: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 9 })),
+  file: Schema.Struct({
+    name: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
+    contentType: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
+    media: Schema.Struct({
+      sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+      bytes: Schema.Int.check(
+        Schema.isBetween({ minimum: 0, maximum: 25 * 1024 * 1024 }),
+      ),
+    }),
+  }),
+})
+const parsePostUpload = Schema.decodeUnknownSync(
+  Schema.fromJsonString(PostUpload),
+  { onExcessProperty: "error" },
+)
 
 const forbiddenExactHeaders = new Set([
   "x-chad-client-id",
@@ -129,6 +171,8 @@ export type RelayDecision =
       readonly target: string
       readonly method: "GET" | "POST"
       readonly headers: Readonly<Record<string, string>>
+      readonly maxBodyBytes: number
+      readonly bodyBytes?: number
     }
   | {
       readonly allow: false
@@ -220,17 +264,46 @@ export const decideRelayRequest = (input: RelayRequestInput): RelayDecision => {
   }
   const accept = headers["accept"] ?? "application/json"
   if (accept.length > 1024) return rejected(400, "header_too_large")
+  let maxBodyBytes = isolation.maxBodyBytes
+  let bodyBytes: number | undefined
+  const upload = target.path === postUploadPath
   if (method === "POST") {
     const contentType = headers["content-type"] ?? ""
     if (contentType.length > 1024) return rejected(400, "header_too_large")
-    const mediaType = contentType.split(";")[0]?.trim()
-    if (mediaType?.toLowerCase() !== "application/json") {
-      return rejected(415, "unsupported_media_type")
+    if (upload) {
+      // Match the production binary handler, including its encoded header bound.
+      if (contentType !== "application/octet-stream") {
+        return rejected(415, "unsupported_media_type")
+      }
+      const mediaHeader = headers["x-chad-chat-media"]
+      if (mediaHeader === undefined) return rejected(400, "invalid_input")
+      if (new TextEncoder().encode(mediaHeader).byteLength > 32768) {
+        return rejected(400, "header_too_large")
+      }
+      let input: typeof PostUpload.Type
+      try {
+        input = parsePostUpload(decodeURIComponent(mediaHeader))
+      } catch {
+        return rejected(400, "invalid_input")
+      }
+      if (input.execution.machine.machineId !== isolation.machineId) {
+        return rejected(403, "machine_identity_mismatch")
+      }
+      bodyBytes = input.file.media.bytes
+      maxBodyBytes = bodyBytes
+    } else {
+      const mediaType = contentType.split(";")[0]?.trim()
+      if (mediaType?.toLowerCase() !== "application/json") {
+        return rejected(415, "unsupported_media_type")
+      }
     }
     const length = headers["content-length"]
     if (length !== undefined) {
       if (!/^[0-9]+$/.test(length)) return rejected(400, "invalid_length")
-      if (Number(length) > isolation.maxBodyBytes) {
+      if (bodyBytes !== undefined && length !== String(bodyBytes)) {
+        return rejected(400, "invalid_length")
+      }
+      if (Number(length) > maxBodyBytes) {
         return rejected(413, "body_too_large")
       }
     }
@@ -245,6 +318,9 @@ export const decideRelayRequest = (input: RelayRequestInput): RelayDecision => {
   }
   if (headers["content-length"] !== undefined) {
     forwarded["content-length"] = headers["content-length"]
+  }
+  if (upload && headers["x-chad-chat-media"] !== undefined) {
+    forwarded["x-chad-chat-media"] = headers["x-chad-chat-media"]
   }
   for (const key of [
     "x-chad-execution",
@@ -277,6 +353,8 @@ export const decideRelayRequest = (input: RelayRequestInput): RelayDecision => {
     target: targetUrl,
     method,
     headers: forwarded,
+    maxBodyBytes,
+    ...(bodyBytes === undefined ? {} : { bodyBytes }),
   }
 }
 
@@ -291,6 +369,12 @@ export const startRelay = async (
     readonly port?: number
     readonly certPath?: string
     readonly keyPath?: string
+    /** Supplies the HTTPS transport; production uses Node's verified TLS request. */
+    readonly upstreamRequest?: (
+      target: string,
+      options: RequestOptions,
+      response: (message: IncomingMessage) => void,
+    ) => ClientRequest
   } = {},
 ) => {
   const { createServer } = await import("node:https")
@@ -298,6 +382,8 @@ export const startRelay = async (
   const { request } = await import("node:https")
   const server = createServer(
     {
+      // The upload metadata alone may occupy 32 KiB, plus bounded auth headers.
+      maxHeaderSize: 64 * 1024,
       cert: readFileSync(options.certPath ?? caddyCertPath),
       key: readFileSync(options.keyPath ?? caddyKeyPath),
     },
@@ -319,16 +405,7 @@ export const startRelay = async (
         outgoing.end(JSON.stringify({ error: decision.reason }))
         return
       }
-      const length = incoming.headers["content-length"]
-      if (length !== undefined && Number(length) > isolation.maxBodyBytes) {
-        outgoing.writeHead(413, {
-          "content-type": "application/json",
-          "cache-control": "no-store",
-        })
-        outgoing.end(JSON.stringify({ error: "body_too_large" }))
-        return
-      }
-      const upstream = request(
+      const upstream = (options.upstreamRequest ?? request)(
         decision.target,
         {
           method: decision.method,
@@ -341,12 +418,23 @@ export const startRelay = async (
           if (typeof contentType === "string") {
             responseHeaders["content-type"] = contentType
           }
+          if (
+            new URL(decision.target).pathname ===
+            "/api/persistence/chat/media/content"
+          ) {
+            for (const key of ["content-length", "x-chad-sha256"]) {
+              const value = response.headers[key]
+              if (typeof value === "string") responseHeaders[key] = value
+            }
+          }
           responseHeaders["cache-control"] = "no-store"
           outgoing.writeHead(response.statusCode ?? 502, responseHeaders)
           response.pipe(outgoing)
         },
       )
+      let bodyRejected = false
       upstream.on("error", () => {
+        if (bodyRejected || outgoing.writableEnded) return
         if (!outgoing.headersSent) {
           outgoing.writeHead(502, {
             "content-type": "application/json",
@@ -356,19 +444,36 @@ export const startRelay = async (
         outgoing.end(JSON.stringify({ error: "upstream_unavailable" }))
       })
       let bytes = 0
-      incoming.on("data", (chunk: Buffer) => {
-        bytes += chunk.length
-        if (bytes <= isolation.maxBodyBytes) return
+      const rejectBody = (status: number, reason: string) => {
+        bodyRejected = true
         upstream.destroy()
         if (!outgoing.headersSent) {
-          outgoing.writeHead(413, {
+          outgoing.writeHead(status, {
             "content-type": "application/json",
             "cache-control": "no-store",
           })
         }
-        outgoing.end(JSON.stringify({ error: "body_too_large" }))
+        outgoing.end(JSON.stringify({ error: reason }))
+      }
+      incoming.on("data", (chunk: Buffer) => {
+        if (bodyRejected) return
+        bytes += chunk.length
+        if (bytes > decision.maxBodyBytes) {
+          rejectBody(413, "body_too_large")
+          return
+        }
+        if (!upstream.write(chunk)) incoming.pause()
       })
-      incoming.pipe(upstream)
+      upstream.on("drain", () => incoming.resume())
+      incoming.on("end", () => {
+        if (bodyRejected) return
+        if (decision.bodyBytes !== undefined && bytes !== decision.bodyBytes) {
+          rejectBody(400, "invalid_length")
+          return
+        }
+        upstream.end()
+      })
+      incoming.on("aborted", () => upstream.destroy())
     },
   )
   await new Promise<void>((resolve, reject) => {
