@@ -20,6 +20,8 @@ import * as Commands from "./connections/Commands.ts"
 import { makeCommandsHandler } from "./connections/CommandsHttp.ts"
 import * as MentionPolicy from "./connections/MentionPolicy.ts"
 import { makeMentionPolicyHandler } from "./connections/MentionPolicyHttp.ts"
+import { MachineContext } from "./connections/MachineContext.ts"
+import { makeMachineContextHandler } from "./connections/MachineContextHttp.ts"
 import { makeConnectionsHandler } from "./connections/Http.ts"
 import { makePluginTurnsHandler } from "./connections/PluginHttp.ts"
 import * as PluginTurns from "./connections/PluginTurns.ts"
@@ -267,6 +269,7 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
     cron,
     pool,
     commands,
+    MachineContext.layer.pipe(Layer.provide(database)),
     MentionPolicy.layer.pipe(Layer.provide(Layer.merge(store, commands))),
     taskStateLayer.pipe(Layer.provide(store)),
     Admin.layer.pipe(
@@ -367,6 +370,9 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
         })
         const administration = yield* adminHandler(request)
         if (administration !== undefined) return administration
+        const machineContextHandler = yield* makeMachineContextHandler
+        const machineContext = yield* machineContextHandler(request)
+        if (machineContext !== undefined) return machineContext
         const mentionHandler = yield* makeMentionPolicyHandler
         const mention = yield* mentionHandler(request)
         if (mention !== undefined) return mention

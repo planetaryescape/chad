@@ -28,7 +28,7 @@ export const make = Effect.fn("CloudExecutor.Admin.make")(function* (options: {
   readonly validateConnections?: (
     connections: ReadonlyArray<Connections.Connection>,
   ) => Effect.Effect<void, Connections.Rejected>
-  readonly running: Pick<Chats.Running<never>, "list" | "set">
+  readonly running?: Pick<Chats.Running<never>, "list" | "set">
   readonly apply: Omit<
     Parameters<typeof Apply.make>[0],
     "queue" | "drop" | "timers" | "purgeTimers"
@@ -87,6 +87,12 @@ export const make = Effect.fn("CloudExecutor.Admin.make")(function* (options: {
     guard: () => boolean,
   ) {
     if (!guard()) return yield* new Commands.Stale()
+    if (running === undefined)
+      return yield* new Connections.Rejected({
+        reason: "executor-only",
+        subject: change.name,
+        detail: "",
+      })
     if (change._tag === "ChannelAdd" || change._tag === "ChannelRemove")
       return yield* new Connections.Rejected({
         reason: "cloud-policy",
@@ -149,8 +155,11 @@ export const make = Effect.fn("CloudExecutor.Admin.make")(function* (options: {
     guard: () => boolean,
   ) =>
     Effect.gen(function* () {
-      const prepared = yield* Connections.prepare(connections, change)
-      return yield* queue.run(changed(change, prepared.application, guard))
+      const application =
+        running === undefined
+          ? undefined
+          : (yield* Connections.prepare(connections, change)).application
+      return yield* queue.run(changed(change, application, guard))
     }).pipe(
       Effect.onExit((exit) => {
         if (Exit.isSuccess(exit))

@@ -1,5 +1,7 @@
 import { SELF } from "cloudflare:test"
 import { env } from "cloudflare:workers"
+import { eq } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/d1"
 import { Context, Effect, Layer, Redacted, Ref, Schema, Scope } from "effect"
 import { expect, it } from "vitest"
 import { timerId } from "../../src/TimerIdentity.ts"
@@ -14,6 +16,7 @@ import {
 } from "../src/auth/Authentication.ts"
 import { CredentialCryptoLive } from "../src/auth/Crypto.ts"
 import { MachineCredentialsLive } from "../src/auth/Machines.ts"
+import { connectionPolicies } from "../src/connections/schema.ts"
 import { PoolClients, layer as poolLayer } from "../src/entities/PoolClients.ts"
 import { Save } from "../src/entities/TimerProtocol.ts"
 import { layerD1 } from "../src/execution/D1.ts"
@@ -25,6 +28,7 @@ import {
   Sessions,
 } from "../src/execution/Services.ts"
 import { ConnectionStore } from "../src/persistence/ConnectionStore.ts"
+import { connectionOwners } from "../src/persistence/schema.ts"
 import * as Persistence from "../src/persistence/Live.ts"
 import { PluginStore } from "../src/persistence/PluginStore.ts"
 import type {
@@ -748,6 +752,111 @@ it("purges only machine-assigned physical timers and forgets only its designated
         ))?.resume,
       ).toEqual(resume)
       yield* f.connections.authorize(owner, "primary")
+    }),
+  )
+})
+
+it("selects an executor's workspace independently of the connector without widening machine operations or forgetting authority", async () => {
+  await run((f) =>
+    Effect.gen(function* () {
+      const db = drizzle(env.DB)
+      yield* Effect.promise(() =>
+        db
+          .update(connectionOwners)
+          .set({ connectorId: otherMachine, ownershipGeneration: 2 })
+          .where(eq(connectionOwners.connectionId, "primary")),
+      )
+      yield* Effect.promise(() =>
+        db.insert(connectionPolicies).values({
+          workspaceId,
+          connectionId: "primary",
+          targetMachineId: machine,
+          actorIds: '["owner"]',
+          producerMachineIds: "[]",
+          revision: 1,
+        }),
+      )
+      const plugins = yield* PluginStore
+      const address = { scope, plugin: "private", key: "executor-key" }
+      const foreign = {
+        ...address,
+        scope: { ...scope, machineId: otherMachine },
+      }
+      for (const entry of [address, foreign])
+        yield* plugins.compareAndSet({
+          ...entry,
+          expectedRevision: 0,
+          value: { _tag: "Json", content: "retained" },
+          provenance,
+        })
+      expect(
+        yield* decoded(yield* f.post("status", { timezone: "UTC" }), M.Status),
+      ).toEqual({
+        recent: { failed: [], last: [], today: 0, week: 0 },
+        timers: [],
+      })
+      yield* failure(
+        yield* f.post("status", { workspaceId: "unrelated", timezone: "UTC" }),
+        403,
+        "forbidden",
+      )
+      expect(
+        yield* decoded(
+          yield* f.post("drop-plugin", { plugin: "private" }),
+          M.Dropped,
+        ),
+      ).toEqual({ keys: 1 })
+      expect((yield* plugins.get(address))?.value).toBeNull()
+      expect((yield* plugins.get(foreign))?.value).toEqual({
+        _tag: "Json",
+        content: "retained",
+      })
+      yield* failure(
+        yield* f.post("forget-connection", { connection: "primary" }),
+        403,
+        "forbidden",
+      )
+      // Production approval alone also establishes workspace selection, but the
+      // connection remains the other connector's responsibility.
+      yield* Effect.promise(() =>
+        db
+          .update(connectionPolicies)
+          .set({
+            targetMachineId: otherMachine,
+            producerMachineIds: JSON.stringify([machine]),
+            revision: 2,
+          })
+          .where(eq(connectionPolicies.connectionId, "primary")),
+      )
+      yield* decoded(yield* f.post("status", { timezone: "UTC" }), M.Status)
+      yield* failure(
+        yield* f.post("forget-connection", { connection: "primary" }),
+        403,
+        "forbidden",
+      )
+      yield* Effect.promise(() =>
+        db
+          .update(connectionPolicies)
+          .set({ producerMachineIds: "[]", revision: 3 })
+          .where(eq(connectionPolicies.connectionId, "primary")),
+      )
+      yield* failure(
+        yield* f.post("status", { timezone: "UTC" }),
+        403,
+        "forbidden",
+      )
+      yield* Effect.promise(() =>
+        db
+          .update(connectionPolicies)
+          .set({ targetMachineId: machine, revision: 4 })
+          .where(eq(connectionPolicies.connectionId, "primary")),
+      )
+      yield* (yield* Machines).revoke(machine)
+      yield* failure(
+        yield* f.post("status", { timezone: "UTC" }),
+        401,
+        "unauthenticated",
+      )
     }),
   )
 })

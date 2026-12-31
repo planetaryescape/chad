@@ -117,7 +117,7 @@ export const make = (options: {
           operationId: item.reset.operationId,
         }
         const ready = yield* options.inspect(head)
-        if (!ready || item.target === null) continue
+        if (!ready || item.target === null || item.kind === null) continue
         const resolved = yield* options.resolve(item)
         if (resolved.session.id !== item.session.sessionId)
           return yield* new TurnError({ reason: "InvalidHistory" })

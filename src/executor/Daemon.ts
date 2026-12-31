@@ -17,7 +17,7 @@ import {
   Schedule,
   Scope,
 } from "effect"
-import { Chat, ChatHandler, ChatMarkdown, ChatThread } from "effect/chat"
+import { Chat, ChatHandler, ChatThread } from "effect/chat"
 import { KeyValueStore } from "effect/persistence"
 import * as PublicSession from "../Session.ts"
 import * as Messages from "../Messages.ts"
@@ -52,7 +52,6 @@ import * as Plugins from "../daemon/Plugins.ts"
 import * as PluginSettings from "../daemon/PluginSettings.ts"
 import * as Loader from "../daemon/Loader.ts"
 import * as Packages from "../daemon/Packages.ts"
-import type * as Apply from "../daemon/Apply.ts"
 import type { Connection } from "../daemon/Connection.ts"
 import { CloudError } from "./Protocol.ts"
 import * as Runtime from "./Runtime.ts"
@@ -61,6 +60,7 @@ import * as Progress from "./Progress.ts"
 import * as ReceiptFeedback from "./ReceiptFeedback.ts"
 import * as Clanka from "./Clanka.ts"
 import * as Machine from "./Machine.ts"
+import * as MachineContext from "./MachineContext.ts"
 import * as WireClient from "./WireClient.ts"
 import * as Wire from "./Wire.ts"
 import * as CloudState from "./CloudState.ts"
@@ -175,7 +175,10 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
   options.state.backend = "cloud"
   const designated = yield* designation(options.environment.variables)
   const stored = yield* Connections.read(options.volume.data)
-  const selected = stored.filter((entry) => entry.kind === "discord")
+  const selected = stored.filter(
+    (entry) =>
+      entry.kind === "discord" && designated.connections.includes(entry.name),
+  )
   if (
     designated.connections.some(
       (name) => !selected.some((entry) => entry.name === name),
@@ -186,6 +189,8 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
       reason: "InvalidInput",
     })
   }
+  if (designated.connections.length === 0)
+    return yield* runMachine(options, designated.workspaceId)
   const context = yield* Layer.build(Connector.layer(options.config))
   const client = Context.get(context, Connector.Client)
   const redaction = Once.make(options.inputs.timings.onceWait)
@@ -262,7 +267,7 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
     }),
     Effect.forkScoped,
   )
-  return yield* runMachine(options, {
+  return yield* runMachine(options, designated.workspaceId, {
     workspaceId: designated.workspaceId,
     client,
     chats: running.chats,
@@ -301,7 +306,9 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
     }),
     set: Effect.fnUntraced(function* (connections: ReadonlyArray<Connection>) {
       const selected = connections.filter(
-        (connection) => connection.kind === "discord",
+        (connection) =>
+          connection.kind === "discord" &&
+          designated.connections.includes(connection.name),
       )
       Security.register(
         redaction,
@@ -323,6 +330,7 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
 
 const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
   options: Parameters<typeof Runtime.run>[0],
+  workspaceId: string,
   connector?: {
     readonly workspaceId: string
     readonly client: Connector.Client["Service"]
@@ -347,6 +355,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
   },
 ) {
   const { config, inputs, environment, volume, state } = options
+  const metadata = yield* MachineContext.make(config, workspaceId)
   const daemonScope = yield* Effect.scope
   const processContext = yield* Layer.build(
     Security.childProcesses(environment.variables).pipe(
@@ -413,12 +422,6 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
   }).pipe(Effect.option, Effect.provide(world))
   const tree = Option.isSome(applied) ? applied.value.directory : undefined
   const safe = yield* SafeMode.read(volume.data, environment.safeMode)
-  const file = tree === undefined ? undefined : yield* Settings.read(tree)
-  const parsed =
-    file?._tag === "Text" ? Settings.lenient(file.text).file : Settings.empty
-  const workspaceEnabled =
-    (inputs.plugins?.some((entry) => entry.name === "todos") ?? false) &&
-    !Settings.off(parsed, safe !== "off").has("todos")
   const persona = yield* Persona.read(safe === "off" ? tree : undefined)
   const bundled = yield* Skills.scan(inputs.skills)
   const repo = yield* Skills.scan(
@@ -450,306 +453,291 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
   const activeContext = yield* Layer.build(ActiveExecution.layer)
   const active = Context.get(activeContext, ActiveExecution.ActiveExecution)
   const bindChat = yield* RemoteChat.make(config).pipe(Effect.provide(world))
-  let host: Plugins.Plugins["Service"] | undefined
-  let repository: Apply.Commands | undefined
-  let servers: McpServers.McpServers["Service"] | undefined
-  let commandMcp: Pick<Mcp.Mcp, "login"> | undefined
-  let deliverNotice: RemoteNotices.Send | undefined
-  if (connector !== undefined) {
-    const notices = yield* RemoteNotices.make({
-      config,
-      workspaceId: connector.workspaceId,
-      connections: () => connector.connections().map((entry) => entry.name),
-      destination: undefined,
-      redact: (text) => redaction.scrub("cloud-executor", text),
-      post: Notices.post(connector.chats, connector.connections),
-      direct: Notices.directMessage(connector.chats, connector.connections),
-    })
-    deliverNotice = notices.send
-    connector.arrivals.arrived = notices.service.arrived
-    state.problems.push(notices.service.problems)
-    const workspace = yield* Workspace.plugin(config).pipe(
-      Effect.provide(activeContext),
-    )
-    const mcp = yield* Mcp.make({
-      scope: yield* Scope.fork(yield* Effect.scope),
-      lookup: Security.nativeLookup(
-        PluginSettings.lookup(volume.data, nativeEnvironment, fs),
-      ),
-      home: environment.installs["HOME"] ?? volume.home,
-      oauth: yield* McpOAuth.make({
-        data: volume.data,
-        timeout: inputs.timings.mcpLogin,
-      }).pipe(Effect.provide(world)),
-      hidden: redaction.filled,
-    }).pipe(Effect.provide(world))
-    if (safe === "off" && tree !== undefined) {
-      mcp.set(yield* Mcp.atBoot(tree, notices.service))
-      if ((mcp.file()?.size ?? 0) > 0) yield* mcp.start
-    }
-    servers = mcp.servers
-    commandMcp = mcp
-    state.mcp = mcp.report
-    state.open = mcp.open
-    const scrubBuildError = PluginSettings.scrubBuildError(
-      volume.data,
-      environment.variables,
-      fs,
-    )
-    const scrubLoadError: Loader.Scrub = (directory, message) =>
-      Settings.read(directory).pipe(
-        Effect.flatMap((read) =>
-          scrubBuildError(
-            read._tag === "Text" ? Settings.lenient(read.text).file : undefined,
-            message,
-          ),
-        ),
-      )
-    const packages = Packages.make({
-      repo: volume.repo,
-      cache: environment.npmCache ?? join(volume.data, "cache/npm"),
-      deadline: inputs.timings.packageInstall,
-      stop: inputs.timings.packageStop,
-    })
-    const bundledNames = new Set(
-      (inputs.plugins ?? []).map((entry) => entry.name),
-    )
-    const fromRepo =
-      safe !== "off" || tree === undefined
-        ? { loaded: [], skipped: [] }
-        : yield* Effect.gen(function* () {
-            const ready = yield* packages.ready(tree).pipe(
-              Effect.map(({ hash }) => ({ hash, missing: undefined })),
-              Effect.catchTag("PackagesError", (error) =>
-                Effect.succeed({ hash: undefined, missing: error.message }),
-              ),
-            )
-            if (ready.missing === undefined) yield* packages.prune(ready.hash)
-            return yield* Loader.load(
-              tree,
-              bundledNames,
-              scrubLoadError,
-              ready.missing,
-            )
-          }).pipe(Effect.provide(world))
-    const appliedSettings = yield* PluginSettings.atBoot({
-      tree,
-      known: new Set([
-        ...bundledNames,
-        ...fromRepo.loaded.map((entry) => entry.name),
-        ...fromRepo.skipped.map((entry) => entry.name),
-      ]),
-      safe: safe !== "off",
-      notices: notices.service,
-    })
-    const nativeBundled = (inputs.plugins ?? []).map((entry) =>
-      entry.name === "todos" ? { ...entry, plugin: workspace } : entry,
-    )
-    const entries = PluginSettings.entries({
-      file: appliedSettings,
-      bundled: nativeBundled,
-      repo: fromRepo.loaded,
-      safe: safe !== "off",
-    })
-    const turns = new Map<string, Turns["Service"]>()
-    const grants = new Map<string, string>()
-    const grantIdentity = () =>
-      JSON.stringify(
-        connector.connections().map((connection) => ({
-          name: connection.name,
-          kind: connection.kind,
-          owners: connection.owners,
-        })),
-      )
-    const address = Effect.fnUntraced(function* (
-      thread: ChatThread.ChatThread,
-    ) {
-      if (thread.platform !== "discord")
-        return yield* new CloudError({
-          operation: "plugin-thread",
-          reason: "InvalidInput",
-        })
-      const current = yield* Effect.serviceOption(PublicSession.CurrentSession)
-      const source = Option.isSome(current)
-        ? sources.get(current.value.session.id)?.source
-        : undefined
-      const candidates = connector
+  const notices = yield* RemoteNotices.make({
+    config,
+    workspaceId,
+    connections: () =>
+      metadata
         .connections()
-        .filter(
-          (connection) =>
-            connection.kind === "discord" &&
-            (source === undefined || connection.name === source.connection),
-        )
-      const connection = candidates[0]
-      const actorId = source?.actorId ?? connection?.owners[0]
-      if (
-        candidates.length !== 1 ||
-        connection === undefined ||
-        actorId === undefined ||
-        !connection.owners.includes(actorId)
-      )
-        return yield* new CloudError({
-          operation: "plugin-thread",
-          reason: "CapabilityUnavailable",
-        })
-      return { connectionId: connection.name, threadId: thread.id, actorId }
-    })
-    const announcements = yield* Announcements.make(config, {
-      workspaceId: connector.workspaceId,
-      address,
-      redact: (plugin, text) =>
-        redaction.scrub(plugin, redaction.scrub("cloud-executor", text)),
-    }).pipe(Effect.provide(world))
-    const pluginChat = PluginChat.make({
-      bind: bindChat,
-      current: active.current,
-      target: (binding) => {
-        const source = sources.get(binding.execution.sessionId)?.source
-        return source === undefined
-          ? undefined
-          : {
-              workspaceId: connector.workspaceId,
-              connectionId: source.connection,
-              threadId: source.threadId,
-              actorId: source.actorId,
-            }
-      },
-    })
-    const storeLayer = (plugin: string) =>
-      Layer.effectContext(
-        Effect.gen(function* () {
-          const connection = connector
-            .connections()
-            .find(
-              (entry) => entry.kind === "discord" && entry.owners.length > 0,
-            )
-          const actorId = connection?.owners[0]
-          const background =
-            connection === undefined || actorId === undefined
-              ? undefined
-              : {
-                  workspaceId: connector.workspaceId,
-                  connectionId: connection.name,
-                  actorId,
-                }
-          const context = yield* Layer.build(
-            plugin === "cron"
-              ? CronKV.layer(
-                  config,
-                  connector.workspaceId,
-                  plugin,
-                  active.current,
-                  background,
-                )
-              : PluginKV.layer(config, connector.workspaceId, plugin),
-          )
-          const store = Context.get(context, KeyValueStore.KeyValueStore)
-          timerStores.set(plugin, store)
-          return context
-        }),
-      ).pipe(
-        Layer.provide(
-          Layer.succeedContext(
-            Context.add(
-              world,
-              DateTime.CurrentTimeZone,
-              DateTime.zoneMakeNamedUnsafe(zone),
+        .filter((entry) => entry.canProduce)
+        .map((entry) => entry.connectionId),
+    destination: undefined,
+    redact: (text) => redaction.scrub("cloud-executor", text),
+    ...(connector === undefined
+      ? {}
+      : {
+          dispatch: {
+            post: Notices.post(connector.chats, connector.connections),
+            direct: Notices.directMessage(
+              connector.chats,
+              connector.connections,
             ),
+          },
+        }),
+  })
+  if (connector !== undefined)
+    connector.arrivals.arrived = notices.service.arrived
+  state.problems.push(notices.service.problems)
+  const workspace = yield* Workspace.plugin(config).pipe(
+    Effect.provide(activeContext),
+  )
+  const mcp = yield* Mcp.make({
+    scope: yield* Scope.fork(yield* Effect.scope),
+    lookup: Security.nativeLookup(
+      PluginSettings.lookup(volume.data, nativeEnvironment, fs),
+    ),
+    home: environment.installs["HOME"] ?? volume.home,
+    oauth: yield* McpOAuth.make({
+      data: volume.data,
+      timeout: inputs.timings.mcpLogin,
+    }).pipe(Effect.provide(world)),
+    hidden: redaction.filled,
+  }).pipe(Effect.provide(world))
+  if (safe === "off" && tree !== undefined) {
+    mcp.set(yield* Mcp.atBoot(tree, notices.service))
+    if ((mcp.file()?.size ?? 0) > 0) yield* mcp.start
+  }
+  state.mcp = mcp.report
+  state.open = mcp.open
+  const scrubBuildError = PluginSettings.scrubBuildError(
+    volume.data,
+    environment.variables,
+    fs,
+  )
+  const scrubLoadError: Loader.Scrub = (directory, message) =>
+    Settings.read(directory).pipe(
+      Effect.flatMap((read) =>
+        scrubBuildError(
+          read._tag === "Text" ? Settings.lenient(read.text).file : undefined,
+          message,
+        ),
+      ),
+    )
+  const packages = Packages.make({
+    repo: volume.repo,
+    cache: environment.npmCache ?? join(volume.data, "cache/npm"),
+    deadline: inputs.timings.packageInstall,
+    stop: inputs.timings.packageStop,
+  })
+  const bundledNames = new Set(
+    (inputs.plugins ?? []).map((entry) => entry.name),
+  )
+  const fromRepo =
+    safe !== "off" || tree === undefined
+      ? { loaded: [], skipped: [] }
+      : yield* Effect.gen(function* () {
+          const ready = yield* packages.ready(tree).pipe(
+            Effect.map(({ hash }) => ({ hash, missing: undefined })),
+            Effect.catchTag("PackagesError", (error) =>
+              Effect.succeed({ hash: undefined, missing: error.message }),
+            ),
+          )
+          if (ready.missing === undefined) yield* packages.prune(ready.hash)
+          return yield* Loader.load(
+            tree,
+            bundledNames,
+            scrubLoadError,
+            ready.missing,
+          )
+        }).pipe(Effect.provide(world))
+  const appliedSettings = yield* PluginSettings.atBoot({
+    tree,
+    known: new Set([
+      ...bundledNames,
+      ...fromRepo.loaded.map((entry) => entry.name),
+      ...fromRepo.skipped.map((entry) => entry.name),
+    ]),
+    safe: safe !== "off",
+    notices: notices.service,
+  })
+  const nativeBundled = (inputs.plugins ?? []).map((entry) =>
+    entry.name === "todos" ? { ...entry, plugin: workspace } : entry,
+  )
+  const entries = PluginSettings.entries({
+    file: appliedSettings,
+    bundled: nativeBundled,
+    repo: fromRepo.loaded,
+    safe: safe !== "off",
+  })
+  const pluginTurnsByName = new Map<string, Turns["Service"]>()
+  const grants = new Map<string, string>()
+  const grantIdentity = () => JSON.stringify(metadata.connections())
+  const address = Effect.fnUntraced(function* (thread: ChatThread.ChatThread) {
+    if (thread.platform !== "discord")
+      return yield* new CloudError({
+        operation: "plugin-thread",
+        reason: "InvalidInput",
+      })
+    const current = yield* Effect.serviceOption(PublicSession.CurrentSession)
+    const source = Option.isSome(current)
+      ? sources.get(current.value.session.id)?.source
+      : undefined
+    const candidates = metadata
+      .connections()
+      .filter(
+        (connection) =>
+          source === undefined || connection.connectionId === source.connection,
+      )
+    const connection = candidates[0]
+    const actorId = source?.actorId ?? connection?.actorIds[0]
+    if (
+      candidates.length !== 1 ||
+      connection === undefined ||
+      actorId === undefined ||
+      !connection.actorIds.includes(actorId)
+    )
+      return yield* new CloudError({
+        operation: "plugin-thread",
+        reason: "CapabilityUnavailable",
+      })
+    return {
+      connectionId: connection.connectionId,
+      threadId: thread.id,
+      actorId,
+    }
+  })
+  const announcements = yield* Announcements.make(config, {
+    workspaceId,
+    address,
+    redact: (plugin, text) =>
+      redaction.scrub(plugin, redaction.scrub("cloud-executor", text)),
+  }).pipe(Effect.provide(world))
+  const pluginChat = PluginChat.make({
+    bind: bindChat,
+    current: active.current,
+    target: (binding) => {
+      const source = sources.get(binding.execution.sessionId)?.source
+      return source === undefined
+        ? undefined
+        : {
+            workspaceId,
+            connectionId: source.connection,
+            threadId: source.threadId,
+            actorId: source.actorId,
+          }
+    },
+  })
+  const storeLayer = (plugin: string) =>
+    Layer.effectContext(
+      Effect.gen(function* () {
+        const candidates = metadata
+          .connections()
+          .filter((entry) => entry.canExecute && entry.actorIds.length > 0)
+        const connection = candidates.length === 1 ? candidates[0] : undefined
+        const actorId = connection?.actorIds[0]
+        const background =
+          connection === undefined || actorId === undefined
+            ? undefined
+            : {
+                workspaceId,
+                connectionId: connection.connectionId,
+                actorId,
+              }
+        const context = yield* Layer.build(
+          plugin === "cron"
+            ? CronKV.layer(
+                config,
+                workspaceId,
+                plugin,
+                active.current,
+                background,
+              )
+            : PluginKV.layer(config, workspaceId, plugin),
+        )
+        const store = Context.get(context, KeyValueStore.KeyValueStore)
+        timerStores.set(plugin, store)
+        return context
+      }),
+    ).pipe(
+      Layer.provide(
+        Layer.succeedContext(
+          Context.add(
+            world,
+            DateTime.CurrentTimeZone,
+            DateTime.zoneMakeNamedUnsafe(zone),
           ),
         ),
-      )
-    const makeTurns = Effect.fnUntraced(function* (plugin: string) {
-      const grant = grantIdentity()
-      const backgroundConnection = connector
-        .connections()
-        .find(
-          (connection) =>
-            connection.kind === "discord" && connection.owners.length > 0,
+      ),
+    )
+  const makeTurns = Effect.fnUntraced(function* (plugin: string) {
+    const grant = grantIdentity()
+    const candidates = metadata
+      .connections()
+      .filter((entry) => entry.canExecute && entry.actorIds.length > 0)
+    const backgroundConnection =
+      candidates.length === 1 ? candidates[0] : undefined
+    const store = yield* Layer.build(storeLayer(plugin))
+    const kv = Context.get(store, KeyValueStore.KeyValueStore)
+    const pluginTurns = yield* RemotePluginTurns.make(config, {
+      workspaceId,
+      plugin,
+      address,
+    })
+    const remote = yield* RemoteTimers.make(config, active.current, plugin, {
+      ...(backgroundConnection?.actorIds[0] === undefined
+        ? {}
+        : {
+            background: {
+              workspaceId,
+              connectionId: backgroundConnection.connectionId,
+              actorId: backgroundConnection.actorIds[0],
+            },
+          }),
+      encode: Effect.fnUntraced(function* (thread, resolvedTarget) {
+        if (thread.platform !== "discord")
+          return yield* new CloudError({
+            operation: "timer-thread",
+            reason: "InvalidInput",
+          })
+        const current = yield* Effect.serviceOption(
+          PublicSession.CurrentSession,
         )
-      const store = yield* Layer.build(storeLayer(plugin))
-      const kv = Context.get(store, KeyValueStore.KeyValueStore)
-      const pluginTurns = yield* RemotePluginTurns.make(config, {
-        workspaceId: connector.workspaceId,
-        plugin,
-        address,
-      })
-      const remote = yield* RemoteTimers.make(config, active.current, plugin, {
-        ...(backgroundConnection?.owners[0] === undefined
-          ? {}
-          : {
-              background: {
-                workspaceId: connector.workspaceId,
-                connectionId: backgroundConnection.name,
-                actorId: backgroundConnection.owners[0],
-              },
-            }),
-        encode: Effect.fnUntraced(function* (thread, resolvedTarget) {
-          if (thread.platform !== "discord")
+        let target: typeof TimerTarget.Type | undefined
+        if (resolvedTarget !== undefined) {
+          target = yield* Schema.decodeUnknownEffect(TimerTarget)(
+            resolvedTarget,
+          ).pipe(
+            Effect.mapError(
+              () =>
+                new CloudError({
+                  operation: "timer-thread",
+                  reason: "InvalidInput",
+                }),
+            ),
+          )
+          if (
+            target.source.threadId !== thread.id ||
+            target.source.platform !== thread.platform
+          )
             return yield* new CloudError({
               operation: "timer-thread",
               reason: "InvalidInput",
             })
-          const current = yield* Effect.serviceOption(
-            PublicSession.CurrentSession,
+        } else if (Option.isSome(current)) {
+          target = sources.get(current.value.session.id)
+        }
+        if (
+          target?.source.threadId !== thread.id ||
+          target.source.platform !== thread.platform
+        ) {
+          const resolved = yield* pluginTurns.resolve(thread)
+          const resolvedAddress = yield* address(thread)
+          target = {
+            canonical: resolved.threadId,
+            source: {
+              connection: resolvedAddress.connectionId,
+              platform: "discord",
+              threadId: resolvedAddress.threadId,
+              actorId: resolvedAddress.actorId,
+            },
+          }
+        }
+        yield* kv
+          .set(
+            `native-timer-thread/${target.canonical}`,
+            JSON.stringify(target),
           )
-          let target: typeof TimerTarget.Type | undefined
-          if (resolvedTarget !== undefined) {
-            target = yield* Schema.decodeUnknownEffect(TimerTarget)(
-              resolvedTarget,
-            ).pipe(
-              Effect.mapError(
-                () =>
-                  new CloudError({
-                    operation: "timer-thread",
-                    reason: "InvalidInput",
-                  }),
-              ),
-            )
-            if (
-              target.source.threadId !== thread.id ||
-              target.source.platform !== thread.platform
-            )
-              return yield* new CloudError({
-                operation: "timer-thread",
-                reason: "InvalidInput",
-              })
-          } else if (Option.isSome(current)) {
-            target = sources.get(current.value.session.id)
-          }
-          if (
-            target?.source.threadId !== thread.id ||
-            target.source.platform !== thread.platform
-          ) {
-            const resolved = yield* pluginTurns.resolve(thread)
-            const resolvedAddress = yield* address(thread)
-            target = {
-              canonical: resolved.threadId,
-              source: {
-                connection: resolvedAddress.connectionId,
-                platform: "discord",
-                threadId: resolvedAddress.threadId,
-                actorId: resolvedAddress.actorId,
-              },
-            }
-          }
-          yield* kv
-            .set(
-              `native-timer-thread/${target.canonical}`,
-              JSON.stringify(target),
-            )
-            .pipe(
-              Effect.mapError(
-                () =>
-                  new CloudError({
-                    operation: "timer-thread",
-                    reason: "Transport",
-                  }),
-              ),
-            )
-          return target.canonical
-        }),
-        decode: Effect.fnUntraced(function* (canonical) {
-          const text = yield* kv.get(`native-timer-thread/${canonical}`).pipe(
+          .pipe(
             Effect.mapError(
               () =>
                 new CloudError({
@@ -758,232 +746,251 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
                 }),
             ),
           )
-          if (text === undefined)
-            return yield* new CloudError({
-              operation: "timer-thread",
-              reason: "InvalidResponse",
-            })
-          const target = yield* Schema.decodeEffect(
-            Schema.fromJsonString(TimerTarget),
-          )(text).pipe(
-            Effect.mapError(
-              () =>
-                new CloudError({
-                  operation: "timer-thread",
-                  reason: "InvalidResponse",
-                }),
-            ),
-          )
-          if (target.canonical !== canonical)
-            return yield* new CloudError({
-              operation: "timer-thread",
-              reason: "InvalidResponse",
-            })
-          return ChatThread.make(target.source.platform, target.source.threadId)
-        }),
-      })
-      const service: Turns["Service"] = {
-        schedule: remote.schedule,
-        cancel: remote.cancel,
-        scheduled: remote.scheduled,
-        queue: (input) =>
-          input.timer === undefined
-            ? pluginTurns.queue(input)
-            : remote.queueForTimer(input.timer, input),
-        start: pluginTurns.start,
-      }
-      turns.set(plugin, service)
-      grants.set(plugin, grant)
-      return service
-    })
-    const ensureTurns = (plugin: string) =>
-      Effect.suspend(() => {
-        const present = turns.get(plugin)
-        return present === undefined || grants.get(plugin) !== grantIdentity()
-          ? makeTurns(plugin)
-          : Effect.succeed(present)
-      }).pipe(Effect.scoped, Effect.provide(world))
-    host = yield* Plugins.make({
-      entries,
-      unloadable: fromRepo.skipped.filter(
-        (entry) =>
-          !Settings.off(appliedSettings, safe !== "off").has(entry.name),
-      ),
-      owners: () =>
-        connector
-          .connections()
-          .flatMap((connection) =>
-            connection.owners.map((id) => `${connection.kind}:${id}`),
-          ),
-      reserved: Interactions.ownIds,
-      timezone: () => zone,
-      timings: inputs.timings,
-      once: {
-        ...redaction,
-        fill: Fill.make({
-          data: volume.data,
-          fs,
-          once: redaction,
-          servers: mcp.servers,
-        }),
-      },
-      stopping: () => state.stopping,
-      notices: notices.service,
-      announcements,
-      turns: (plugin) => ({
-        start: (input) =>
-          ensureTurns(plugin).pipe(
-            Effect.flatMap((service) => service.start(input)),
-          ),
-        queue: (input) =>
-          ensureTurns(plugin).pipe(
-            Effect.flatMap((service) => service.queue(input)),
-          ),
-        schedule: (input) =>
-          ensureTurns(plugin).pipe(
-            Effect.flatMap((service) => service.schedule(input)),
-          ),
-        cancel: (name) =>
-          ensureTurns(plugin).pipe(
-            Effect.flatMap((service) => service.cancel(name)),
-          ),
-        scheduled: () =>
-          ensureTurns(plugin).pipe(
-            Effect.flatMap((service) => service.scheduled()),
-          ),
+        return target.canonical
       }),
-      lookup: Security.nativeLookup(
-        PluginSettings.lookup(volume.data, nativeEnvironment, fs),
-      ),
-      scrubBuildError,
-      persistence: {
-        store: storeLayer,
-        activity: yield* RemoteActivity.make(config),
-      },
-    }).pipe(
-      Effect.provide(
-        Context.add(Context.merge(world, activeContext), Chat.Chat, pluginChat),
-      ),
-    )
-    state.plugins = host.status
-    yield* Deferred.succeed(connector.host, host)
-    repository = yield* Admin.make({
-      config,
-      workspaceId: connector.workspaceId,
-      volume,
-      state,
-      running: { list: connector.connections, set: connector.set },
-      validateConnections: connector.validate,
-      timezone: () => zone,
-      apply: {
-        scrubLoadError,
-        repo: volume.repo,
-        formatDeadline: inputs.timings.prettierFormat,
+      decode: Effect.fnUntraced(function* (canonical) {
+        const text = yield* kv.get(`native-timer-thread/${canonical}`).pipe(
+          Effect.mapError(
+            () =>
+              new CloudError({
+                operation: "timer-thread",
+                reason: "Transport",
+              }),
+          ),
+        )
+        if (text === undefined)
+          return yield* new CloudError({
+            operation: "timer-thread",
+            reason: "InvalidResponse",
+          })
+        const target = yield* Schema.decodeEffect(
+          Schema.fromJsonString(TimerTarget),
+        )(text).pipe(
+          Effect.mapError(
+            () =>
+              new CloudError({
+                operation: "timer-thread",
+                reason: "InvalidResponse",
+              }),
+          ),
+        )
+        if (target.canonical !== canonical)
+          return yield* new CloudError({
+            operation: "timer-thread",
+            reason: "InvalidResponse",
+          })
+        return ChatThread.make(target.source.platform, target.source.threadId)
+      }),
+    })
+    const service: Turns["Service"] = {
+      schedule: remote.schedule,
+      cancel: remote.cancel,
+      scheduled: remote.scheduled,
+      queue: (input) =>
+        input.timer === undefined
+          ? pluginTurns.queue(input)
+          : remote.queueForTimer(input.timer, input),
+      start: pluginTurns.start,
+    }
+    pluginTurnsByName.set(plugin, service)
+    grants.set(plugin, grant)
+    return service
+  })
+  const ensureTurns = (plugin: string) =>
+    Effect.suspend(() => {
+      const present = pluginTurnsByName.get(plugin)
+      return present === undefined || grants.get(plugin) !== grantIdentity()
+        ? makeTurns(plugin)
+        : Effect.succeed(present)
+    }).pipe(Effect.scoped, Effect.provide(world))
+  const host = yield* Plugins.make({
+    entries,
+    unloadable: fromRepo.skipped.filter(
+      (entry) => !Settings.off(appliedSettings, safe !== "off").has(entry.name),
+    ),
+    owners: () =>
+      metadata
+        .connections()
+        .flatMap((connection) =>
+          connection.actorIds.map((id) => `${connection.platform}:${id}`),
+        ),
+    reserved: Interactions.ownIds,
+    timezone: () => zone,
+    timings: inputs.timings,
+    once: {
+      ...redaction,
+      fill: Fill.make({
         data: volume.data,
-        forced: environment.safeMode,
-        initial: safe,
-        plugins: host,
-        packages,
-        mcp,
-        bundled: nativeBundled,
-        settings: appliedSettings,
-        persona,
-        skills: { repo, bundled, bundledDirectory: inputs.skills ?? "" },
-        notices: notices.service,
-        scope: yield* Effect.scope,
-        zoned: (next) => {
-          zone = next
-        },
-        announce: Effect.fnUntraced(function* (session, line) {
-          const target = sources.get(session)
-          if (target === undefined) return
-          const chat = yield* authorizedChat(
-            connector.chats,
-            connector.connections,
-            target.source,
-          )
-          yield* ChatMarkdown.post(
-            ChatThread.make(target.source.platform, target.source.threadId),
-            `-# ${line}`,
-          ).pipe(Effect.provideService(Chat.Chat, chat))
+        fs,
+        once: redaction,
+        servers: mcp.servers,
+      }),
+    },
+    stopping: () => state.stopping,
+    notices: notices.service,
+    announcements,
+    turns: (plugin) => ({
+      start: (input) =>
+        ensureTurns(plugin).pipe(
+          Effect.flatMap((service) => service.start(input)),
+        ),
+      queue: (input) =>
+        ensureTurns(plugin).pipe(
+          Effect.flatMap((service) => service.queue(input)),
+        ),
+      schedule: (input) =>
+        ensureTurns(plugin).pipe(
+          Effect.flatMap((service) => service.schedule(input)),
+        ),
+      cancel: (name) =>
+        ensureTurns(plugin).pipe(
+          Effect.flatMap((service) => service.cancel(name)),
+        ),
+      scheduled: () =>
+        ensureTurns(plugin).pipe(
+          Effect.flatMap((service) => service.scheduled()),
+        ),
+    }),
+    lookup: Security.nativeLookup(
+      PluginSettings.lookup(volume.data, nativeEnvironment, fs),
+    ),
+    scrubBuildError,
+    persistence: {
+      store: storeLayer,
+      activity: yield* RemoteActivity.make(config),
+    },
+  }).pipe(
+    Effect.provide(
+      Context.add(Context.merge(world, activeContext), Chat.Chat, pluginChat),
+    ),
+  )
+  state.plugins = host.status
+  if (connector !== undefined) yield* Deferred.succeed(connector.host, host)
+  const repository = yield* Admin.make({
+    config,
+    workspaceId,
+    volume,
+    state,
+    ...(connector === undefined
+      ? {}
+      : {
+          running: { list: connector.connections, set: connector.set },
+          validateConnections: connector.validate,
         }),
+    timezone: () => zone,
+    apply: {
+      scrubLoadError,
+      repo: volume.repo,
+      formatDeadline: inputs.timings.prettierFormat,
+      data: volume.data,
+      forced: environment.safeMode,
+      initial: safe,
+      plugins: host,
+      packages,
+      mcp,
+      bundled: nativeBundled,
+      settings: appliedSettings,
+      persona,
+      skills: { repo, bundled, bundledDirectory: inputs.skills ?? "" },
+      notices: notices.service,
+      scope: yield* Effect.scope,
+      zoned: (next) => {
+        zone = next
       },
-    }).pipe(Effect.provide(world))
-  }
+      announce: Effect.fnUntraced(function* (session, line) {
+        const target = sources.get(session)
+        if (target === undefined) return
+        yield* notices.send(
+          {
+            connection: target.source.connection,
+            thread: ChatThread.toString(
+              ChatThread.make(target.source.platform, target.source.threadId),
+            ),
+          },
+          {
+            key: `apply/${yield* Effect.sync(() => crypto.randomUUID())}`,
+            text: redaction.scrub(session, `-# ${line}`),
+          },
+        )
+      }),
+    },
+  }).pipe(Effect.provide(world))
   const taskState = yield* Wire.taskState(config).pipe(Effect.provide(world))
-  const chat: Parameters<typeof Progress.make>[0]["chat"] | undefined =
-    connector === undefined
-      ? undefined
-      : (execution, source, beforeAction) =>
-          bindChat(
-            execution,
-            {
-              workspaceId: connector.workspaceId,
-              connectionId: source.connection,
-              threadId: source.threadId,
-              actorId: source.actorId,
-            },
-            beforeAction,
-          )
+  const chat: Parameters<typeof Progress.make>[0]["chat"] = (
+    execution,
+    source,
+    beforeAction,
+  ) =>
+    bindChat(
+      execution,
+      {
+        workspaceId,
+        connectionId: source.connection,
+        threadId: source.threadId,
+        actorId: source.actorId,
+      },
+      beforeAction,
+    )
+  const prepareTurn = LocalSessionLive.prepareTurn({
+    reads: chat,
+    sources,
+    timerStores,
+    reset: (turn, marker, source) =>
+      Deferred.await(resetHandler).pipe(
+        Effect.flatMap((reset) => reset(turn, marker, source)),
+      ),
+  })
   const native = LocalSessionLive.layer(config, {
     volume,
     timezone: () => zone,
     skills,
     persona,
     safe: safe !== "off",
-    workspaceEnabled: host === undefined && workspaceEnabled,
+    workspaceEnabled: false,
     environment: nativeEnvironment,
     redaction,
     taskState,
     runtime: () => ({
-      safe:
-        repository === undefined ? safe !== "off" : repository.safe() !== "off",
-      persona: repository?.persona() ?? persona,
-      skills: repository?.skills() ?? skills,
+      safe: repository.safe() !== "off",
+      persona: repository.persona(),
+      skills: repository.skills(),
     }),
     target: (execution) => sources.get(execution.sessionId)?.source,
-    ...(connector === undefined || chat === undefined
-      ? {}
-      : {
-          reads: chat,
-          progress: Progress.make({
-            chat,
-            sources,
-            takeReceipt: connector.feedback.take,
-            interval: inputs.timings.statusEditInterval,
-            scrub: (sessionId, text) =>
-              redaction.scrub(
-                sessionId,
-                redaction.scrub("cloud-executor", text),
-              ),
-          }),
-          steer: (execution, text, metadata, directory, beforeAction) =>
-            readSteer(
-              (source) => chat(execution, source, beforeAction),
-              directory,
-              text,
-              metadata,
-            ).pipe(Effect.provide(world)),
-          turn: LocalSessionLive.prepareTurn({
-            reads: chat,
-            sources,
-            timerStores,
-            reset: (turn, marker, source) =>
-              Deferred.await(resetHandler).pipe(
-                Effect.flatMap((reset) => reset(turn, marker, source)),
-              ),
-          }),
+    reads: chat,
+    progress: Progress.make({
+      chat,
+      sources,
+      ...(connector === undefined
+        ? {}
+        : { takeReceipt: connector.feedback.take }),
+      interval: inputs.timings.statusEditInterval,
+      scrub: (sessionId, text) =>
+        redaction.scrub(sessionId, redaction.scrub("cloud-executor", text)),
+    }),
+    steer: (execution, text, metadata, directory, beforeAction) =>
+      readSteer(
+        (source) => chat(execution, source, beforeAction),
+        directory,
+        text,
+        metadata,
+      ).pipe(Effect.provide(world)),
+    turn: (...args) =>
+      prepareTurn(...args).pipe(
+        Effect.tap((turn) => {
+          const source = sources.get(turn.session.id)?.source
+          return source === undefined
+            ? Effect.void
+            : notices.service.arrived({
+                connection: source.connection,
+                thread: ChatThread.toString(turn.session.thread),
+                direct: turn.session.kind === "direct",
+              })
         }),
+      ),
     secrets,
     delivered: Effect.fnUntraced(
       function* (execution, snapshot, outcome) {
-        const send = deliverNotice
-        if (
-          connector === undefined ||
-          send === undefined ||
-          outcome._tag !== "Answered" ||
-          outcome.summary === "[SILENT]"
-        )
+        if (outcome._tag !== "Answered" || outcome.summary === "[SILENT]")
           return
         const parsedSource = Schema.decodeUnknownOption(Connector.ChatSource)(
           snapshot.metadata,
@@ -992,7 +999,6 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
           ? parsedSource.value
           : sources.get(execution.sessionId)?.source
         if (source === undefined) return
-        yield* authorizedChat(connector.chats, connector.connections, source)
         const destination = {
           connection: source.connection,
           thread: ChatThread.toString(
@@ -1003,7 +1009,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
           .update(execution.turnId)
           .digest("hex")
         for (let offset = 0; offset < outcome.summary.length; offset += 8000) {
-          yield* send(destination, {
+          yield* notices.send(destination, {
             key: `turn-answer/${intent}/${offset / 8000}`,
             text: redaction.scrub(
               execution.sessionId,
@@ -1024,10 +1030,8 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
       Layer.succeed(CodexAuth, login.auth),
       Layer.succeed(AntigravityAuth, antigravity.auth),
       Layer.succeedContext(activeContext),
-      ...(host === undefined ? [] : [Layer.succeed(Plugins.Plugins, host)]),
-      ...(servers === undefined
-        ? []
-        : [Layer.succeed(McpServers.McpServers, servers)]),
+      Layer.succeed(Plugins.Plugins, host),
+      Layer.succeed(McpServers.McpServers, mcp.servers),
       ...(connector === undefined
         ? []
         : [Layer.succeed(Chats.Chats, connector.chats)]),
@@ -1053,13 +1057,8 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     sessionControl,
   })
   const commandState = yield* CommandState.make(config)
-  if (connector === undefined || host === undefined)
-    return yield* new CloudError({
-      operation: "native-commands",
-      reason: "InvalidInput",
-    })
   const onReset = yield* Reset.make({
-    workspaceId: connector.workspaceId,
+    workspaceId,
     sessionsDirectory: volume.sessions,
     sessionControl,
     plugins: host,
@@ -1068,13 +1067,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
   })
   yield* Deferred.succeed(resetHandler, onReset)
   if (connector !== undefined) {
-    if (repository === undefined || commandMcp === undefined)
-      return yield* new CloudError({
-        operation: "native-commands",
-        reason: "InvalidInput",
-      })
     const applied = repository
-    const mcp = commandMcp
     const ports = new WeakMap<Chats.Live, InteractionPorts>()
     const factory = Effect.fnUntraced(function* (connection: Chats.Live) {
       const existing = ports.get(connection)
@@ -1215,7 +1208,9 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
   const client = Client.adapter.pipe(Layer.provide([remote, cloudState]))
   const readiness = Layer.succeed(Readiness.Readiness, {
     current: Effect.gen(function* () {
-      if (host === undefined) return []
+      if (yield* metadata.refresh()) {
+        yield* repository.owners(true)
+      }
       if (connector !== undefined) yield* Deferred.await(connector.handlers)
       yield* host.ready
       return host
@@ -1230,7 +1225,11 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     reset: onReset,
     resolve: Effect.fnUntraced(function* (item) {
       const target = item.target
-      if (target === null)
+      if (
+        target === null ||
+        item.kind === null ||
+        target.workspaceId !== workspaceId
+      )
         return yield* new TurnError({ reason: "InvalidHistory" })
       const source = {
         connection: target.connectionId,
@@ -1238,15 +1237,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
         threadId: target.threadId,
         actorId: target.actorId,
       } satisfies typeof TimerTarget.Type.source
-      const chat = yield* authorizedChat(
-        connector.chats,
-        connector.connections,
-        source,
-      )
       const thread = ChatThread.make(source.platform, source.threadId)
-      const info = yield* chat
-        .getThread(thread)
-        .pipe(Effect.mapError(() => new TurnError({ reason: "Unavailable" })))
       sources.set(item.session.sessionId, {
         canonical: item.session.threadId,
         source,
@@ -1255,7 +1246,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
         session: {
           id: item.session.sessionId,
           thread,
-          kind: info.kind,
+          kind: item.kind,
           directory: join(
             volume.sessions,
             encodeURIComponent(item.session.sessionId).replaceAll(".", "%2E"),
@@ -1272,7 +1263,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
   })
   return yield* Effect.gen(function* () {
     const executor = yield* Executor.Executor
-    connector.arrivals.wake = executor.wake
+    if (connector !== undefined) connector.arrivals.wake = executor.wake
     return yield* executor.run
   }).pipe(
     Effect.provide(

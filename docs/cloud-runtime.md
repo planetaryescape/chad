@@ -453,6 +453,25 @@ A machine that also runs chat ingress sets:
 
 - `CHAD_CLOUD_CONNECTOR_CONNECTIONS`: comma-separated configured connection IDs.
 
+Omit this list, or leave it empty, for an executor-only machine. It starts no
+Discord adapter, even if its volume still contains an old connection token.
+The executor discovers its permitted connection IDs and owner IDs through the
+machine-authenticated `POST /api/connections/machine-context` endpoint. Discovery
+includes explicitly approved producers, new-conversation targets, older pinned
+sessions and assigned Discord cron work. It returns no provider credentials and
+grants no additional operation authority. Every operation still checks the
+current cloud policy. Failed metadata refreshes clear the cached discovery
+state and pause readiness rather than retaining a stale owner list.
+
+An executor-only process runs plugins, model turns, local settings/admin commands
+and reset hooks without a provider credential. Reads, progress, plugin sends and
+final answers use the durable cloud chat/notice protocols; a separate connector
+must dispatch them. Local connection changes are refused in this mode, before
+checking or writing provider credentials. Model login and other sensitive input
+remain local to the executor. Reset discovery carries the cloud-stored thread
+kind through the predecessor chain, so it does not need a provider lookup. A
+reset without a known kind stays unclaimed while other ready resets continue.
+
 The owner must designate each connection through
 `POST /api/connections/configure`, including its workspace, connector machine,
 connection ID, allowed actor IDs and expected policy revision. Local
@@ -726,8 +745,10 @@ Cloud-mode `chad channel add/remove` refuses local writes and directs the owner
 to `/mention`; the same guard applies offline, including damaged enrollment.
 Local-only daemons retain their existing channel commands.
 
-Standalone connector startup and enrollment are still required before removing
-bot credentials from executors or enabling connection transfer. Secrets,
+Standalone connector startup and enrollment are still required for an operational
+handover to an independently hosted connector and for connection transfer. Executors
+can already start without bot credentials when another connector dispatches their
+cloud operations. Secrets,
 one-time values and OAuth submissions remain executor-local; this protocol
 adds no durable secret-input relay.
 

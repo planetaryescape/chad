@@ -1192,6 +1192,7 @@ test("the reset inbox defers claims while a real foreground turn is active and q
             successorId: null,
           },
           reset: marker,
+          kind: "direct",
           target: {
             workspaceId: "workspace",
             connectionId: "discord",

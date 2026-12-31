@@ -77,6 +77,7 @@ export const ResetItem = Schema.Struct({
   }),
   reset: ResetMarker,
   target: Schema.NullOr(ResetTarget),
+  kind: Schema.NullOr(Schema.Literals(["direct", "channel", "thread"])),
 })
 export const ResetListInput = Schema.Struct({
   identity: Identity,

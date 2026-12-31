@@ -24,7 +24,7 @@ import {
 } from "effect"
 import { TestClock } from "effect/testing"
 import { LanguageModel, Model, Prompt, Response } from "effect/ai"
-import { Chat } from "effect/chat"
+import { Chat, ChatMarkdown, ChatThread } from "effect/chat"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import * as NodeSocket from "@effect/platform-node/NodeSocket"
 import { expect, onTestFinished, test } from "vitest"
@@ -38,10 +38,12 @@ import { Readiness } from "../../src/executor/Readiness.ts"
 import todosPlugin from "../../src/plugins/todos/index.ts"
 import sendMessagePlugin from "../../src/plugins/send-message.ts"
 import * as Todos from "../../src/plugins/todos/Todos.ts"
+import * as Note from "../../src/plugins/todos/Note.ts"
 import { runDaemon } from "../../src/daemon/runDaemon.ts"
 import { defaults } from "../../src/Timings.ts"
 import * as FakeModel from "../support/model.ts"
 import * as FakeDiscord from "../support/discord.ts"
+import { chad } from "../support/cli.ts"
 import { Machine } from "../../src/executor/Machine.ts"
 import * as P from "../../src/executor/Protocol.ts"
 import * as W from "../../src/executor/Wire.ts"
@@ -49,6 +51,7 @@ import * as Operation from "../../src/executor/Operation.ts"
 import { Notice } from "../../src/cloud-connectors/Notice.ts"
 import * as ChatOperation from "../../src/cloud-connectors/ChatOperation.ts"
 import * as ChatDelivery from "../../src/cloud-connectors/ChatDelivery.ts"
+import * as Delivery from "../../src/cloud-connectors/Delivery.ts"
 import * as Discord from "../../src/daemon/Discord.ts"
 import * as HistoryCodec from "../../src/executor/HistoryCodec.ts"
 import {
@@ -110,6 +113,8 @@ const fixture = async (initiallyAvailable = true) => {
     finished = resolve
   })
   const tasks: Array<Todos.Todo> = []
+  const notes: Array<Note.Note> = []
+  const notices = new Map<string, typeof Notice.Type>()
   const chatOperations = new Map<string, ChatOperation.Record>()
   let dispatchChat: (() => Promise<void>) | undefined
   const failures: Array<unknown> = []
@@ -122,15 +127,45 @@ const fixture = async (initiallyAvailable = true) => {
       const path = request.url ?? ""
       requests.push({ path, body })
       response.setHeader("content-type", "application/json")
+      const connector =
+        request.headers.authorization === "Bearer fixture-connector-token" &&
+        request.headers["x-chad-machine-id"] === undefined
       if (
-        request.headers.authorization !== "Bearer fixture-machine-token" ||
-        request.headers["x-chad-machine-id"] !== "desktop"
+        !connector &&
+        (request.headers.authorization !== "Bearer fixture-machine-token" ||
+          request.headers["x-chad-machine-id"] !== "desktop")
       ) {
         response.writeHead(401).end("{}")
         return
       }
+      if (
+        connector &&
+        !/^\/api\/persistence\/(chat|notices)\/(deliveries|reserve|complete|acknowledge)$/.test(
+          path,
+        )
+      ) {
+        response.writeHead(403).end("{}")
+        return
+      }
       const send = (value: unknown) => response.end(JSON.stringify(value))
-      if (path === "/api/machines/connect") {
+      if (path === "/api/connections/machine-context") {
+        send({
+          workspaceId: "workspace",
+          machineId: "desktop",
+          items: [
+            {
+              connectionId: "fixture",
+              platform: "discord",
+              actorIds: ["700000000000000001"],
+              policyRevision: 1,
+              ownershipGeneration: 1,
+              canExecute: true,
+              canProduce: true,
+            },
+          ],
+          next: null,
+        })
+      } else if (path === "/api/machines/connect") {
         const input = Schema.decodeUnknownSync(W.Connect)(body)
         currentIdentity = {
           machineId: input.machineId,
@@ -360,18 +395,25 @@ const fixture = async (initiallyAvailable = true) => {
             target: Notice.fields.target,
           }),
         )(body)
-        send(
-          Notice.make({
-            ...input,
-            revision: 1,
-            generation: 1,
-            holds: true,
-            recordedAt: 1,
-            lastSentAt: null,
-            attempts: 0,
-            delivery: { _tag: "Pending" },
-          }),
-        )
+        const notice = Notice.make({
+          ...input,
+          revision: 1,
+          generation: 1,
+          holds: true,
+          recordedAt: 1,
+          lastSentAt: null,
+          attempts: 0,
+          delivery: { _tag: "Pending" },
+        })
+        notices.set(notice.key, notice)
+        send(notice)
+      } else if (path === "/api/persistence/notices/deliveries") {
+        send({
+          items: [...notices.values()].filter(
+            (notice) => notice.delivery._tag === "Pending",
+          ),
+          next: null,
+        })
       } else if (path === "/api/persistence/notices/reserve") {
         const input = Schema.decodeUnknownSync(
           Schema.Struct({
@@ -380,32 +422,21 @@ const fixture = async (initiallyAvailable = true) => {
             reservationId: Schema.String,
           }),
         )(body)
-        const intent = requests.findLast(
-          (request) =>
-            request.path === "/api/persistence/notices/record-intent",
-        )
-        const recorded = Schema.decodeUnknownSync(
-          Schema.Struct({
-            text: Schema.String,
-            target: Notice.fields.target,
-          }),
-        )(intent?.body)
+        const previous = notices.get(input.key)
+        if (previous === undefined) throw new Error("Unknown notice")
+        const recorded = { text: previous.text, target: previous.target }
         const dispatch = { reservationId: input.reservationId, ...recorded }
+        const notice = Notice.make({
+          ...previous,
+          revision: previous.revision + 1,
+          attempts: previous.attempts + 1,
+          delivery: { _tag: "Reserved", ...dispatch },
+        })
+        notices.set(notice.key, notice)
         send({
           _tag: "Granted",
           dispatch,
-          notice: Notice.make({
-            scope: input.scope,
-            key: input.key,
-            ...recorded,
-            revision: 2,
-            generation: 1,
-            holds: true,
-            recordedAt: 1,
-            lastSentAt: null,
-            attempts: 1,
-            delivery: { _tag: "Reserved", ...dispatch },
-          }),
+          notice,
         })
       } else if (path === "/api/persistence/notices/acknowledge") {
         const input = Schema.decodeUnknownSync(
@@ -416,39 +447,30 @@ const fixture = async (initiallyAvailable = true) => {
             result: Schema.Literals(["Delivered", "Unknown"]),
           }),
         )(body)
-        const intent = requests.findLast(
-          (request) =>
-            request.path === "/api/persistence/notices/record-intent",
-        )
-        const recorded = Schema.decodeUnknownSync(
-          Schema.Struct({
-            text: Schema.String,
-            target: Notice.fields.target,
-          }),
-        )(intent?.body)
-        send(
-          Notice.make({
-            scope: input.scope,
-            key: input.key,
-            ...recorded,
-            revision: 3,
-            generation: 1,
-            holds: true,
-            recordedAt: 1,
-            lastSentAt: 1,
-            attempts: 1,
-            delivery: {
-              _tag: "Observed",
-              reservationId: input.reservationId,
-              ...recorded,
-              result: input.result,
-              evidence: null,
-            },
-          }),
-        )
+        const previous = notices.get(input.key)
+        if (previous === undefined) throw new Error("Unknown notice")
+        const notice = Notice.make({
+          ...previous,
+          revision: previous.revision + 1,
+          lastSentAt: 1,
+          attempts: 1,
+          delivery: {
+            _tag: "Observed",
+            reservationId: input.reservationId,
+            text: previous.text,
+            target: previous.target,
+            result: input.result,
+            evidence: null,
+          },
+        })
+        notices.set(notice.key, notice)
+        send(notice)
       } else if (path === "/api/persistence/notices/list") {
         send({ items: [], next: null })
-      } else if (path === "/api/todos/capture") {
+      } else if (
+        path === "/api/todos/capture" ||
+        path === "/api/notes/capture"
+      ) {
         const header = request.headers["x-chad-execution"]
         if (typeof header !== "string") {
           response.writeHead(403).end("{}")
@@ -458,6 +480,19 @@ const fixture = async (initiallyAvailable = true) => {
           header,
         )
         expect(active.machine).toEqual(currentIdentity)
+        if (path === "/api/notes/capture") {
+          const input = Schema.decodeUnknownSync(Note.Capture)(body)
+          const note: Note.Note = {
+            ...input,
+            state: "active",
+            revision: 1,
+            createdAt: 1,
+            updatedAt: 1,
+          }
+          notes.push(note)
+          send(note)
+          return
+        }
         const input = Schema.decodeUnknownSync(Todos.Capture)(body)
         const task: Todos.Todo = {
           ...input,
@@ -534,6 +569,8 @@ const fixture = async (initiallyAvailable = true) => {
     config,
     completed,
     tasks,
+    notes,
+    notices,
     setChatDispatcher: (dispatch: () => Promise<void>) => {
       dispatchChat = dispatch
     },
@@ -1079,6 +1116,7 @@ test("opt-in daemon runs native cloud tools without opening local authoritative 
         project: null,
         priority: 1
       });
+      await notesCapture({id: "cloud-note", title: "Cloud note", body: "Exact Markdown\\n\\n**Kept in Cloudflare**", project: null});
       console.log(await sendMessage("Cloud-backed plugin update"));
     `),
     { text: "completed fixture-machine-token fixture-owner-transport" },
@@ -1086,21 +1124,6 @@ test("opt-in daemon runs native cloud tools without opening local authoritative 
   const directory = mkdtempSync(join(tmpdir(), "chad-cloud-mode-"))
   const data = join(directory, "data")
   mkdirSync(data)
-  mkdirSync(join(data, "secrets"))
-  writeFileSync(
-    join(data, "secrets/connections.json"),
-    JSON.stringify({
-      format: 1,
-      connections: [
-        {
-          name: "fixture",
-          kind: "discord",
-          token: "fixture-discord-token",
-          owners: [ownerId],
-        },
-      ],
-    }),
-  )
   const variables = {
     CHAD_DATA: data,
     CHAD_MODEL: "openai-compat/fake",
@@ -1148,11 +1171,17 @@ test("opt-in daemon runs native cloud tools without opening local authoritative 
     }).pipe(Layer.provideMerge(Chat.layer), Layer.provideMerge(http)),
   )
   onTestFinished(() => connector.dispose())
+  const connectorConfig = {
+    url: cloud.config.url,
+    connectorId: "gateway",
+    clientId: "gateway-client",
+    token: Redacted.make("fixture-connector-token"),
+  }
   const delivery = await connector.runPromise(
     Effect.gen(function* () {
       const chat = yield* Chat.Chat
       return yield* ChatDelivery.make({
-        config: cloud.config,
+        config: connectorConfig,
         workspaceId: "workspace",
         connections: ["fixture"],
         chats: { get: () => Effect.succeed(chat) },
@@ -1162,7 +1191,16 @@ test("opt-in daemon runs native cloud tools without opening local authoritative 
   cloud.setChatDispatcher(() => connector.runPromise(delivery.flush()))
   const running = runDaemon({
     chat: () => Layer.empty,
-    httpClient: http,
+    httpClient: Layer.effect(
+      HttpClient.HttpClient,
+      Effect.map(HttpClient.HttpClient, (client) =>
+        HttpClient.make((request) => {
+          if (request.url.startsWith(FakeDiscord.restRoot))
+            return Effect.die("An executor must not contact Discord directly")
+          return client.execute(request)
+        }),
+      ),
+    ).pipe(Layer.provide(FetchHttpClient.layer)),
     webSocketConstructor: NodeSocket.layerWebSocketConstructor,
     timings: defaults,
     plugins: [
@@ -1195,6 +1233,32 @@ test("opt-in daemon runs native cloud tools without opening local authoritative 
     }),
   ])
   expect(cloud.tasks.map((task) => task.id)).toEqual(["cloud-only"])
+  expect(cloud.notes.map(({ id, body }) => ({ id, body }))).toEqual([
+    { id: "cloud-note", body: "Exact Markdown\n\n**Kept in Cloudflare**" },
+  ])
+  const answer = [...cloud.notices.values()].find((notice) =>
+    notice.key.startsWith("turn-answer/"),
+  )
+  expect(answer?.delivery._tag).toBe("Pending")
+  const connectorChat = await connector.runPromise(Chat.Chat)
+  const notices = await connector.runPromise(
+    Delivery.make({
+      config: connectorConfig,
+      workspaceId: "workspace",
+      connections: ["fixture"],
+      post: Effect.fnUntraced(function* (destination, _direct, text) {
+        expect(destination).toEqual({
+          connection: "fixture",
+          thread: `discord:${threadId}`,
+        })
+        yield* ChatMarkdown.post(
+          ChatThread.make("discord", threadId),
+          text,
+        ).pipe(Effect.provideService(Chat.Chat, connectorChat))
+      }),
+    }),
+  )
+  await connector.runPromise(notices.flush())
   const replies = await discord.answers(threadId, 2)
   expect(replies).toHaveLength(2)
   expect(replies[0]?.body?.["content"]).toBe("Cloud-backed plugin update")
@@ -1223,6 +1287,17 @@ test("opt-in daemon runs native cloud tools without opening local authoritative 
     "fixture-owner-transport",
   )
   expect(existsSync(join(data, "db/chad.db"))).toBe(false)
+  const tokenFile = join(directory, "synthetic-token")
+  writeFileSync(tokenFile, "fixture-unused-discord-token")
+  const changed = await chad(
+    ["connection", "add", "discord", "--token-file", tokenFile],
+    { CHAD_DATA: data },
+  )
+  expect(changed.code).toBe(1)
+  expect(changed.stderr).toContain(
+    "this executor does not manage chat connections",
+  )
+  expect(existsSync(join(data, "secrets/connections.json"))).toBe(false)
   stopped = true
   process.emit("SIGTERM")
   expect(await running).toBe(0)

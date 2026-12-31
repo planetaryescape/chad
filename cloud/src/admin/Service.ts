@@ -1,7 +1,9 @@
 import { and, eq, inArray, lt, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
+import { alias } from "drizzle-orm/sqlite-core"
 import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { parseTimerId } from "../../../src/TimerIdentity.ts"
+import { machineEligible } from "../connections/MachineContext.ts"
 import { fingerprint } from "../entities/CommandIdentity.ts"
 import { PoolClients } from "../entities/PoolClients.ts"
 import { Cancel, TimerError } from "../entities/TimerProtocol.ts"
@@ -72,16 +74,20 @@ export const serviceLayer = Layer.effect(
       machineId: MachineId,
       requested: string | undefined,
     ) {
+      const owner = alias(T.connectionOwners, "admin_owner")
       const rows = yield* query(() =>
         db
-          .selectDistinct({ workspaceId: T.connectionOwners.workspaceId })
-          .from(T.connectionOwners)
+          .selectDistinct({ workspaceId: owner.workspaceId })
+          .from(owner)
           .where(
             and(
-              eq(T.connectionOwners.connectorId, machineId),
+              machineEligible(
+                { machineId, workspaceId: sql`${owner.workspaceId}` },
+                sql`${owner.connectionId}`,
+              ),
               requested === undefined
                 ? undefined
-                : eq(T.connectionOwners.workspaceId, requested),
+                : eq(owner.workspaceId, requested),
             ),
           )
           .limit(2),

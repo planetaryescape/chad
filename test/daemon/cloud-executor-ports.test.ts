@@ -19,6 +19,7 @@ import * as PluginKV from "../../src/executor/PluginKV.ts"
 import * as Timers from "../../src/executor/Timers.ts"
 import * as PluginTurns from "../../src/executor/PluginTurns.ts"
 import * as ResetControl from "../../src/executor/ResetControl.ts"
+import * as MachineContext from "../../src/executor/MachineContext.ts"
 import * as WireClient from "../../src/executor/WireClient.ts"
 import * as W from "../../src/executor/Wire.ts"
 import { Machine } from "../../src/executor/Machine.ts"
@@ -92,6 +93,63 @@ const fixture = async (
   return { config, requests }
 }
 
+test("machine discovery validates identity and ordered pages before replacing native plugin owners", async () => {
+  let wrongMachine = false
+  let repeat = false
+  const cloud = await fixture((_path, raw) => {
+    const input = Schema.decodeUnknownSync(
+      Schema.Struct({
+        workspaceId: Schema.String,
+        after: Schema.optionalKey(Schema.String),
+        limit: Schema.Int,
+      }),
+    )(raw)
+    expect(input.workspaceId).toBe("workspace")
+    const connectionId = input.after === undefined || repeat ? "alpha" : "omega"
+    return {
+      body: {
+        workspaceId: "workspace",
+        machineId: wrongMachine ? "foreign" : "machine",
+        items: [
+          {
+            connectionId,
+            platform: "discord",
+            actorIds: ["owner"],
+            policyRevision: 1,
+            ownershipGeneration: 2,
+            canExecute: true,
+            canProduce: false,
+          },
+        ],
+        next: input.after === undefined ? "alpha" : null,
+      },
+    }
+  })
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const metadata = yield* MachineContext.make(cloud.config, "workspace")
+      expect(
+        metadata.connections().map(({ connectionId }) => connectionId),
+      ).toEqual(["alpha", "omega"])
+      expect(yield* metadata.refresh()).toBe(false)
+      wrongMachine = true
+      expect(yield* metadata.refresh().pipe(Effect.flip)).toMatchObject({
+        reason: "InvalidResponse",
+      })
+      expect(metadata.connections()).toEqual([])
+      wrongMachine = false
+      repeat = true
+      expect(yield* metadata.refresh().pipe(Effect.flip)).toMatchObject({
+        reason: "InvalidResponse",
+      })
+      expect(metadata.connections()).toEqual([])
+      repeat = false
+      expect(yield* metadata.refresh()).toBe(true)
+      expect(metadata.connections()).toHaveLength(2)
+    }).pipe(Effect.provide(FetchHttpClient.layer)),
+  )
+})
+
 test("reset transport retains the current machine incarnation, rejects a foreign assignment, and rejects claim flags on a read-only peek", async () => {
   const identity = { machineId: "machine", incarnationId: "incarnation" }
   const marker = {
@@ -118,6 +176,7 @@ test("reset transport retains the current machine incarnation, rejects a foreign
               },
               reset: marker,
               target: null,
+              kind: null,
             },
           ],
           next: null,
@@ -178,11 +237,78 @@ test("reset transport retains the current machine incarnation, rejects a foreign
   )
 })
 
+test("reset discovery leaves unknown thread kinds unclaimed and continues to known resets", async () => {
+  const items = [null, "direct" as const].map((kind, index) =>
+    W.ResetItem.make({
+      session: {
+        sessionId: `session-${index}`,
+        machineId: "machine",
+        threadId: `canonical-${index}`,
+        revision: 1,
+        ended: false,
+        successorId: null,
+      },
+      reset: {
+        previousSessionId: `old-${index}`,
+        operationId: `reset-${index}`,
+      },
+      kind,
+      target: {
+        workspaceId: "workspace",
+        connectionId: "discord",
+        threadId: `thread-${index}`,
+        actorId: "owner",
+      },
+    }),
+  )
+  const inspected: string[] = []
+  const reset: string[] = []
+  await Effect.runPromise(
+    ResetControl.make({
+      client: {
+        list: () => Effect.succeed({ items, next: null }),
+        peek: () => Effect.die("Inspection owns the peek"),
+        claim: () => Effect.die("Reset owns the claim"),
+      },
+      inspect: (head) =>
+        Effect.sync(() => {
+          inspected.push(head.sessionId)
+          return true
+        }),
+      resolve: (item) =>
+        Effect.sync(() => {
+          expect(item.kind).toBe("direct")
+          if (item.target === null) throw new Error("Missing reset target")
+          return {
+            session: {
+              id: item.session.sessionId,
+              thread: { platform: "discord", id: item.target.threadId },
+              kind: "direct" as const,
+              directory: "unused",
+            },
+            source: {
+              connection: "discord",
+              platform: "discord",
+              threadId: item.target.threadId,
+              actorId: "owner",
+            },
+          }
+        }),
+      reset: (session) =>
+        Effect.sync(() => {
+          reset.push(session.id)
+        }),
+    }).pass(),
+  )
+  expect(inspected).toEqual(["session-0", "session-1"])
+  expect(reset).toEqual(["session-1"])
+})
+
 test("cloud notice delivery never reposts after a lost acknowledgement or an inherited reservation", async () => {
   let notice: typeof Notice.Type | undefined
   let loseAck = true
   let posts = 0
-  let connections = ["discord"]
+  const connections = ["discord"]
   let postGate: Effect.Effect<void> = Effect.void
   const cloud = await fixture((path, raw) => {
     if (path.endsWith("/list")) {
@@ -272,13 +398,15 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
       workspaceId: "workspace",
       connections: () => connections,
       destination: { connection: "discord", thread: '["discord","thread"]' },
-      post: (_destination, _direct, text) =>
-        Effect.sync(() => {
-          expect(text).not.toContain("fixture-machine-token")
-          expect(text).not.toContain("submitted-secret")
-          posts++
-        }).pipe(Effect.andThen(Effect.suspend(() => postGate))),
-      direct: () => Effect.succeed(true),
+      dispatch: {
+        post: (_destination, _direct, text) =>
+          Effect.sync(() => {
+            expect(text).not.toContain("fixture-machine-token")
+            expect(text).not.toContain("submitted-secret")
+            posts++
+          }).pipe(Effect.andThen(Effect.suspend(() => postGate))),
+        direct: () => Effect.succeed(true),
+      },
       redact: (text) => text.replaceAll("submitted-secret", "[redacted]"),
     })
     yield* remote.service.raise({
@@ -333,11 +461,13 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
       workspaceId: "workspace",
       connections: () => connections,
       destination: undefined,
-      post: () =>
-        Effect.sync(() => {
-          posts++
-        }),
-      direct: () => Effect.succeed(true),
+      dispatch: {
+        post: () =>
+          Effect.sync(() => {
+            posts++
+          }),
+        direct: () => Effect.succeed(true),
+      },
     })
     yield* inherited.flush()
     expect(posts).toBe(2)
@@ -345,15 +475,30 @@ test("cloud notice delivery never reposts after a lost acknowledgement or an inh
       _tag: "Reserved",
       reservationId: "predecessor-reservation",
     })
-    connections = []
-    yield* remote.send(
+    const producer = yield* Notices.make({
+      config: cloud.config,
+      workspaceId: "workspace",
+      connections: () => connections,
+      destination: undefined,
+    })
+    const before = cloud.requests.length
+    yield* producer.send(
       { connection: "discord", thread: "discord:other-thread" },
       { key: "executor-only-answer", text: "Queued for independent delivery" },
     )
-    yield* remote.flush()
+    yield* producer.flush()
+    expect(
+      cloud.requests
+        .slice(before)
+        .filter(
+          ({ path }) =>
+            path.endsWith("/reserve") || path.endsWith("/acknowledge"),
+        ),
+    ).toEqual([])
     expect(posts).toBe(2)
     expect(notice).toMatchObject({
       key: "executor-only-answer",
+      target: { direct: null },
       delivery: { _tag: "Pending" },
     })
     expect(JSON.stringify(cloud.requests)).not.toContain(

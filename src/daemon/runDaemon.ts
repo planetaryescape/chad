@@ -221,10 +221,6 @@ const boot = Effect.fnUntraced(function* (
   )
   if (Option.isNone(stored)) return 1
   state.connections = StoredConnections.listed(stored.value)
-  // A volume with no chat connection runs, and says that setup is needed.
-  if (stored.value.length === 0) {
-    yield* Logger.event("boot.setup-needed", Messages.setupNeeded, {})
-  }
 
   // Step 5. The socket listens before the database is opened, so status and health answer during the rest.
   const scope = yield* Effect.scope
@@ -263,6 +259,11 @@ const boot = Effect.fnUntraced(function* (
       state,
       world,
     }).pipe(Effect.provide(world))
+  }
+
+  // A volume with no chat connection runs, and says that setup is needed.
+  if (stored.value.length === 0) {
+    yield* Logger.event("boot.setup-needed", Messages.setupNeeded, {})
   }
 
   // Steps 6 to 8. The guard runs before the migrations, so a boot it refuses changes nothing in the database. A

@@ -286,13 +286,25 @@ it("claims local commands without arguments, refuses stale secret forms and atom
       const sourceSessionId = P.SessionId.make(
         "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       )
+      const nativeState = {
+        version: 1,
+        sourceSessionId,
+        thread: `discord:${target.threadId}`,
+        kind: "thread",
+        chunks: {},
+        generation: 0,
+        fingerprint: null,
+        lastMessageId: null,
+        lastMessageAt: null,
+        tasks: [],
+      }
       yield* Effect.promise(() =>
         db
           .update(T.sessions)
           .set({
             snapshot: canonical({
               ...initialSnapshot(),
-              nativeState: { sourceSessionId },
+              nativeState,
             }),
           })
           .where(eq(T.sessions.sessionId, session.sessionId))
@@ -398,9 +410,82 @@ it("claims local commands without arguments, refuses stale secret forms and atom
       })
       expect(inbox.status).toBe(200)
       expect(inbox.value).toMatchObject({
-        items: [{ session: { sessionId: resetInput.sessionId }, target }],
+        items: [
+          {
+            session: { sessionId: resetInput.sessionId },
+            target,
+            kind: "thread",
+          },
+        ],
         next: null,
       })
+      const restartedHandler = yield* makeCommandsHandler.pipe(
+        Effect.provide(layer.pipe(Layer.fresh)),
+      )
+      const replayInbox = yield* restartedHandler(
+        new Request("https://chad.example/api/execution/resets/list", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${token}`,
+            "x-chad-machine-id": machineId,
+          },
+          body: JSON.stringify({ identity, limit: 20 }),
+        }),
+      )
+      if (replayInbox === undefined)
+        return yield* Effect.die("Missing reset inbox replay")
+      expect(replayInbox.status).toBe(200)
+      expect(yield* Effect.promise(() => replayInbox.json())).toEqual(
+        inbox.value,
+      )
+      // Finding metadata on a newer session must not bypass validation of
+      // older links, and a current session's observed kind takes precedence.
+      yield* Effect.promise(() =>
+        db
+          .update(T.sessions)
+          .set({
+            snapshot: canonical({
+              ...initialSnapshot(),
+              reset: secondReset.reset,
+              nativeState: { ...nativeState, kind: "direct" },
+            }),
+          })
+          .where(eq(T.sessions.sessionId, secondReset.session.sessionId))
+          .run(),
+      )
+      expect(
+        (yield* call("execution/resets/list", { identity, limit: 20 })).value,
+      ).toMatchObject({ items: [{ kind: "direct" }] })
+      for (const mismatch of [
+        { machineId: P.MachineId.make("other") },
+        { threadId: P.ThreadId.make("foreign-canonical-thread") },
+        { successorId: secondReset.session.sessionId },
+      ]) {
+        yield* Effect.promise(() =>
+          db
+            .update(T.sessions)
+            .set(mismatch)
+            .where(eq(T.sessions.sessionId, session.sessionId))
+            .run(),
+        )
+        expect(
+          (yield* call("execution/resets/list", { identity, limit: 20 }))
+            .status,
+        ).toBe(409)
+        yield* Effect.promise(() =>
+          db
+            .update(T.sessions)
+            .set({
+              machineId,
+              threadId: session.threadId,
+              successorId: firstReset.session.sessionId,
+              ended: true,
+            })
+            .where(eq(T.sessions.sessionId, session.sessionId))
+            .run(),
+        )
+      }
       expect(
         (yield* call("execution/resets/list", {
           identity: { ...identity, incarnationId: "stale" },
@@ -552,6 +637,17 @@ it("claims local commands without arguments, refuses stale secret forms and atom
         operationId: "long-head",
       }
       expect(
+        (yield* call("execution/resets/list", { identity, limit: 20 })).value,
+      ).toMatchObject({
+        items: expect.arrayContaining([
+          expect.objectContaining({
+            session: longSession,
+            target: longTarget,
+            kind: null,
+          }),
+        ]),
+      })
+      expect(
         (yield* call("commands/claim-reset", {
           ...longInput,
           cursor: "forged-cursor",
@@ -615,6 +711,7 @@ it("claims local commands without arguments, refuses stale secret forms and atom
           expect.objectContaining({
             session: unknownReset.session,
             target: null,
+            kind: null,
           }),
         ]),
       )
@@ -707,7 +804,9 @@ it("claims local commands without arguments, refuses stale secret forms and atom
         "other",
       )
       expect(foreignInbox.value).toMatchObject({
-        items: [{ session: foreignReset.session, target: foreignTarget }],
+        items: [
+          { session: foreignReset.session, target: foreignTarget, kind: null },
+        ],
         next: null,
       })
       const foreignInput = {

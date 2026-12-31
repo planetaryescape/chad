@@ -454,8 +454,10 @@ const nativeTimers = Effect.fn("ExecutorSmoke.nativeTimers")(function* (
     workspaceId: target.workspaceId,
     connections: () => [target.connectionId],
     destination: undefined,
-    post: NativeNotices.post(chats, connections),
-    direct: NativeNotices.directMessage(chats, connections),
+    dispatch: {
+      post: NativeNotices.post(chats, connections),
+      direct: NativeNotices.directMessage(chats, connections),
+    },
   })
   const activity = yield* RemoteActivity.make(config)
   let calls = 0

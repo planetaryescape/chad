@@ -21,10 +21,12 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
     readonly workspaceId: string
     readonly connections: () => ReadonlyArray<string>
     readonly destination: Native.Destination | undefined
-    readonly post: Native.Post
-    readonly direct: (
-      destination: Native.Destination,
-    ) => Effect.Effect<boolean | undefined>
+    readonly dispatch?: {
+      readonly post: Native.Post
+      readonly direct: (
+        destination: Native.Destination,
+      ) => Effect.Effect<boolean | undefined>
+    }
     readonly redact?: (text: string) => string
   }) {
     const post = yield* RemoteHttp.make(options.config)
@@ -44,6 +46,7 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
       machineId: options.config.machineId,
     }
     let destination = options.destination
+    let knownDirect: boolean | undefined
     const redact = (text: string) =>
       (options.redact?.(text) ?? text).replaceAll(
         Redacted.value(options.config.token),
@@ -87,6 +90,8 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
       acknowledgements.delete(notice.key)
     })
     const deliver = Effect.fnUntraced(function* (notice: typeof Notice.Type) {
+      const dispatch = options.dispatch
+      if (dispatch === undefined) return
       if (!notice.holds || notice.delivery._tag !== "Pending") return
       if (!options.connections().includes(notice.target.connectionId)) return
       const reserved = yield* post(
@@ -106,7 +111,7 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
       yield* Effect.uninterruptibleMask((restore) =>
         Effect.exit(
           restore(
-            options.post(
+            dispatch.post(
               { connection: target.connectionId, thread: target.threadId },
               target.direct ?? false,
               redact(text),
@@ -157,7 +162,9 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
       for (const { notice, result } of acknowledgements.values())
         yield* acknowledge(notice, result)
       if (destination !== undefined) {
-        const direct = yield* options.direct(destination)
+        const direct =
+          knownDirect ??
+          (yield* options.dispatch?.direct(destination) ?? Effect.undefined)
         for (const [key, input] of pending) {
           const notice = yield* post(
             "/api/persistence/notices/record-intent",
@@ -197,6 +204,7 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
           clears.delete(key)
         }
       }
+      if (options.dispatch === undefined) return
       for (const connection of options.connections()) {
         // A reservation may belong to a connector still sending. Never settle
         // another dispatcher's result just because this dispatcher restarted.
@@ -212,7 +220,7 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
       ),
     )
     const send: Send = Effect.fnUntraced(function* (at, input) {
-      const direct = yield* options.direct(at)
+      const direct = yield* options.dispatch?.direct(at) ?? Effect.undefined
       const notice = yield* post(
         "/api/persistence/notices/record-intent",
         {
@@ -261,6 +269,7 @@ export const make = Effect.fn("CloudExecutor.Notices.make")(
       arrived: (at) =>
         Effect.sync(() => {
           destination = { connection: at.connection, thread: at.thread }
+          knownDirect = at.direct
         }).pipe(Effect.andThen(safeFlush)),
       problems: () => [...live.values()],
       held: Effect.gen(function* () {

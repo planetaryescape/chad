@@ -1,5 +1,6 @@
 import { and, eq, gt, inArray, sql, type SQL } from "drizzle-orm"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
+import { ImportedState } from "../../../src/executor/NativeState.ts"
 import * as SecretMessages from "../../../src/plugins/request-secret/Messages.ts"
 import {
   D1ExecutionStore,
@@ -83,6 +84,7 @@ export const ResetListResult = Schema.Struct({
       session: P.Session,
       reset: P.ResetContext,
       target: Schema.NullOr(Target),
+      kind: Schema.NullOr(Schema.Literals(["direct", "channel", "thread"])),
     }),
   ),
   next: Schema.NullOr(P.SessionId),
@@ -628,6 +630,80 @@ export const layer = Layer.effect(
         false,
       )
     })
+    const resetKindsFor = Effect.fnUntraced(function* (
+      sessions: ReadonlyArray<P.Session>,
+    ) {
+      const kinds = new Map<
+        P.SessionId,
+        "direct" | "channel" | "thread" | null
+      >()
+      if (sessions.length === 0) return kinds
+      // Fetch the page's complete ancestry once, including foreign rows so
+      // assignment or canonical-thread discontinuities cannot be hidden.
+      // UNION deduplicates cycles; the traversal below rejects them.
+      const rows = yield* read(() =>
+        store.db.select().from(T.sessions)
+          .where(sql`${T.sessions.sessionId} IN (
+            WITH RECURSIVE ancestors(session_id) AS (
+              SELECT value FROM json_each(${canonical(sessions.map((session) => session.sessionId))})
+              UNION
+              SELECT json_extract(previous.snapshot, '$.reset.previousSessionId')
+              FROM execution_sessions previous JOIN ancestors ON previous.session_id = ancestors.session_id
+              WHERE json_extract(previous.snapshot, '$.reset.previousSessionId') IS NOT NULL
+            ) SELECT session_id FROM ancestors
+          )`),
+      )
+      const ancestors = new Map<
+        P.SessionId,
+        {
+          session: P.Session
+          reset?: typeof P.ResetContext.Type
+          nativeState?: Schema.Json
+        }
+      >()
+      for (const row of rows) {
+        const session = yield* parse(P.Session, row)
+        const snapshot = yield* parseJson(
+          Schema.Struct({
+            reset: Schema.optionalKey(P.ResetContext),
+            nativeState: Schema.optionalKey(Schema.Json),
+          }),
+          row.snapshot,
+        )
+        ancestors.set(session.sessionId, { session, ...snapshot })
+      }
+      for (const head of sessions) {
+        const visited = new Set<P.SessionId>()
+        let id = head.sessionId
+        let successor: P.Session | undefined
+        let kind: "direct" | "channel" | "thread" | null = null
+        while (true) {
+          const current = ancestors.get(id)
+          if (
+            current === undefined ||
+            visited.has(id) ||
+            current.session.machineId !== head.machineId ||
+            current.session.threadId !== head.threadId ||
+            (successor !== undefined &&
+              (!current.session.ended ||
+                current.session.successorId !== successor.sessionId))
+          )
+            return yield* new ExecutionError({ reason: "RequestConflict" })
+          visited.add(id)
+          const native = Schema.decodeUnknownOption(ImportedState)(
+            current.nativeState,
+          )
+          if (kind === null && Option.isSome(native))
+            kind = native.value.kind ?? null
+          // Validate the entire chain even after finding an observed kind.
+          if (current.reset === undefined) break
+          successor = current.session
+          id = current.reset.previousSessionId
+        }
+        kinds.set(head.sessionId, kind)
+      }
+      return kinds
+    })
     const listResets = Effect.fn("ConnectionCommands.listResets")(function* (
       machineId: P.MachineId,
       raw: typeof ResetList.Type,
@@ -667,10 +743,12 @@ export const layer = Layer.effect(
         }),
       )
       const targets = yield* targetsFor(items.map((item) => item.session))
+      const kinds = yield* resetKindsFor(items.map((item) => item.session))
       return ResetListResult.make({
         items: items.map((item) => ({
           ...item,
           target: targets.get(item.session.threadId) ?? null,
+          kind: kinds.get(item.session.sessionId) ?? null,
         })),
         next:
           rows.length > input.limit

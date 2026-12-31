@@ -233,6 +233,8 @@ export const connectionRejected = (
       return malformed(command, name)
     case "cloud-policy":
       return `chad ${command}: Cloudflare owns ${name}'s channel policy. Use /mention off or /mention on in that channel. Nothing was changed locally.`
+    case "executor-only":
+      return `chad ${command}: this executor does not manage chat connections. Change the connector's configuration. Nothing was changed locally.`
   }
 }
 
