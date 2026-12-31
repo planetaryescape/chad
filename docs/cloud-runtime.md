@@ -643,9 +643,13 @@ before the turn's active session exists. Progress posts, edits and deletes use
 the same durable transport and check the current execution gate on each call.
 A failed cloud operation never falls back to a local provider connection.
 History and thread-detail reads share this client but are not yet wired into
-every executor caller. Plugin Chat still uses local adapters. The relay refuses
-thread creation, user lookups and interaction follow-ups
-with typed Unsupported errors rather than dropping content or using a local token.
+every executor caller. In-turn plugin Chat resolves the calling session's current
+execution and admitted source on every call, including when a stream is consumed.
+Missing, stale or expired turn authority fails with a typed error; it never
+selects background authority. Background plugin Chat still uses local adapters
+and needs a separately scoped durable path before connector transfer. The relay
+refuses thread creation, user lookups and interaction follow-ups with typed
+Unsupported errors rather than dropping content or using a local token.
 
 The remaining Chat operations, executor wiring, command
 handoff, standalone connector startup and enrollment are still required before removing

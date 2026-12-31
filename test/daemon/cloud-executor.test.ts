@@ -36,6 +36,7 @@ import * as Clanka from "../../src/executor/Clanka.ts"
 import * as WireClient from "../../src/executor/WireClient.ts"
 import { Readiness } from "../../src/executor/Readiness.ts"
 import todosPlugin from "../../src/plugins/todos/index.ts"
+import sendMessagePlugin from "../../src/plugins/send-message.ts"
 import * as Todos from "../../src/plugins/todos/Todos.ts"
 import { runDaemon } from "../../src/daemon/runDaemon.ts"
 import { defaults } from "../../src/Timings.ts"
@@ -1078,6 +1079,7 @@ test("opt-in daemon runs native cloud tools without opening local authoritative 
         project: null,
         priority: 1
       });
+      console.log(await sendMessage("Cloud-backed plugin update"));
     `),
     { text: "completed fixture-machine-token fixture-owner-transport" },
   ])
@@ -1163,7 +1165,10 @@ test("opt-in daemon runs native cloud tools without opening local authoritative 
     httpClient: http,
     webSocketConstructor: NodeSocket.layerWebSocketConstructor,
     timings: defaults,
-    plugins: [{ name: "todos", plugin: todosPlugin }],
+    plugins: [
+      { name: "todos", plugin: todosPlugin },
+      { name: "send-message", plugin: sendMessagePlugin },
+    ],
   })
   for (const entry of saved) {
     if (entry.value === undefined) delete process.env[entry.name]
@@ -1190,8 +1195,18 @@ test("opt-in daemon runs native cloud tools without opening local authoritative 
     }),
   ])
   expect(cloud.tasks.map((task) => task.id)).toEqual(["cloud-only"])
-  const replies = await discord.answers(threadId, 1)
-  expect(replies).toHaveLength(1)
+  const replies = await discord.answers(threadId, 2)
+  expect(replies).toHaveLength(2)
+  expect(replies[0]?.body?.["content"]).toBe("Cloud-backed plugin update")
+  expect(
+    cloud.requests.some(
+      ({ path, body }) =>
+        path === "/api/persistence/chat/enqueue" &&
+        Schema.is(ChatOperation.Request)(body) &&
+        body.operation._tag === "post" &&
+        body.operation.markdown === "Cloud-backed plugin update",
+    ),
+  ).toBe(true)
   expect(JSON.stringify(replies)).not.toContain("fixture-machine-token")
   expect(JSON.stringify(replies)).not.toContain("fixture-owner-transport")
   expect(cloud.completions).toHaveLength(1)

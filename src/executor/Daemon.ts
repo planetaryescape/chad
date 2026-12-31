@@ -84,6 +84,7 @@ import * as CronKV from "./CronKV.ts"
 import * as Reset from "./Reset.ts"
 import * as ResetControl from "./ResetControl.ts"
 import * as RemoteChat from "./Chat.ts"
+import * as PluginChat from "./PluginChat.ts"
 
 type InteractionPorts = Effect.Success<ReturnType<typeof Commands.make>>
 type ResetHandler = NonNullable<
@@ -421,6 +422,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
   Security.register(redaction, "cloud-executor", config, secrets)
   const activeContext = yield* Layer.build(ActiveExecution.layer)
   const active = Context.get(activeContext, ActiveExecution.ActiveExecution)
+  const bindChat = yield* RemoteChat.make(config).pipe(Effect.provide(world))
   let host: Plugins.Plugins["Service"] | undefined
   let repository: Apply.Commands | undefined
   let servers: McpServers.McpServers["Service"] | undefined
@@ -564,24 +566,22 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
         })
       return { connectionId: connection.name, threadId: thread.id, actorId }
     })
-    const pluginChats: Chats.Chats["Service"] = {
-      ...connector.chats,
-      get: Effect.fnUntraced(function* (connection) {
-        const current = yield* Effect.serviceOption(
-          PublicSession.CurrentSession,
-        )
-        const target = Option.isSome(current)
-          ? sources.get(current.value.session.id)
-          : undefined
-        if (target !== undefined)
-          return yield* authorizedChat(
-            connector.chats,
-            connector.connections,
-            target.source,
-          ).pipe(Effect.orDie)
-        return yield* connector.chats.get(connection)
-      }),
-    }
+    const pluginChat = PluginChat.make({
+      bind: bindChat,
+      current: active.current,
+      target: (binding) => {
+        const source = sources.get(binding.execution.sessionId)?.source
+        return source === undefined
+          ? undefined
+          : {
+              workspaceId: connector.workspaceId,
+              connectionId: source.connection,
+              threadId: source.threadId,
+              actorId: source.actorId,
+            }
+      },
+      background: PluginTurns.chat(connector.chats, connector.connections),
+    })
     const storeLayer = (plugin: string) =>
       Layer.effectContext(
         Effect.gen(function* () {
@@ -828,11 +828,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
       },
     }).pipe(
       Effect.provide(
-        Context.add(
-          Context.merge(world, activeContext),
-          Chat.Chat,
-          PluginTurns.chat(pluginChats, connector.connections),
-        ),
+        Context.add(Context.merge(world, activeContext), Chat.Chat, pluginChat),
       ),
     )
     state.plugins = host.status
@@ -881,7 +877,6 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     }).pipe(Effect.provide(world))
   }
   const taskState = yield* Wire.taskState(config).pipe(Effect.provide(world))
-  const bindChat = yield* RemoteChat.make(config).pipe(Effect.provide(world))
   const chat: Parameters<typeof Progress.make>[0]["chat"] | undefined =
     connector === undefined
       ? undefined

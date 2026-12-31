@@ -12,11 +12,14 @@ import {
   Schema,
   Stream,
 } from "effect"
-import { Chat, ChatMarkdown, ChatThread } from "effect/chat"
+import { Chat, ChatMarkdown, ChatTest, ChatThread } from "effect/chat"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { expect } from "vitest"
+import { CurrentSession, type Turn } from "../../src/Session.ts"
 import * as Operation from "../../src/cloud-connectors/ChatOperation.ts"
+import * as ActiveExecution from "../../src/executor/ActiveExecution.ts"
+import * as PluginChat from "../../src/executor/PluginChat.ts"
 import * as Reads from "../../src/executor/Chat.ts"
 import * as Progress from "../../src/executor/Progress.ts"
 import { CloudError } from "../../src/executor/Protocol.ts"
@@ -710,4 +713,128 @@ it.effect(
       })
       expect(requests).toHaveLength(acceptedCount)
     }),
+)
+
+it.effect(
+  "plugin calls resolve the calling execution lazily and never use background authority for a missing or expired turn",
+  () =>
+    Effect.gen(function* () {
+      const active = yield* ActiveExecution.ActiveExecution
+      const background = yield* Chat.Chat
+      const provider = yield* ChatTest.ChatTest
+      const backgroundThread = yield* provider.makeThread()
+      const { bind, requests } = yield* setup((request) => ({
+        result:
+          request.operation._tag === "history"
+            ? { _tag: "history", messages: [], next: null, parent: null }
+            : {
+                _tag: "post",
+                id: "remote-message",
+                thread: ChatThread.make("discord", request.target.threadId),
+                timestamp: 1234,
+              },
+      }))
+      let hasTarget = true
+      let expired = false
+      const chat = PluginChat.make({
+        bind,
+        current: active.current,
+        target: () => (hasTarget ? target : undefined),
+        background,
+      })
+      const turn: Turn = {
+        id: execution.turnId,
+        session: {
+          id: execution.sessionId,
+          thread,
+          kind: "direct",
+          directory: "/work",
+        },
+        origin: { _tag: "Plugin", plugin: "test", label: "test" },
+        prompt: "test",
+        startedAt: DateTime.makeUnsafe(0),
+        resumed: false,
+      }
+      const current = CurrentSession.of({
+        session: turn.session,
+        turn: Effect.succeedSome(turn),
+      })
+      // Construct both kinds of call outside CurrentSession, as a plugin built at boot can.
+      const post = chat.post(thread, { markdown: "remote plugin post" })
+      const history = Stream.runCollect(
+        chat.history(thread, { direction: "backward" }),
+      )
+      const denied = {
+        _tag: "Failure",
+        failure: { reason: { _tag: "Forbidden" } },
+      }
+      expect(
+        yield* Effect.result(post).pipe(
+          Effect.provideService(CurrentSession, current),
+        ),
+      ).toMatchObject(denied)
+      yield* Effect.gen(function* () {
+        yield* active.enter({
+          execution,
+          authority: {
+            beforeAction: Effect.suspend(() =>
+              expired
+                ? Effect.fail(
+                    new CloudError({
+                      operation: "gate",
+                      reason: "WrongExecution",
+                    }),
+                  )
+                : Effect.void,
+            ),
+            checkpoint: () => Effect.void,
+            controls: Effect.succeed({ controls: [], next: null }),
+            acknowledge: () => Effect.void,
+          },
+        })
+        expect((yield* post).id).toBe("remote-message")
+        expect(yield* history).toEqual([])
+        expect(
+          yield* Effect.result(
+            chat.post(backgroundThread, { markdown: "wrong thread" }),
+          ),
+        ).toMatchObject(denied)
+        hasTarget = false
+        expect(yield* Effect.result(post)).toMatchObject(denied)
+        hasTarget = true
+        expect(
+          yield* Effect.result(post).pipe(
+            Effect.provideService(CurrentSession, {
+              ...current,
+              turn: Effect.succeedSome({ ...turn, id: "later-turn" }),
+            }),
+          ),
+        ).toMatchObject(denied)
+        expired = true
+        expect(yield* Effect.result(post)).toMatchObject(denied)
+        expect(yield* Effect.result(history)).toMatchObject(denied)
+      }).pipe(Effect.scoped, Effect.provideService(CurrentSession, current))
+      expect(
+        yield* Effect.result(post).pipe(
+          Effect.provideService(CurrentSession, current),
+        ),
+      ).toMatchObject(denied)
+      expect(requests.map((request) => request.operation._tag)).toEqual([
+        "post",
+        "history",
+      ])
+      expect(yield* provider.calls).toEqual([])
+      yield* chat.post(backgroundThread, {
+        markdown: "explicit background operation",
+      })
+      expect(
+        (yield* provider.calls).filter((call) => call.op === "post"),
+      ).toHaveLength(1)
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([
+        ActiveExecution.layer,
+        ChatTest.layer({ platform: "discord" }),
+      ]),
+    ),
 )
