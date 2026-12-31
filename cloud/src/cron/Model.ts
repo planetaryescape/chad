@@ -25,6 +25,15 @@ export const Job = Schema.Struct({
   pausedBy: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
   id: Schema.NonEmptyString,
   started: Schema.optionalKey(Schema.Struct({ turn: M.Identifier, at: Time })),
+  announcements: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        eventId: Schema.NonEmptyString,
+        thread: Schema.NonEmptyString.check(Schema.isMaxLength(2048)),
+        text: Schema.NonEmptyString,
+      }),
+    ),
+  ),
 }).check(
   Schema.makeFilter(
     (job) =>

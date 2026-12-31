@@ -45,6 +45,16 @@ export const Job = Schema.Struct({
   started: Schema.optionalKey(
     Schema.Struct({ turn: Schema.String, at: Schema.Number }),
   ),
+  /** Immutable pause events awaiting durable acceptance, independent of later job edits. */
+  announcements: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        eventId: Schema.String,
+        thread: Schema.String,
+        text: Schema.String,
+      }),
+    ),
+  ),
 })
 export type Job = typeof Job.Type
 

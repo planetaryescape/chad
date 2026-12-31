@@ -12,12 +12,10 @@ export const make = (options: {
   readonly bind: Effect.Success<ReturnType<typeof RemoteChat.make>>
   readonly current: Effect.Effect<Binding, CloudError>
   readonly target: (binding: Binding) => typeof Target.Type | undefined
-  /** Explicit legacy background authority, separate from any active turn. */
-  readonly background: ChatService
 }): ChatService => {
   const resolve = Effect.gen(function* () {
     const current = yield* Effect.serviceOption(CurrentSession)
-    if (Option.isNone(current)) return options.background
+    if (Option.isNone(current)) return yield* new ChatError.Forbidden({})
     const binding = yield* options.current
     const target = options.target(binding)
     if (target === undefined) return yield* new ChatError.Forbidden({})

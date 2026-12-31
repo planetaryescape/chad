@@ -48,7 +48,6 @@ import * as McpOAuth from "../daemon/McpOAuth.ts"
 import * as Fill from "../daemon/Fill.ts"
 import * as Plugins from "../daemon/Plugins.ts"
 import * as PluginSettings from "../daemon/PluginSettings.ts"
-import * as PluginTurns from "../daemon/PluginTurns.ts"
 import * as Loader from "../daemon/Loader.ts"
 import * as Packages from "../daemon/Packages.ts"
 import type * as Apply from "../daemon/Apply.ts"
@@ -588,7 +587,6 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
               actorId: source.actorId,
             }
       },
-      background: PluginTurns.chat(connector.chats, connector.connections),
     })
     const storeLayer = (plugin: string) =>
       Layer.effectContext(

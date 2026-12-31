@@ -8,12 +8,14 @@ import {
   Layer,
   Option,
   Result,
+  Schedule,
   Schema,
   Semaphore,
 } from "effect"
 import { Tool, Toolkit } from "effect/ai"
-import { Chat, ChatThread } from "effect/chat"
+import { ChatThread } from "effect/chat"
 import { KeyValueStore } from "effect/persistence"
+import * as Messages from "../../Messages.ts"
 import * as Plugin from "../../Plugin.ts"
 import {
   CurrentSession,
@@ -115,7 +117,12 @@ class Cron extends Context.Service<
         disable: (job) =>
           Effect.andThen(set(job), turns.cancel(Jobs.timerName(job))),
         delete: (job) =>
-          Effect.andThen(remove(job.name), turns.cancel(Jobs.timerName(job))),
+          (job.announcements?.length ?? 0) > 0
+            ? Effect.fail(Messages.cronAnnouncementsPending)
+            : Effect.andThen(
+                remove(job.name),
+                turns.cancel(Jobs.timerName(job)),
+              ),
       })
     }),
   )
@@ -537,13 +544,67 @@ const settle = Effect.fnUntraced(function* (
   if (job.cron === undefined && at !== job.at) {
     return started?.turn === turn.id ? yield* cron.set(job) : undefined
   }
+  const eventId = JSON.stringify([job.id, turn.id, "pause"])
+  if (job.announcements?.some((event) => event.eventId === eventId)) return
   const after = afterRun(job, outcome)
   if (after.job === undefined) return yield* cron.delete(job)
-  yield* save(after.job)
-  if (after.line !== undefined) {
-    const chat = yield* Chat.Chat
-    // The line reports an event, so every such pause posts it.
-    yield* chat.post(Jobs.threadOf(job), { markdown: after.line })
+  yield* save(
+    after.line === undefined
+      ? after.job
+      : {
+          ...after.job,
+          announcements: [
+            ...(job.announcements ?? []),
+            { eventId, thread: job.thread, text: after.line },
+          ],
+        },
+  )
+})
+
+/** Remote acceptance is outside the job lock. A fresh read and revision CAS preserve owner edits. */
+const handoff = Effect.fnUntraced(function* (cron: Cron["Service"]) {
+  const announcements = yield* Plugin.Announcements
+  const jobs = yield* cron.locked(cron.all)
+  for (const job of jobs) {
+    for (const event of job.announcements ?? []) {
+      yield* Effect.gen(function* () {
+        if (!(yield* cron.assigned(job))) return
+        const thread = ChatThread.fromString(event.thread)
+        if (Option.isNone(thread))
+          return yield* new Plugin.AnnouncementError({ reason: "InvalidInput" })
+        yield* announcements.publish({
+          ...event,
+          thread: thread.value,
+        })
+        yield* cron.locked(
+          Effect.gen(function* () {
+            const latest = yield* cron.get(job.name)
+            if (
+              latest === undefined ||
+              latest.id !== job.id ||
+              !(yield* cron.assigned(latest))
+            )
+              return
+            if (
+              !latest.announcements?.some(
+                (pending) => pending.eventId === event.eventId,
+              )
+            )
+              return
+            yield* cron.set({
+              ...latest,
+              announcements: latest.announcements.filter(
+                (pending) => pending.eventId !== event.eventId,
+              ),
+            })
+          }),
+        )
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Cron pause announcement remains pending", error),
+        ),
+      )
+    }
   }
 })
 
@@ -582,14 +643,24 @@ export default Plugin.make(
     Plugin.prompt(() => Effect.succeed(chunk)),
     Plugin.beforeTurn((turn) =>
       Effect.flatMap(Cron, (cron) =>
-        Effect.andThen(cron.locked(mark(cron, turn)), due(cron, turn)),
+        cron.locked(Effect.andThen(mark(cron, turn), due(cron, turn))),
       ),
     ),
     Plugin.afterTurn((ended) =>
-      Effect.flatMap(Cron, (cron) => cron.locked(settle(cron, ended))),
+      Effect.flatMap(Cron, (cron) =>
+        Effect.andThen(cron.locked(settle(cron, ended)), handoff(cron)),
+      ),
     ),
     Plugin.background(
       Effect.flatMap(Cron, (cron) => cron.locked(reconcile(cron))),
+    ),
+    Plugin.background(
+      Effect.flatMap(Cron, handoff).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Cron announcement recovery failed", error),
+        ),
+        Effect.repeat(Schedule.spaced("5 seconds")),
+      ),
     ),
   ).pipe(Layer.provide(Cron.layer)),
 )

@@ -348,6 +348,18 @@ export const layer = Layer.effect(
       })
       if ((before?.revision ?? 0) !== input.expectedRevision)
         return yield* failure("conflict")
+      const job =
+        input.job.announcements === undefined &&
+        before?.job?.announcements !== undefined
+          ? { ...input.job, announcements: before.job.announcements }
+          : input.job
+      for (const pending of before?.job?.announcements ?? []) {
+        const next = job.announcements?.find(
+          (event) => event.eventId === pending.eventId,
+        )
+        if (next !== undefined && canonical(next) !== canonical(pending))
+          return yield* failure("conflict")
+      }
       if (
         before?.job !== null &&
         before?.job !== undefined &&
@@ -389,7 +401,7 @@ export const layer = Layer.effect(
           revision: input.expectedRevision + 1,
           targetMachineId: input.targetMachineId,
           timezone: input.timezone,
-          job: input.job,
+          job,
         },
         sql`${executionAllowedSql} AND ${actorGuard(actor)} AND ${machineExists(input.targetMachineId)} AND ${assigned}`,
       )
@@ -409,6 +421,8 @@ export const layer = Layer.effect(
         (actor._tag !== "Owner" && before.targetMachineId !== actor.machineId)
       )
         return yield* failure("forbidden")
+      if ((before.job?.announcements?.length ?? 0) > 0)
+        return yield* failure("busy")
       return yield* write(
         before,
         { ...before, revision: before.revision + 1, job: null },
@@ -478,6 +492,8 @@ export const layer = Layer.effect(
         return yield* failure("conflict")
       if (before.targetMachineId === input.targetMachineId) return before
       if (before.job?.enabled) return yield* failure("busy")
+      if ((before.job?.announcements?.length ?? 0) > 0)
+        return yield* failure("busy")
       if (!before.job) return yield* failure("not_found")
       const assigned = yield* threadGuard({
         workspaceId: input.workspaceId,

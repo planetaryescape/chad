@@ -720,7 +720,6 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const active = yield* ActiveExecution.ActiveExecution
-      const background = yield* Chat.Chat
       const provider = yield* ChatTest.ChatTest
       const backgroundThread = yield* provider.makeThread()
       const { bind, requests } = yield* setup((request) => ({
@@ -740,7 +739,6 @@ it.effect(
         bind,
         current: active.current,
         target: () => (hasTarget ? target : undefined),
-        background,
       })
       const turn: Turn = {
         id: execution.turnId,
@@ -824,12 +822,19 @@ it.effect(
         "history",
       ])
       expect(yield* provider.calls).toEqual([])
-      yield* chat.post(backgroundThread, {
-        markdown: "explicit background operation",
-      })
       expect(
-        (yield* provider.calls).filter((call) => call.op === "post"),
-      ).toHaveLength(1)
+        yield* Effect.result(
+          chat.post(backgroundThread, { markdown: "unbound plugin event" }),
+        ),
+      ).toMatchObject(denied)
+      expect(
+        yield* Effect.result(
+          Stream.runCollect(
+            chat.history(backgroundThread, { direction: "backward" }),
+          ),
+        ),
+      ).toMatchObject(denied)
+      expect(yield* provider.calls).toEqual([])
     }).pipe(
       Effect.scoped,
       Effect.provide([

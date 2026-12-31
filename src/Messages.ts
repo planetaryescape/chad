@@ -9,6 +9,9 @@ import type { Format } from "./daemon/Format.ts"
 import type { LoginKind } from "./ModelText.ts"
 import type * as Repo from "./Repo.ts"
 
+export const cronAnnouncementsPending =
+  "Job has pending pause announcements. Retry after acceptance."
+
 const catalogMutation =
   "Organize catalog metadata using the freshly read catalog expectedRevision. Returns the complete catalog. Never executes work, grants permission, or changes legacy note/task content. Reconcile with catalog_get after uncertain delivery."
 export const catalogTools = {

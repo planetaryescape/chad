@@ -401,7 +401,80 @@ it("requires explicit conversation reassignment and refuses retarget while the j
         ...job("discord:source-a", "job-with#immutable-id"),
         enabled: false,
       }
-      const created = yield* store.save(owner, save(source, a))
+      const announcement = {
+        eventId: "pause-turn",
+        thread: source.thread,
+        text: "Paused nightly.",
+      }
+      const announcements = [announcement]
+      const pending = yield* store.save(
+        owner,
+        save({ ...source, announcements }, a),
+      )
+      // Older callers can edit configuration without knowing about pending handoffs.
+      const edited = yield* store.save(owner, {
+        ...save({ ...source, prompt: "owner edit" }, a),
+        expectedRevision: pending.revision,
+      })
+      expect(edited.job?.announcements).toEqual(announcements)
+      expect(edited.job?.prompt).toBe("owner edit")
+      expect(
+        (yield* store
+          .remove(owner, {
+            workspaceId,
+            name: source.name,
+            expectedRevision: edited.revision,
+          })
+          .pipe(Effect.flip)).reason,
+      ).toBe("busy")
+      expect(
+        (yield* store
+          .retarget(owner, {
+            workspaceId,
+            name: source.name,
+            expectedRevision: edited.revision,
+            targetMachineId: b,
+          })
+          .pipe(Effect.flip)).reason,
+      ).toBe("busy")
+      expect(
+        (yield* store
+          .save(owner, {
+            ...save(
+              {
+                ...source,
+                announcements: [
+                  { ...announcement, thread: "discord:source-b" },
+                ],
+              },
+              a,
+            ),
+            expectedRevision: edited.revision,
+          })
+          .pipe(Effect.flip)).reason,
+      ).toBe("conflict")
+      // Background acceptance clearing is mutable bookkeeping, not a config change.
+      const cleared = yield* store.save(
+        { _tag: "Background", machineId: a },
+        {
+          ...save({ ...source, prompt: "owner edit", announcements: [] }, a),
+          expectedRevision: edited.revision,
+        },
+      )
+      expect(cleared.job?.announcements).toEqual([])
+      expect(
+        (yield* store
+          .remove(owner, {
+            workspaceId,
+            name: source.name,
+            expectedRevision: edited.revision,
+          })
+          .pipe(Effect.flip)).reason,
+      ).toBe("conflict")
+      const created = yield* store.save(owner, {
+        ...save(source, a),
+        expectedRevision: cleared.revision,
+      })
       expect(
         (yield* store
           .retarget(owner, {
@@ -473,7 +546,7 @@ it("requires explicit conversation reassignment and refuses retarget while the j
         targetMachineId: b,
       })
       expect(moved.targetMachineId).toBe(b)
-      expect(moved.job).toEqual(source)
+      expect(moved.job).toEqual({ ...source, announcements: [] })
       const preserved = yield* state.sessions.get(sa)
       expect(preserved.sessionId).toBe(conversation.sessionId)
       expect(preserved.threadId).toBe(conversation.threadId)

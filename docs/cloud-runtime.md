@@ -647,9 +647,9 @@ every executor caller. In-turn plugin Chat resolves the calling session's curren
 execution and admitted source on every call, including when a stream is consumed.
 Missing, stale or expired turn authority fails with a typed error; it never
 selects background authority. Background plugins use `Plugin.Announcements`
-for immutable text events; raw background Chat still uses local adapters and
-must be removed from remaining callers before connector transfer. The relay
-refuses thread creation, user lookups and interaction follow-ups with typed
+for immutable text events; raw background Chat fails with Forbidden instead of
+using a local provider adapter. The relay refuses thread creation, user lookups
+and interaction follow-ups with typed
 Unsupported errors rather than dropping content or using a local token.
 
 `POST /api/persistence/notices/announce` accepts a plugin event only from its
@@ -669,6 +669,14 @@ until cloud acceptance, independently of automatic investigation settings.
 Historical receipts without a checkpoint do not replay old alerts. The local
 daemon's publisher remains synchronous and best-effort; only cloud mode provides
 immutable-event deduplication across lost acknowledgements.
+
+Cron saves each pause announcement with the disabled job before publishing it.
+Plugin activation and an independent recovery pass retry the same event ID,
+text and original destination until acceptance. Clearing an accepted checkpoint
+rereads the job and uses its revision, preserving owner edits made during the
+handoff. Pending announcements block job deletion and cross-machine retargeting;
+older clients that omit the checkpoint field preserve it. Historical paused
+jobs without checkpoints remain silent.
 
 The remaining Chat operations, executor wiring, command
 handoff, standalone connector startup and enrollment are still required before removing

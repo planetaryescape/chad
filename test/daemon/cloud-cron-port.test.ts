@@ -571,7 +571,8 @@ test("cron tools save before scheduling, reject foreign runs and removals, and b
       const listed = yield* call("cronList", {})
       expect(JSON.stringify(listed)).toContain("targetMachineId")
       const scope = yield* Effect.scope
-      for (const background of into.background) yield* background(scope)
+      for (const background of into.background)
+        yield* background(scope).pipe(Effect.forkScoped)
       expect(scheduled).toEqual([])
       cloud.faults.raceCreate = true
       expect(
