@@ -573,6 +573,11 @@ failures cross the boundary as classifications and retry hints, without causes
 or private provider details. Delivery pages use a workspace/connection/phase/ID
 index and bounded keyset cursors.
 
+An additional allowed owner's steering can use the same running attempt only
+when its control has a matching connector admission receipt for that conversation.
+An executor-created control alone grants no chat access. Reads and writes
+recheck the current actor policy, so removing an owner also removes that access.
+
 History reads return at most 20 messages in the requested direction, with an
 exclusive provider-message cursor. The connector reads one extra message to
 decide whether another page exists, and shortens pages at whole-message
@@ -615,13 +620,17 @@ the intent, prove that no send happened or allocate a replacement. Reconciliatio
 uses the same ID and arguments while the execution remains authorized.
 
 The combined machine connector runs ordinary-chat dispatch alongside ingress.
-Native turn preparation, initial attachment-message reads, file downloads and
-thread openers use execution-bound cloud reads when the cloud connector is
-configured. Turn hooks receive the cloud-fetched message and thread kind. The
-binding is explicit because these reads happen before the turn's active session exists.
-A failed cloud read never falls back to a local provider connection. History and
-thread-detail reads share this client but are not yet wired into every executor
-caller. Steering, progress and plugin Chat still use local adapters.
+Native turn preparation, initial attachment-message reads, file downloads,
+thread openers and steering attachments use execution-bound cloud operations
+when the cloud connector is configured. Turn hooks receive the cloud-fetched
+message and thread kind. The binding is explicit because initial reads happen
+before the turn's active session exists. Progress posts, edits and deletes use
+the same durable transport and check the current execution gate on each call.
+A failed cloud operation never falls back to a local provider connection.
+History and thread-detail reads share this client but are not yet wired into
+every executor caller. Plugin Chat still uses local adapters. The relay refuses
+outbound file posts, thread creation, user lookups and interaction follow-ups
+with typed Unsupported errors rather than dropping content or using a local token.
 
 The remaining Chat operations, executor wiring, command
 handoff, standalone connector startup and enrollment are still required before removing

@@ -11,9 +11,13 @@ import {
   ClientAuthentication,
   ClientPrincipal,
 } from "../src/auth/ClientCredentials.ts"
-import { connectionPolicies } from "../src/connections/schema.ts"
+import {
+  connectionPolicies,
+  connectionReceipts,
+} from "../src/connections/schema.ts"
 import {
   attempts,
+  controls,
   machines,
   requests,
   sessions,
@@ -247,6 +251,98 @@ const make = async (
     return { status: response.status, value: JSON.parse(text) as unknown }
   }
 }
+
+it("authorizes an admitted steering owner's chat only for the same running attempt and conversation", async () => {
+  await seed()
+  const db = drizzle(env.DB)
+  const call = await make()
+  const steering = {
+    _tag: "Steer",
+    text: "Check the attached file",
+    metadata: {
+      _tag: "ChatSource",
+      version: 1,
+      connection: "discord",
+      platform: "discord",
+      threadId: "provider-thread",
+      actorId: "other-allowed-actor",
+      messageId: "steering-message",
+      attachments: ["steering-message/file"],
+    },
+  }
+  const read = {
+    ...input,
+    target: { ...input.target, actorId: "other-allowed-actor" },
+    operation: { _tag: "fetchMessage", messageId: "steering-message" },
+  }
+  const get = {
+    workspaceId: input.target.workspaceId,
+    id: input.id,
+    execution: input.execution,
+  }
+  expect((await call("enqueue", read)).status).toBe(403)
+  await db.insert(controls).values({
+    sessionId: "session",
+    attemptId: "attempt",
+    operationId: "steering",
+    control: JSON.stringify(steering),
+    acknowledged: true,
+  })
+  // Executors can submit controls too; only a connector admission proves the actor.
+  expect((await call("enqueue", read)).status).toBe(403)
+  const receipt = {
+    _tag: "Steered",
+    control: {
+      operationId: "steering",
+      execution: input.execution,
+      control: steering,
+      acknowledged: false,
+    },
+  }
+  await db.insert(connectionReceipts).values({
+    requestKey: "steering",
+    input: "{}",
+    receipt: JSON.stringify(receipt),
+  })
+  expect((await call("enqueue", read)).status).toBe(200)
+  for (const change of [
+    { _tag: "Stop" },
+    { ...steering, metadata: { ...steering.metadata, version: 2 } },
+    { ...steering, metadata: { ...steering.metadata, platform: "slack" } },
+    { ...steering, metadata: { ...steering.metadata, connection: "other" } },
+    { ...steering, metadata: { ...steering.metadata, threadId: "other" } },
+    { ...steering, metadata: { ...steering.metadata, actorId: "actor" } },
+  ]) {
+    await db.update(connectionReceipts).set({
+      receipt: JSON.stringify({
+        ...receipt,
+        control: { ...receipt.control, control: change },
+      }),
+    })
+    expect((await call("get", get)).status).toBe(403)
+  }
+  await db.update(connectionReceipts).set({ receipt: JSON.stringify(receipt) })
+  await db.insert(attempts).values({
+    attemptId: "old-attempt",
+    sessionId: "session",
+    requestKey: "request",
+    turnId: "turn",
+    machineId: "desktop",
+    incarnationId: "incarnation",
+    claimOperationId: "old-claim",
+    state: "Reconciled",
+    createdAt: 0,
+  })
+  await db.update(controls).set({ attemptId: "old-attempt" })
+  expect((await call("get", get)).status).toBe(403)
+  await db.update(controls).set({ attemptId: "attempt" })
+  await db.update(connectionPolicies).set({ actorIds: '["actor"]' })
+  expect((await call("get", get)).status).toBe(403)
+  await db
+    .update(connectionPolicies)
+    .set({ actorIds: '["actor","other-allowed-actor"]' })
+  expect((await call("get", get)).status).toBe(200)
+})
 
 it("binds operations to admitted running work and reserves provider effects once across lost acknowledgements and connector replacement", async () => {
   await seed()
@@ -919,6 +1015,10 @@ it("rechecks execution, producer approval and connector tenure at SQL writes and
       .bind(...lastQuery.values)
       .all()
     expect(JSON.stringify(plan)).toContain("persistence_chat_delivery_page")
+    expect(JSON.stringify(plan)).toContain("execution_pending_control")
+    expect(JSON.stringify(plan)).toContain(
+      "sqlite_autoindex_connection_receipts_1",
+    )
     expect(JSON.stringify(plan)).not.toContain("USE TEMP B-TREE")
   }
   const reserve = {

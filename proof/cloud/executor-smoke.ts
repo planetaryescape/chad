@@ -613,8 +613,7 @@ const nativeTimers = Effect.fn("ExecutorSmoke.nativeTimers")(function* (
     environment: {},
     ...(cronMode ? { taskState } : {}),
     turn: LocalSessionLive.prepareTurn({
-      chats,
-      connections,
+      reads: () => chat,
       sources,
       timerStores: new Map([[pluginName, kv]]),
       reset: (session, marker, source) =>

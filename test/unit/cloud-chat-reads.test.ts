@@ -3,6 +3,7 @@ import { it } from "@effect/vitest"
 import {
   DateTime,
   Deferred,
+  Duration,
   Effect,
   Fiber,
   Option,
@@ -16,7 +17,8 @@ import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { expect } from "vitest"
 import * as Operation from "../../src/cloud-connectors/ChatOperation.ts"
-import * as Reads from "../../src/executor/ChatReads.ts"
+import * as Reads from "../../src/executor/Chat.ts"
+import * as Progress from "../../src/executor/Progress.ts"
 import { CloudError } from "../../src/executor/Protocol.ts"
 
 const execution = {
@@ -424,12 +426,180 @@ it.effect(
 )
 
 it.effect(
-  "transport retries retain one read intent rather than resubmitting a new operation",
+  "progress posts, edits and removes through the bound execution while preserving controls and redaction",
+  () =>
+    Effect.gen(function* () {
+      const edited = yield* Deferred.make<void>()
+      const { bind, requests } = yield* setup((request) => {
+        switch (request.operation._tag) {
+          case "post":
+            return {
+              result: { _tag: "post", id: "status", thread, timestamp: 4321 },
+            }
+          case "edit":
+            return { result: { _tag: "edit" } }
+          case "delete":
+            return { result: { _tag: "delete" } }
+          default:
+            throw new Error("unexpected read")
+        }
+      })
+      const progress = yield* Progress.make({
+        chat: (reference, source, beforeAction) => {
+          expect(reference).toEqual(execution)
+          expect(source).toMatchObject({
+            connection: "discord",
+            actorId: "owner",
+            threadId: "thread",
+          })
+          const chat = bind(reference, target, beforeAction)
+          return {
+            ...chat,
+            edit: (...args) =>
+              chat
+                .edit(...args)
+                .pipe(Effect.tap(() => Deferred.succeed(edited, undefined))),
+          }
+        },
+        sources: new Map([
+          [
+            "session",
+            {
+              canonical: "canonical",
+              source: {
+                connection: "discord",
+                platform: "discord",
+                threadId: "thread",
+                actorId: "owner",
+              },
+            },
+          ],
+        ]),
+        interval: Duration.zero,
+        scrub: (_session, text) =>
+          text.replaceAll("private-value", "[redacted]"),
+      })(
+        execution,
+        {
+          id: "turn",
+          session: { id: "session", thread, kind: "thread", directory: "." },
+          origin: { _tag: "Plugin", plugin: "test", label: "progress" },
+          prompt: "",
+          startedAt: DateTime.makeUnsafe(0),
+          resumed: false,
+        },
+        {
+          resumed: false,
+          committedThrough: -1,
+          prompt: "",
+          promptHeld: false,
+          history: [],
+          environment: null,
+          system: "",
+          usage: {
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            contextTokens: 0,
+          },
+        },
+        Effect.void,
+      )
+      yield* progress.observe({ _tag: "ScriptDelta", delta: "private-value" })
+      yield* TestClock.adjust(0)
+      yield* Deferred.await(edited)
+      yield* progress.remove
+      yield* progress.remove
+      const posted = requests.find(
+        (request) => request.operation._tag === "post",
+      )?.operation
+      const changed = requests.find(
+        (request) => request.operation._tag === "edit",
+      )?.operation
+      expect(posted?._tag).toBe("post")
+      expect(changed?._tag).toBe("edit")
+      if (posted?._tag !== "post" || changed?._tag !== "edit")
+        throw new Error("missing progress writes")
+      expect(posted.actions?.length).toBeGreaterThan(0)
+      expect(changed.actions).toEqual(posted.actions)
+      expect(changed.markdown).toContain("[redacted]")
+      expect(changed.markdown).not.toContain("private-value")
+      expect(changed.messageId).toBe("status")
+      expect(
+        requests
+          .filter((request) => request.operation._tag === "delete")
+          .map((request) => request.operation),
+      ).toEqual([{ _tag: "delete", messageId: "status" }])
+      expect(
+        requests.every(
+          (request) =>
+            request.execution.attemptId === "attempt" &&
+            request.target.actorId === "owner",
+        ),
+      ).toBe(true)
+    }).pipe(Effect.scoped),
+)
+
+it.effect(
+  "writes refuse wrong scope, expired authority and unsupported file content without creating intents",
+  () =>
+    Effect.gen(function* () {
+      const { bind, requests } = yield* setup(() => ({
+        result: { _tag: "Unknown" },
+      }))
+      const chat = bind(execution, target, Effect.void)
+      const denied = bind(
+        execution,
+        target,
+        Effect.fail(
+          new CloudError({ operation: "authority", reason: "WrongExecution" }),
+        ),
+      )
+      for (const call of [
+        chat.post(parent, { markdown: "wrong conversation" }),
+        chat.edit(parent, "message", { markdown: "wrong conversation" }),
+        chat.delete(parent, "message"),
+        denied.post(thread, { markdown: "expired" }),
+        denied.edit(thread, "message", { markdown: "expired" }),
+        denied.delete(thread, "message"),
+      ])
+        expect(yield* Effect.result(call)).toMatchObject({
+          _tag: "Failure",
+          failure: { reason: { _tag: "Forbidden" } },
+        })
+      expect(
+        yield* Effect.result(
+          chat.post(thread, {
+            markdown: "do not drop file",
+            files: [
+              {
+                name: "data",
+                contentType: "application/octet-stream",
+                content: bytes,
+              },
+            ],
+          }),
+        ),
+      ).toMatchObject({
+        _tag: "Failure",
+        failure: { reason: { _tag: "Unsupported", capability: "files" } },
+      })
+      expect(requests).toHaveLength(0)
+      expect(
+        yield* Effect.result(chat.post(thread, { markdown: "uncertain" })),
+      ).toMatchObject({ _tag: "Failure", failure: { retry: "uncertain" } })
+      expect(requests).toHaveLength(1)
+    }),
+)
+
+it.effect(
+  "transport retries retain one write intent and preserve the provider receipt rather than allocating a second send",
   () =>
     Effect.gen(function* () {
       const accepted = yield* Deferred.make<void>()
       const { bind, requests } = yield* setup((_, count) => ({
-        result: { _tag: "fetchMessage", message: message("message") },
+        result: { _tag: "post", id: "message", thread, timestamp: 1234 },
         status: count === 1 ? 503 : 200,
       }))
       const read = bind(
@@ -438,11 +608,21 @@ it.effect(
         Deferred.succeed(accepted, undefined).pipe(Effect.asVoid),
       )
       const fiber = yield* Effect.forkChild(
-        read.fetchMessage(thread, "message"),
+        read.post(thread, {
+          markdown: "  exact é📎  ",
+          replyTo: { messageId: "original" },
+        }),
       )
       yield* Deferred.await(accepted)
       yield* TestClock.adjust("100 millis")
-      expect((yield* Fiber.join(fiber)).id).toBe("message")
+      const posted = yield* Fiber.join(fiber)
+      expect(posted.id).toBe("message")
+      expect(DateTime.toEpochMillis(posted.timestamp)).toBe(1234)
+      expect(requests[0]?.operation).toMatchObject({
+        _tag: "post",
+        markdown: "  exact é📎  ",
+        replyTo: { messageId: "original" },
+      })
       expect(requests).toHaveLength(2)
       expect(requests[0]).toEqual(requests[1])
     }),

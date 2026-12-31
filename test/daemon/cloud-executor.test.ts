@@ -16,6 +16,7 @@ import {
   Effect,
   Fiber,
   Layer,
+  ManagedRuntime,
   Option,
   Redacted,
   Schema,
@@ -23,6 +24,7 @@ import {
 } from "effect"
 import { TestClock } from "effect/testing"
 import { LanguageModel, Model, Prompt, Response } from "effect/ai"
+import { Chat } from "effect/chat"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import * as NodeSocket from "@effect/platform-node/NodeSocket"
 import { expect, onTestFinished, test } from "vitest"
@@ -44,6 +46,9 @@ import * as P from "../../src/executor/Protocol.ts"
 import * as W from "../../src/executor/Wire.ts"
 import * as Operation from "../../src/executor/Operation.ts"
 import { Notice } from "../../src/cloud-connectors/Notice.ts"
+import * as ChatOperation from "../../src/cloud-connectors/ChatOperation.ts"
+import * as ChatDelivery from "../../src/cloud-connectors/ChatDelivery.ts"
+import * as Discord from "../../src/daemon/Discord.ts"
 import * as HistoryCodec from "../../src/executor/HistoryCodec.ts"
 import {
   type Authority,
@@ -104,6 +109,8 @@ const fixture = async (initiallyAvailable = true) => {
     finished = resolve
   })
   const tasks: Array<Todos.Todo> = []
+  const chatOperations = new Map<string, ChatOperation.Record>()
+  let dispatchChat: (() => Promise<void>) | undefined
   const failures: Array<unknown> = []
   const server = createServer(async (request, response) => {
     try {
@@ -290,6 +297,59 @@ const fixture = async (initiallyAvailable = true) => {
       } else if (path === "/api/execution/controls") {
         Schema.decodeUnknownSync(W.ControlsInput)(body)
         send({ controls: [], next: null })
+      } else if (path === "/api/persistence/chat/enqueue") {
+        const input = Schema.decodeUnknownSync(ChatOperation.Request)(body)
+        const record = chatOperations.get(input.id) ?? {
+          request: input,
+          phase: "Pending",
+          revision: 1,
+          reservationId: null,
+          result: null,
+        }
+        chatOperations.set(input.id, record)
+        await dispatchChat?.()
+        send(chatOperations.get(input.id))
+      } else if (path === "/api/persistence/chat/get") {
+        const input = Schema.decodeUnknownSync(ChatOperation.Get)(body)
+        send(chatOperations.get(input.id))
+      } else if (path === "/api/persistence/chat/deliveries") {
+        const input = Schema.decodeUnknownSync(
+          Schema.Struct({
+            ...ChatOperation.List.fields,
+            owner: Schema.Unknown,
+          }),
+        )(body)
+        send({
+          items: [...chatOperations.values()]
+            .filter((record) => record.phase === input.phase)
+            .slice(0, input.limit),
+          next: null,
+        })
+      } else if (path === "/api/persistence/chat/reserve") {
+        const input = Schema.decodeUnknownSync(ChatOperation.Reserve)(body)
+        const previous = chatOperations.get(input.id)
+        if (previous === undefined) throw new Error("Unknown chat operation")
+        const record: ChatOperation.Record = {
+          ...previous,
+          phase: "Reserved",
+          revision: previous.revision + 1,
+          reservationId: input.reservationId,
+        }
+        chatOperations.set(input.id, record)
+        send({ _tag: "Granted", record })
+      } else if (path === "/api/persistence/chat/complete") {
+        const input = Schema.decodeUnknownSync(ChatOperation.Complete)(body)
+        const previous = chatOperations.get(input.id)
+        if (previous === undefined) throw new Error("Unknown chat operation")
+        expect(previous.reservationId).toBe(input.reservationId)
+        const record = Schema.decodeSync(ChatOperation.Record)({
+          ...previous,
+          phase: "Succeeded",
+          revision: previous.revision + 1,
+          result: input.result,
+        })
+        chatOperations.set(input.id, record)
+        send(record)
       } else if (path === "/api/persistence/notices/record-intent") {
         const input = Schema.decodeUnknownSync(
           Schema.Struct({
@@ -473,6 +533,9 @@ const fixture = async (initiallyAvailable = true) => {
     config,
     completed,
     tasks,
+    setChatDispatcher: (dispatch: () => Promise<void>) => {
+      dispatchChat = dispatch
+    },
     holdWork: () => {
       available = false
     },
@@ -1074,6 +1137,27 @@ test("opt-in daemon runs native cloud tools without opening local authoritative 
       }),
     ),
   ).pipe(Layer.provide(FetchHttpClient.layer))
+  const connector = ManagedRuntime.make(
+    Discord.adapter({
+      name: "fixture",
+      kind: "discord",
+      token: "fixture-discord-token",
+      owners: [ownerId],
+    }).pipe(Layer.provideMerge(Chat.layer), Layer.provideMerge(http)),
+  )
+  onTestFinished(() => connector.dispose())
+  const delivery = await connector.runPromise(
+    Effect.gen(function* () {
+      const chat = yield* Chat.Chat
+      return yield* ChatDelivery.make({
+        config: cloud.config,
+        workspaceId: "workspace",
+        connections: ["fixture"],
+        chats: { get: () => Effect.succeed(chat) },
+      })
+    }),
+  )
+  cloud.setChatDispatcher(() => connector.runPromise(delivery.flush()))
   const running = runDaemon({
     chat: () => Layer.empty,
     httpClient: http,

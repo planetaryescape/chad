@@ -337,8 +337,7 @@ const fixture = Effect.fnUntraced(function* (
       ...(options.reads === undefined ? {} : { reads: options.reads }),
       runtime: () => ({ safe: false, persona: options.persona(), skills: [] }),
       progress: Progress.make({
-        chats,
-        connections,
+        chat: () => chat,
         sources,
         takeReceipt: feedback.take,
         interval: Duration.zero,

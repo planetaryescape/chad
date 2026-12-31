@@ -58,7 +58,7 @@ import * as P from "./Protocol.ts"
 import type * as W from "./Wire.ts"
 import { TurnError, type Authority } from "./TurnExecutor.ts"
 import * as Workspace from "./Workspace.ts"
-import type * as ChatReads from "./ChatReads.ts"
+import type * as RemoteChat from "./Chat.ts"
 
 const toolkit = Toolkit.merge(
   TodoTools.tools,
@@ -102,7 +102,7 @@ export const layer = (
         "connection" | "platform" | "threadId" | "actorId"
       >,
       beforeAction: Authority["beforeAction"],
-    ) => ChatReads.Reads
+    ) => RemoteChat.Reads
     readonly runtime?: () => {
       readonly safe: boolean
       readonly persona: string
@@ -115,13 +115,17 @@ export const layer = (
       beforeAction: Authority["beforeAction"],
     ) => Effect.Effect<PublicSession.Turn, P.CloudError | TurnError>
     readonly progress?: (
+      execution: P.ExecutionRef,
       turn: PublicSession.Turn,
       snapshot: P.Snapshot,
+      beforeAction: Authority["beforeAction"],
     ) => Effect.Effect<Progress, TurnError | P.CloudError, Scope.Scope>
     readonly steer?: (
+      execution: P.ExecutionRef,
       text: string,
       metadata: Schema.Json | undefined,
       directory: string,
+      beforeAction: Authority["beforeAction"],
     ) => Effect.Effect<
       {
         readonly text: string
@@ -279,7 +283,7 @@ export const layer = (
         const progress =
           turn === undefined || options.progress === undefined
             ? undefined
-            : yield* options.progress(turn, snapshot)
+            : yield* options.progress(execution, turn, snapshot, gate.check)
         let currentTurn = turn
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
@@ -722,7 +726,13 @@ export const layer = (
           ) {
             if (options.steer === undefined) return text
             yield* gate.check
-            const prepared = yield* options.steer(text, metadata, directory)
+            const prepared = yield* options.steer(
+              execution,
+              text,
+              metadata,
+              directory,
+              gate.check,
+            )
             if (prepared.message !== undefined)
               preparedSteers.set(JSON.stringify(metadata), prepared.message)
             return prepared.text

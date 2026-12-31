@@ -83,7 +83,7 @@ import * as CommandState from "./CommandState.ts"
 import * as CronKV from "./CronKV.ts"
 import * as Reset from "./Reset.ts"
 import * as ResetControl from "./ResetControl.ts"
-import * as ChatReads from "./ChatReads.ts"
+import * as RemoteChat from "./Chat.ts"
 
 type InteractionPorts = Effect.Success<ReturnType<typeof Commands.make>>
 type ResetHandler = NonNullable<
@@ -881,12 +881,12 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     }).pipe(Effect.provide(world))
   }
   const taskState = yield* Wire.taskState(config).pipe(Effect.provide(world))
-  const bindReads = yield* ChatReads.make(config).pipe(Effect.provide(world))
-  const reads: Parameters<typeof Native.layer>[1]["reads"] =
+  const bindChat = yield* RemoteChat.make(config).pipe(Effect.provide(world))
+  const chat: Parameters<typeof Progress.make>[0]["chat"] | undefined =
     connector === undefined
       ? undefined
       : (execution, source, beforeAction) =>
-          bindReads(
+          bindChat(
             execution,
             {
               workspaceId: connector.workspaceId,
@@ -913,13 +913,12 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
       skills: repository?.skills() ?? skills,
     }),
     target: (execution) => sources.get(execution.sessionId)?.source,
-    ...(connector === undefined || reads === undefined
+    ...(connector === undefined || chat === undefined
       ? {}
       : {
-          reads,
+          reads: chat,
           progress: Progress.make({
-            chats: connector.chats,
-            connections: connector.connections,
+            chat,
             sources,
             takeReceipt: connector.feedback.take,
             interval: inputs.timings.statusEditInterval,
@@ -929,16 +928,15 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
                 redaction.scrub("cloud-executor", text),
               ),
           }),
-          steer: (text, metadata, directory) =>
+          steer: (execution, text, metadata, directory, beforeAction) =>
             readSteer(
-              connector.chats,
-              connector.connections,
+              (source) => chat(execution, source, beforeAction),
               directory,
               text,
               metadata,
             ).pipe(Effect.provide(world)),
           turn: LocalSessionLive.prepareTurn({
-            reads,
+            reads: chat,
             sources,
             timerStores,
             reset: (turn, marker, source) =>

@@ -5,7 +5,8 @@ import type { Connection } from "../Connections.ts"
 import type * as PublicSession from "../Session.ts"
 import * as Connector from "../cloud-connectors/Client.ts"
 import * as Attachments from "../daemon/Attachments.ts"
-import type { Chats } from "../daemon/Chats.ts"
+import type { Chats, ChatService } from "../daemon/Chats.ts"
+import * as Format from "../daemon/Format.ts"
 import * as Post from "../daemon/Post.ts"
 import * as Clanka from "./Clanka.ts"
 import * as Native from "./Native.ts"
@@ -172,8 +173,7 @@ export const authorizedChat = Effect.fnUntraced(function* (
 })
 
 export const readSteer = Effect.fnUntraced(function* (
-  chats: Chats["Service"],
-  connections: () => ReadonlyArray<Connection>,
+  chatFor: (source: typeof Connector.ChatSource.Type) => ChatService,
   directory: string,
   text: string,
   metadata: Schema.Json | undefined,
@@ -182,7 +182,7 @@ export const readSteer = Effect.fnUntraced(function* (
   const source = yield* Schema.decodeUnknownEffect(Connector.ChatSource)(
     metadata,
   ).pipe(Effect.mapError(() => new TurnError({ reason: "InvalidHistory" })))
-  const chat = yield* authorizedChat(chats, connections, source)
+  const chat = chatFor(source)
   const thread = ChatThread.make(source.platform, source.threadId)
   const fetched = yield* chat
     .fetchMessage(thread, source.messageId)
@@ -192,7 +192,7 @@ export const readSteer = Effect.fnUntraced(function* (
   const message = { ...fetched, text }
   const read = yield* Attachments.read({
     chat,
-    format: yield* chats.format(source.connection),
+    format: Format.discord,
     message,
     attachments: source.attachments,
     directory,

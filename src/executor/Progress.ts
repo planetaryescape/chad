@@ -2,14 +2,15 @@ import type * as AgentOutput from "clanka/AgentOutput"
 import { DateTime, Duration, Effect, Option, Schema } from "effect"
 import type * as PublicSession from "../Session.ts"
 import * as Messages from "../Messages.ts"
-import type { Chats } from "../daemon/Chats.ts"
-import type { Connection } from "../Connections.ts"
+import type { ChatService } from "../daemon/Chats.ts"
+import * as Format from "../daemon/Format.ts"
 import * as StatusMessage from "../daemon/StatusMessage.ts"
-import { authorizedChat, type TimerTarget } from "./LocalSessionLive.ts"
+import type { TimerTarget } from "./LocalSessionLive.ts"
 import { ChatSource } from "../cloud-connectors/Client.ts"
 import type * as P from "./Protocol.ts"
 import type { Feedback } from "./ReceiptFeedback.ts"
 import { TurnError } from "./TurnExecutor.ts"
+import type { Authority } from "./TurnExecutor.ts"
 
 export interface Progress {
   readonly observe: (part: AgentOutput.Output) => Effect.Effect<void>
@@ -17,34 +18,36 @@ export interface Progress {
 }
 
 export const make = (options: {
-  readonly chats: Chats["Service"]
-  readonly connections: () => ReadonlyArray<Connection>
+  readonly chat: (
+    execution: P.ExecutionRef,
+    source: (typeof TimerTarget.Type)["source"],
+    beforeAction: Authority["beforeAction"],
+  ) => ChatService
   readonly sources: ReadonlyMap<string, typeof TimerTarget.Type>
   readonly interval: Duration.Duration
   readonly scrub: (sessionId: string, text: string) => string
   readonly takeReceipt?: Feedback["take"]
 }) =>
-  Effect.fnUntraced(function* (turn: PublicSession.Turn, snapshot: P.Snapshot) {
+  Effect.fnUntraced(function* (
+    execution: P.ExecutionRef,
+    turn: PublicSession.Turn,
+    snapshot: P.Snapshot,
+    beforeAction: Authority["beforeAction"],
+  ) {
     const parsed = Schema.decodeUnknownOption(ChatSource)(snapshot.metadata)
     const source =
       options.sources.get(turn.session.id)?.source ??
       Option.getOrUndefined(parsed)
     if (source === undefined)
       return yield* new TurnError({ reason: "InvalidHistory" })
-    const chat = yield* authorizedChat(
-      options.chats,
-      options.connections,
-      source,
-    )
-    yield* options.chats.ready(source.connection)
-    const format = yield* options.chats.format(source.connection)
+    const chat = options.chat(execution, source, beforeAction)
     const stored = Option.isSome(parsed)
       ? yield* options.takeReceipt?.(parsed.value.messageId) ?? Effect.undefined
       : undefined
     const status = yield* StatusMessage.open({
       chat,
       thread: turn.session.thread,
-      format,
+      format: Format.discord,
       at: DateTime.toEpochMillis(turn.startedAt),
       stored,
       interval: options.interval,

@@ -56,7 +56,6 @@ import { defaults } from "../../src/Timings.ts"
 import * as Attachments from "../../src/daemon/Attachments.ts"
 import type { Chats } from "../../src/daemon/Chats.ts"
 import { Chats as ChatsService } from "../../src/daemon/Chats.ts"
-import type { Connection } from "../../src/Connections.ts"
 
 test("the native cloud entry prepares the real local executor and Clanka with an injected model, restores history, and never opens SQLite", async () => {
   const directory = mkdtempSync(join(tmpdir(), "chad-native-entry-"))
@@ -120,13 +119,6 @@ test("the native cloud entry prepares the real local executor and Clanka with an
           ready: () => Effect.void,
           connected: Effect.void,
         }
-        const connections = (): ReadonlyArray<Connection> => [
-          {
-            name: "discord",
-            kind: "discord",
-            owners: ["owner"],
-          },
-        ]
         const source = Connector.ChatSource.make({
           version: 1,
           connection: "discord",
@@ -398,10 +390,21 @@ test("the native cloud entry prepares the real local executor and Clanka with an
             safe: false,
             workspaceEnabled: false,
             redaction,
-            steer: (text, metadata, directory) =>
+            steer: (execution, text, metadata, directory, beforeAction) =>
               Daemon.readSteer(
-                chats,
-                connections,
+                (source) => ({
+                  ...chat,
+                  fetchMessage: (thread, id) =>
+                    beforeAction.pipe(
+                      Effect.orDie,
+                      Effect.andThen(() => {
+                        expect(execution.attemptId).toBe("attempt")
+                        expect(source.messageId).toBe(steering.message.id)
+                        return chat.fetchMessage(thread, id)
+                      }),
+                    ),
+                  download: () => Stream.succeed(new Uint8Array([40, 50, 60])),
+                }),
                 directory,
                 text,
                 metadata,
@@ -533,7 +536,7 @@ test("the native cloud entry prepares the real local executor and Clanka with an
               Attachments.inboxName(steering.message.id, "steer.png"),
             ),
           ),
-        ).toEqual(Buffer.from([4, 5, 6]))
+        ).toEqual(Buffer.from([40, 50, 60]))
         expect(
           existsSync(
             join(

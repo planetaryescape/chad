@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto"
-import { Duration, Effect, Match, Option, Schema, Stream } from "effect"
+import {
+  DateTime,
+  Duration,
+  Effect,
+  Match,
+  Option,
+  Schema,
+  Stream,
+} from "effect"
 import { ChatError, ChatMessage, type ChatThread } from "effect/chat"
 import * as Operation from "../cloud-connectors/ChatOperation.ts"
 import type { ChatService } from "../daemon/Chats.ts"
@@ -8,20 +16,20 @@ import * as ChatOperations from "./ChatOperations.ts"
 import type { Config } from "./Config.ts"
 import type { CloudError, ExecutionRef } from "./Protocol.ts"
 
+/** Read operations needed before the native turn session exists. */
 export type Reads = Pick<
   ChatService,
   "fetchMessage" | "getThread" | "opener" | "history" | "download"
 >
-type Read = Extract<Operation.Operation, { readonly _tag: keyof Reads }>
 const Message = Schema.Struct({
   ...ChatMessage.ChatMessage.fields,
   timestamp: Schema.DateTimeUtcFromMillis,
 })
 
-const error = (op: keyof Reads, reason: ChatError.ChatErrorReason) =>
+const error = (op: string, reason: ChatError.ChatErrorReason) =>
   new ChatError.ChatError({ platform: "discord", op, reason })
 
-const cloudError = (op: keyof Reads, failure: CloudError) =>
+const cloudError = (op: string, failure: CloudError) =>
   error(
     op,
     Match.value(failure.reason).pipe(
@@ -43,7 +51,7 @@ const cloudError = (op: keyof Reads, failure: CloudError) =>
   )
 
 const providerError = (
-  op: keyof Reads,
+  op: Operation.Operation["_tag"],
   failure: typeof Operation.Failure.Type,
 ) => {
   if (failure.retry === "uncertain")
@@ -63,9 +71,10 @@ const providerError = (
               : { retryAfter: Duration.millis(failure.retryAfterMs) },
           ),
       ),
-      Match.when(
-        "Unsupported",
-        () => new ChatError.Unsupported({ capability: op }),
+      Match.when("Unsupported", () =>
+        op === "post"
+          ? new ChatError.Unknown({ detail: "provider_operation_unsupported" })
+          : new ChatError.Unsupported({ capability: op }),
       ),
       Match.when(
         "Transport",
@@ -91,8 +100,8 @@ const providerError = (
   )
 }
 
-/** Captures transports once; binding is explicit and also works before a turn session exists. */
-export const make = Effect.fn("CloudExecutor.ChatReads.make")(function* (
+/** Captures durable transports; unsupported operations never fall back to a local provider. */
+export const make = Effect.fn("CloudExecutor.Chat.make")(function* (
   config: Config,
 ) {
   const run = yield* ChatOperations.make(config)
@@ -101,10 +110,10 @@ export const make = Effect.fn("CloudExecutor.ChatReads.make")(function* (
     execution: ExecutionRef,
     target: typeof Operation.Target.Type,
     beforeAction: Effect.Effect<void, CloudError>,
-  ): Reads => {
-    const submit = Effect.fn("CloudExecutor.ChatReads.submit")(function* (
+  ): ChatService => {
+    const submit = Effect.fn("CloudExecutor.Chat.submit")(function* (
       thread: ChatThread.ChatThread,
-      operation: Read,
+      operation: Operation.Operation,
     ) {
       const op = operation._tag
       yield* beforeAction.pipe(
@@ -147,15 +156,87 @@ export const make = Effect.fn("CloudExecutor.ChatReads.make")(function* (
       )
       return { id, value }
     })
-    const invalid = (op: keyof Reads) =>
-      error(op, new ChatError.InvalidResponse({}))
+    const invalid = (op: string) => error(op, new ChatError.InvalidResponse({}))
     const message = (op: keyof Reads, value: typeof Message.Encoded) =>
       Schema.decodeEffect(Message)(value).pipe(
         Effect.mapError(() => invalid(op)),
       )
 
+    const unsupported = (op: string, capability: ChatError.Capability) =>
+      Effect.fail(error(op, new ChatError.Unsupported({ capability })))
+
     return {
-      fetchMessage: Effect.fn("CloudExecutor.ChatReads.fetchMessage")(
+      post: Effect.fn("CloudExecutor.Chat.post")(function* (thread, content) {
+        if ((content.files?.length ?? 0) > 0)
+          return yield* unsupported("post", "files")
+        const { value } = yield* submit(thread, {
+          _tag: "post",
+          markdown: content.markdown,
+          ...(content.actions === undefined
+            ? {}
+            : { actions: content.actions }),
+          ...(content.replyTo === undefined
+            ? {}
+            : { replyTo: content.replyTo }),
+        })
+        if (value._tag !== "post") return yield* invalid("post")
+        return {
+          id: value.id,
+          thread: value.thread,
+          timestamp: DateTime.makeUnsafe(value.timestamp),
+        }
+      }),
+      edit: Effect.fn("CloudExecutor.Chat.edit")(
+        function* (thread, messageId, content) {
+          const { value } = yield* submit(thread, {
+            _tag: "edit",
+            messageId,
+            markdown: content.markdown,
+            ...(content.actions === undefined
+              ? {}
+              : { actions: content.actions }),
+          })
+          if (value._tag !== "edit") return yield* invalid("edit")
+        },
+      ),
+      delete: Effect.fn("CloudExecutor.Chat.delete")(
+        function* (thread, messageId) {
+          const { value } = yield* submit(thread, { _tag: "delete", messageId })
+          if (value._tag !== "delete") return yield* invalid("delete")
+        },
+      ),
+      // These are relay limits, deliberately narrower than the provider's capabilities.
+      descriptor: (platform) =>
+        platform !== "discord"
+          ? Effect.fail(error("descriptor", new ChatError.NoAdapter({})))
+          : Effect.succeed({
+              platform,
+              capabilities: new Set([
+                "edit",
+                "delete",
+                "fetchMessage",
+                "history",
+                "download",
+                "replyTo",
+                "getThread",
+                "opener",
+                "buttons",
+                "selects",
+              ] as const),
+              measure: (markdown: string) => markdown.length,
+              limits: {
+                messageLength: 2000,
+                filesPerMessage: 0,
+                uploadBytes: 0,
+                minWriteInterval: Duration.millis(1500),
+                actionsPerMessage: 25,
+                actionDataLength: 100,
+              },
+            }),
+      startThread: () => unsupported("startThread", "startThread"),
+      getUser: () => unsupported("getUser", "getUser"),
+      followUp: () => unsupported("followUp", "commands"),
+      fetchMessage: Effect.fn("CloudExecutor.Chat.fetchMessage")(
         function* (thread, messageId) {
           const { value } = yield* submit(thread, {
             _tag: "fetchMessage",
@@ -166,22 +247,20 @@ export const make = Effect.fn("CloudExecutor.ChatReads.make")(function* (
           return yield* message("fetchMessage", value.message)
         },
       ),
-      getThread: Effect.fn("CloudExecutor.ChatReads.getThread")(
-        function* (thread) {
-          const { value } = yield* submit(thread, { _tag: "getThread" })
-          if (value._tag !== "getThread") return yield* invalid("getThread")
-          return {
-            ...value.info,
-            createdAt:
-              value.info.createdAt === undefined
-                ? undefined
-                : yield* Schema.decodeEffect(Schema.DateTimeUtcFromMillis)(
-                    value.info.createdAt,
-                  ).pipe(Effect.mapError(() => invalid("getThread"))),
-          }
-        },
-      ),
-      opener: Effect.fn("CloudExecutor.ChatReads.opener")(function* (thread) {
+      getThread: Effect.fn("CloudExecutor.Chat.getThread")(function* (thread) {
+        const { value } = yield* submit(thread, { _tag: "getThread" })
+        if (value._tag !== "getThread") return yield* invalid("getThread")
+        return {
+          ...value.info,
+          createdAt:
+            value.info.createdAt === undefined
+              ? undefined
+              : yield* Schema.decodeEffect(Schema.DateTimeUtcFromMillis)(
+                  value.info.createdAt,
+                ).pipe(Effect.mapError(() => invalid("getThread"))),
+        }
+      }),
+      opener: Effect.fn("CloudExecutor.Chat.opener")(function* (thread) {
         const { value } = yield* submit(thread, { _tag: "opener" })
         if (value._tag !== "opener") return yield* invalid("opener")
         return value.message === null

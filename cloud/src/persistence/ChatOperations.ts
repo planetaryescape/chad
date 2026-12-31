@@ -3,9 +3,18 @@ import { drizzle } from "drizzle-orm/d1"
 import { Context, Effect, Layer, Match, Schema } from "effect"
 import { ChatMessage, ChatThread, ChatUi } from "effect/chat"
 import { canonicalJson } from "../../../src/shared/HistoryCodec.ts"
-import { connectionPolicies } from "../connections/schema.ts"
+import {
+  connectionPolicies,
+  connectionReceipts,
+} from "../connections/schema.ts"
 import { ExecutionRef } from "../execution/Protocol.ts"
-import { attempts, machines, requests, sessions } from "../execution/Tables.ts"
+import {
+  attempts,
+  controls,
+  machines,
+  requests,
+  sessions,
+} from "../execution/Tables.ts"
 import { D1Binding } from "../storage/D1.ts"
 import { ChatMediaStorage, Media, maxBytes } from "./ChatMediaStorage.ts"
 import { ConnectionOwner, ownedBy } from "./ConnectionStore.ts"
@@ -268,8 +277,8 @@ const matches = (request: Request, result: Result) => {
   )
 }
 
-// The request row and timer mapping are written by admitted intake, not the
-// executor. Never treat an executor-supplied target as proof of a conversation.
+// Request rows, timer mappings and connection receipts prove admitted intake.
+// A control alone does not: executors can also submit those themselves.
 const permitted = (request: SQL) => {
   const field = (path: string) => sql`json_extract(${request}, ${path})`
   const workspaceId = field("$.target.workspaceId")
@@ -309,6 +318,19 @@ const permitted = (request: SQL) => {
           AND json_extract(${requests.payload}, '$.metadata.connection') = ${connectionId}
           AND json_extract(${requests.payload}, '$.metadata.threadId') = ${threadId}
           AND json_extract(${requests.payload}, '$.metadata.actorId') = ${actorId})
+        OR EXISTS (SELECT 1 FROM ${controls}
+          JOIN ${connectionReceipts} ON ${connectionReceipts.requestKey} = ${controls.operationId}
+          WHERE ${controls.attemptId} = ${attempts.attemptId}
+            AND ${controls.sessionId} = ${attempts.sessionId}
+            AND json_extract(${connectionReceipts.receipt}, '$._tag') = 'Steered'
+            AND json_extract(${connectionReceipts.receipt}, '$.control.execution.attemptId') = ${attempts.attemptId}
+            AND json_extract(${connectionReceipts.receipt}, '$.control.control._tag') = 'Steer'
+            AND json_extract(${connectionReceipts.receipt}, '$.control.control.metadata._tag') = 'ChatSource'
+            AND json_extract(${connectionReceipts.receipt}, '$.control.control.metadata.version') = 1
+            AND json_extract(${connectionReceipts.receipt}, '$.control.control.metadata.platform') = 'discord'
+            AND json_extract(${connectionReceipts.receipt}, '$.control.control.metadata.connection') = ${connectionId}
+            AND json_extract(${connectionReceipts.receipt}, '$.control.control.metadata.threadId') = ${threadId}
+            AND json_extract(${connectionReceipts.receipt}, '$.control.control.metadata.actorId') = ${actorId})
         OR (json_extract(${requests.payload}, '$._tag') = 'Plugin'
           AND json_extract(${connectionRecords.resume}, '$.content.target.actorId') = ${actorId})))`
 }
