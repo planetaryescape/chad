@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from "drizzle-orm"
+import { and, eq, gt, sql, type SQL } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { Clock, Context, Effect, Layer, Schema } from "effect"
 import { connectionPolicies } from "../connections/schema.ts"
@@ -24,7 +24,13 @@ const isProducer = Schema.is(Producer)
 // Reuse this predicate at the write, so removing approval cannot race a
 // previously authorized intent into storage. Connector ownership alone retains
 // the existing combined-runtime permission until that connection is moved.
-const producerAllowed = (producer: Producer, connectionId: string) => sql`
+export const producerAllowed = (
+  producer: {
+    readonly workspaceId: string | SQL
+    readonly machineId: string | SQL
+  },
+  connectionId: string | SQL,
+) => sql`
   EXISTS (SELECT 1 FROM ${machines}
     WHERE ${machines.machineId} = ${producer.machineId} AND ${machines.revoked} = 0)
   AND EXISTS (SELECT 1 FROM ${connectionOwners}

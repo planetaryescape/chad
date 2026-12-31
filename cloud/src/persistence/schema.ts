@@ -197,3 +197,28 @@ export const noticeRecords = sqliteTable(
     ),
   ],
 )
+
+export const chatOperations = sqliteTable(
+  "persistence_chat_operations",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    id: text("id").notNull(),
+    connectionId: text("connection_id").notNull(),
+    phase: text("phase").notNull(),
+    revision: integer("revision").notNull(),
+    request: text("request").notNull(),
+    reservationId: text("reservation_id"),
+    connectorId: text("connector_id"),
+    ownershipGeneration: integer("ownership_generation"),
+    result: text("result"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.id] }),
+    index("persistence_chat_delivery_page").on(
+      table.workspaceId,
+      table.connectionId,
+      table.phase,
+      table.id,
+    ),
+  ],
+)

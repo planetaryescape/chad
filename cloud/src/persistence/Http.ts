@@ -12,6 +12,8 @@ import * as Archives from "./ImportArchive.ts"
 import * as M from "./Model.ts"
 import * as Plugins from "./PluginStore.ts"
 import * as Notices from "./Notices.ts"
+import * as Chat from "./ChatOperations.ts"
+import type { ExecutionRef } from "../execution/Protocol.ts"
 
 type Failure = AuthenticationError | InputError | M.PersistenceError
 type Route = (
@@ -109,6 +111,21 @@ const noticeActor = (
   return connectionOwner(principal, actor, connectionId)
 }
 
+const chatProducer = (principal: AccessPrincipal, execution: ExecutionRef) => {
+  if (principal._tag === "Owner") return Effect.void
+  if (principal._tag === "Client")
+    return requireCapability(principal, {
+      _tag: "Executor",
+      machineId: execution.machine.machineId,
+    })
+  if (
+    principal._tag === "Machine" &&
+    principal.machineId === execution.machine.machineId
+  )
+    return Effect.void
+  return Effect.fail(new AuthenticationError({ reason: "forbidden" }))
+}
+
 const ConnectionGet = Schema.Struct({
   owner: Connections.ConnectionOwner,
   ...Connections.Address.fields,
@@ -160,6 +177,7 @@ export const makePersistenceHandler = Effect.gen(function* () {
   const connections = yield* Connections.ConnectionStore
   const archives = yield* Archives.ImportArchive
   const notices = yield* Notices.Notices
+  const chat = yield* Chat.ChatOperations
 
   const command =
     <A, B>(
@@ -182,6 +200,46 @@ export const makePersistenceHandler = Effect.gen(function* () {
       )
 
   const routes: Readonly<Record<string, Route>> = {
+    "/api/persistence/chat/enqueue": command(Chat.Request, (input, principal) =>
+      chatProducer(principal, input.execution).pipe(
+        Effect.andThen(chat.enqueue(input.execution.machine.machineId, input)),
+      ),
+    ),
+    "/api/persistence/chat/get": command(Chat.Get, (input, principal) =>
+      chatProducer(principal, input.execution).pipe(
+        Effect.andThen(chat.get(input.execution.machine.machineId, input)),
+      ),
+    ),
+    "/api/persistence/chat/deliveries": command(
+      Schema.Struct({
+        owner: Connections.ConnectionOwner,
+        ...Chat.List.fields,
+      }),
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner, input.connectionId).pipe(
+          Effect.andThen(chat.deliveries(owner, input)),
+        ),
+    ),
+    "/api/persistence/chat/reserve": command(
+      Schema.Struct({
+        owner: Connections.ConnectionOwner,
+        ...Chat.Reserve.fields,
+      }),
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner, input.connectionId).pipe(
+          Effect.andThen(chat.reserve(owner, input)),
+        ),
+    ),
+    "/api/persistence/chat/complete": command(
+      Schema.Struct({
+        owner: Connections.ConnectionOwner,
+        ...Chat.Complete.fields,
+      }),
+      ({ owner, ...input }, principal) =>
+        connectionOwner(principal, owner, input.connectionId).pipe(
+          Effect.andThen(chat.complete(owner, input)),
+        ),
+    ),
     "/api/persistence/plugins/begin": command(
       Plugins.Begin,
       (input, principal) =>

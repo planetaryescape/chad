@@ -1,0 +1,459 @@
+import {
+  DateTime,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Redacted,
+  Schema,
+} from "effect"
+import { Chat, ChatError, ChatTest } from "effect/chat"
+import { HttpClient, HttpClientResponse } from "effect/http"
+import { expect, test } from "vitest"
+import * as Delivery from "../../src/cloud-connectors/ChatDelivery.ts"
+import * as Operation from "../../src/cloud-connectors/ChatOperation.ts"
+
+const pending = (
+  id: string,
+  operation: Operation.Operation,
+  threadId = "channel",
+): Operation.Record => ({
+  request: {
+    version: 1,
+    id,
+    execution: {
+      sessionId: "session",
+      requestKey: "request",
+      turnId: "turn",
+      attemptId: "attempt",
+      machine: { machineId: "desktop", incarnationId: "incarnation" },
+    },
+    target: {
+      workspaceId: "workspace",
+      connectionId: "discord",
+      threadId,
+      actorId: "owner",
+    },
+    operation,
+  },
+  phase: "Pending",
+  revision: 1,
+  reservationId: null,
+  result: null,
+})
+
+const cloud = (initial: ReadonlyArray<Operation.Record>) => {
+  const rows = new Map(initial.map((row) => [row.request.id, row]))
+  const completions: Array<typeof Operation.Complete.Type> = []
+  const reservations: Array<typeof Operation.Reserve.Type> = []
+  const lists: Array<typeof Operation.List.Type> = []
+  const unavailable = new Set<string>()
+  let loseCompletion = false
+  let includeReserved = false
+  let loseReservation = false
+  const http = HttpClient.make((request, url) =>
+    Effect.gen(function* () {
+      expect(request.headers.authorization).toBe("Bearer connector-fixture")
+      expect(request.headers["x-chad-client-id"]).toBe("hetzner-client")
+      expect(request.headers["x-chad-machine-id"]).toBeUndefined()
+      if (request.body._tag !== "Uint8Array")
+        throw new Error("Expected JSON body")
+      const input: unknown = JSON.parse(
+        new TextDecoder().decode(request.body.body),
+      )
+      expect(
+        (yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ owner: Schema.Unknown }),
+        )(input)).owner,
+      ).toEqual({
+        workspaceId: "workspace",
+        connectorId: "hetzner",
+        ownershipGeneration: 4,
+      })
+      const respond = (body: unknown, status = 200) =>
+        HttpClientResponse.fromWeb(request, Response.json(body, { status }))
+      switch (url.pathname) {
+        case "/api/persistence/chat/deliveries": {
+          const body = yield* Schema.decodeUnknownEffect(Operation.List)(input)
+          lists.push(body)
+          expect(body.phase).toBe("Pending")
+          expect(body.workspaceId).toBe("workspace")
+          expect(body.connectionId).toBe("discord")
+          const items = [...rows.values()]
+            .filter(
+              (row) =>
+                row.phase === "Pending" ||
+                (includeReserved && row.phase === "Reserved"),
+            )
+            .filter(
+              (row) => body.after === undefined || row.request.id > body.after,
+            )
+            .sort((a, b) => a.request.id.localeCompare(b.request.id))
+          // Force the consumer across a page boundary even for a small fixture.
+          const page = items.slice(0, 2)
+          return respond({
+            items: page,
+            next: items.length > 2 ? page.at(-1)?.request.id : null,
+          })
+        }
+        case "/api/persistence/chat/reserve": {
+          const body = yield* Schema.decodeUnknownEffect(Operation.Reserve)(
+            input,
+          )
+          reservations.push(body)
+          const row = rows.get(body.id)
+          if (row === undefined) throw new Error("Missing operation")
+          if (unavailable.has(body.id) || row.phase !== "Pending")
+            return respond({ _tag: "Unavailable", record: row })
+          expect(body.expectedRevision).toBe(row.revision)
+          const reserved: Operation.Record = {
+            ...row,
+            phase: "Reserved",
+            revision: row.revision + 1,
+            reservationId: body.reservationId,
+          }
+          rows.set(body.id, reserved)
+          if (loseReservation) {
+            loseReservation = false
+            return respond({}, 503)
+          }
+          return respond({ _tag: "Granted", record: reserved })
+        }
+        case "/api/persistence/chat/complete": {
+          const body = yield* Schema.decodeUnknownEffect(Operation.Complete)(
+            input,
+          )
+          completions.push(body)
+          const row = rows.get(body.id)
+          if (row === undefined) throw new Error("Missing operation")
+          expect(body.reservationId).toBe(row.reservationId)
+          let phase: Operation.Record["phase"] = "Succeeded"
+          if (body.result._tag === "Unknown") phase = "Unknown"
+          if (body.result._tag === "Failed") phase = "Failed"
+          const completed: Operation.Record = {
+            ...row,
+            phase,
+            revision: row.revision + 1,
+            result: body.result,
+          }
+          rows.set(body.id, completed)
+          if (loseCompletion) {
+            loseCompletion = false
+            return respond({ error: "private provider detail" }, 503)
+          }
+          return respond(completed)
+        }
+        default:
+          throw new Error("Unexpected endpoint")
+      }
+    }).pipe(Effect.orDie),
+  )
+  return {
+    rows,
+    completions,
+    reservations,
+    lists,
+    unavailable,
+    http,
+    loseCompletion: () => {
+      loseCompletion = true
+    },
+    loseReservation: () => {
+      loseReservation = true
+    },
+    includeReserved: () => {
+      includeReserved = true
+    },
+  }
+}
+
+const make = (chat: Chat.Chat["Service"]) =>
+  Delivery.make({
+    config: {
+      url: "https://cloud.invalid",
+      connectorId: "hetzner",
+      clientId: "hetzner-client",
+      token: Redacted.make("connector-fixture"),
+      ownershipGeneration: 4,
+    },
+    workspaceId: "workspace",
+    connections: ["discord"],
+    chats: {
+      get: (connection) => {
+        expect(connection).toBe("discord")
+        return Effect.succeed(chat)
+      },
+    },
+  })
+
+test("native chat operations reserve before dispatch, project dates, and retry only lost completion acknowledgements", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const chat = yield* Chat.Chat
+      const fake = yield* ChatTest.ChatTest
+      const thread = yield* fake.makeThread()
+      const original = yield* chat.post(thread, { markdown: "original" })
+      const state = cloud([
+        pending(
+          "a-post",
+          {
+            _tag: "post",
+            markdown: "new",
+            replyTo: { messageId: original.id },
+            actions: [{ _tag: "Button", id: "new-action", label: "New" }],
+          },
+          thread.id,
+        ),
+        pending(
+          "b-edit",
+          {
+            _tag: "edit",
+            messageId: original.id,
+            markdown: "edited",
+            actions: [{ _tag: "Button", id: "edit-action", label: "Edited" }],
+          },
+          thread.id,
+        ),
+        pending(
+          "c-fetch",
+          { _tag: "fetchMessage", messageId: original.id },
+          thread.id,
+        ),
+        pending("d-thread", { _tag: "getThread" }, thread.id),
+        pending(
+          "e-delete",
+          { _tag: "delete", messageId: original.id },
+          thread.id,
+        ),
+      ])
+      const native = Chat.Chat.of({
+        ...chat,
+        post: Effect.fnUntraced(function* (address, content) {
+          expect(state.rows.get("a-post")?.phase).toBe("Reserved")
+          expect(content.actions).toEqual([
+            { _tag: "Button", id: "new-action", label: "New" },
+          ])
+          return yield* chat.post(address, content)
+        }),
+        edit: Effect.fnUntraced(function* (address, messageId, content) {
+          expect(state.rows.get("b-edit")?.phase).toBe("Reserved")
+          expect(content.actions).toEqual([
+            { _tag: "Button", id: "edit-action", label: "Edited" },
+          ])
+          yield* chat.edit(address, messageId, content)
+        }),
+        getThread: () =>
+          Effect.succeed({
+            thread,
+            kind: "channel",
+            createdAt: DateTime.makeUnsafe(1234),
+            raw: {},
+          }),
+      })
+      yield* Effect.gen(function* () {
+        const delivery = yield* make(native)
+        state.loseCompletion()
+        const failed = yield* Effect.result(delivery.flush())
+        expect(failed._tag).toBe("Failure")
+        expect(
+          (yield* fake.calls).filter((call) => call.op === "post"),
+        ).toHaveLength(2)
+        yield* Effect.all([delivery.flush(), delivery.flush()], {
+          concurrency: "unbounded",
+        })
+        expect(state.completions[1]).toEqual(state.completions[0])
+        expect(state.reservations).toHaveLength(5)
+        expect(
+          new Set(state.reservations.map((body) => body.reservationId)).size,
+        ).toBe(5)
+        expect(state.rows.get("a-post")?.result).toMatchObject({
+          _tag: "post",
+          timestamp: expect.any(Number),
+          thread,
+        })
+        expect(state.rows.get("b-edit")?.result).toEqual({ _tag: "edit" })
+        expect(state.rows.get("c-fetch")?.result).toMatchObject({
+          _tag: "fetchMessage",
+          message: {
+            text: "edited",
+            timestamp: DateTime.toEpochMillis(original.timestamp),
+          },
+        })
+        expect(state.rows.get("d-thread")?.result).toEqual({
+          _tag: "getThread",
+          info: { thread, kind: "channel", createdAt: 1234, raw: {} },
+        })
+        expect(state.rows.get("e-delete")?.result).toEqual({ _tag: "delete" })
+        const messages = yield* fake.messages(thread)
+        expect(messages.map((message) => message.text)).toEqual(["new"])
+        expect(messages[0]?.replyTo?.messageId).toBe(original.id)
+        expect(
+          (yield* fake.calls).filter((call) => call.op === "post"),
+        ).toHaveLength(2)
+      }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
+    }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+  )
+})
+
+test("Unavailable and inherited Reserved operations are untouched, including a lost reserve response and restart", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const chat = yield* Chat.Chat
+      const fake = yield* ChatTest.ChatTest
+      const inherited: Operation.Record = {
+        ...pending("inherited", { _tag: "post", markdown: "never" }),
+        phase: "Reserved",
+        reservationId: "other-connector",
+      }
+      const state = cloud([
+        inherited,
+        pending("lost", { _tag: "post", markdown: "never" }),
+        pending("unavailable", { _tag: "post", markdown: "never" }),
+      ])
+      state.includeReserved()
+      state.unavailable.add("unavailable")
+      state.loseReservation()
+      yield* Effect.gen(function* () {
+        const delivery = yield* make(chat)
+        expect((yield* Effect.result(delivery.flush()))._tag).toBe("Failure")
+        const restarted = yield* make(chat)
+        yield* restarted.flush()
+        expect(yield* fake.calls).toEqual([])
+        expect(state.completions).toEqual([])
+        expect(state.rows.get("inherited")).toEqual(inherited)
+        expect(state.rows.get("lost")?.phase).toBe("Reserved")
+        expect(state.reservations.map((body) => body.id)).toEqual([
+          "lost",
+          "unavailable",
+        ])
+      }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
+    }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+  )
+})
+
+test("provider failures carry only classifications and retry hints, with native adapter retries disabled", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const chat = yield* Chat.Chat
+      const fake = yield* ChatTest.ChatTest
+      const state = cloud([
+        pending("rate-limit", { _tag: "post", markdown: "message" }),
+      ])
+      const secret = "provider-token-must-not-escape"
+      yield* fake.failNext(
+        "post",
+        new ChatError.RateLimited({
+          retryAfter: Duration.millis(1200),
+          cause: secret,
+          detail: secret,
+        }),
+      )
+      yield* Effect.gen(function* () {
+        const delivery = yield* make(chat)
+        yield* delivery.flush()
+        yield* delivery.flush()
+        expect(state.rows.get("rate-limit")?.result).toEqual({
+          _tag: "Failed",
+          reason: "RateLimited",
+          retry: "retry",
+          retryAfterMs: 1200,
+        })
+        expect(yield* fake.calls).toHaveLength(1)
+        expect(JSON.stringify(state.completions)).not.toContain(secret)
+        expect(JSON.stringify(state.completions)).not.toContain("cause")
+        expect(JSON.stringify(state.completions)).not.toContain("detail")
+      }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
+    }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+  )
+})
+
+test("an interrupted write records Unknown; lost completion retries never call the provider again", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const chat = yield* Chat.Chat
+      const started = yield* Deferred.make<void>()
+      let sends = 0
+      const state = cloud([
+        pending("interrupted", { _tag: "post", markdown: "message" }),
+      ])
+      state.loseCompletion()
+      const native = Chat.Chat.of({
+        ...chat,
+        post: Effect.fnUntraced(function* () {
+          sends++
+          yield* Deferred.succeed(started, undefined)
+          return yield* Effect.never
+        }),
+      })
+      yield* Effect.gen(function* () {
+        const delivery = yield* make(native)
+        const fiber = yield* Effect.forkChild(delivery.flush())
+        yield* Deferred.await(started)
+        yield* Fiber.interrupt(fiber)
+        yield* delivery.flush()
+        expect(sends).toBe(1)
+        expect(state.rows.get("interrupted")?.result).toEqual({
+          _tag: "Unknown",
+        })
+        expect(state.completions).toHaveLength(2)
+        expect(state.completions[1]).toEqual(state.completions[0])
+      }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
+    }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+  )
+})
+
+test.each([
+  "oversized-read",
+  "invalid-write",
+  "wrong-thread-read",
+  "wrong-thread-write",
+  "defect",
+] as const)("%s provider outcome is replaced safely", async (mode) => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const chat = yield* Chat.Chat
+      const read = mode === "oversized-read" || mode === "wrong-thread-read"
+      const state = cloud([
+        pending(
+          "invalid",
+          read ? { _tag: "getThread" } : { _tag: "post", markdown: "message" },
+        ),
+      ])
+      const native = Chat.Chat.of({
+        ...chat,
+        getThread: () =>
+          Effect.succeed({
+            thread: {
+              platform: "discord",
+              id: mode === "wrong-thread-read" ? "elsewhere" : "channel",
+            },
+            kind: "channel",
+            raw: mode === "oversized-read" ? { text: "x".repeat(40_000) } : {},
+          }),
+        post: () =>
+          mode === "defect"
+            ? Effect.die("private provider defect")
+            : Effect.succeed({
+                id: mode === "invalid-write" ? "" : "posted",
+                thread: {
+                  platform: "discord",
+                  id: mode === "wrong-thread-write" ? "elsewhere" : "channel",
+                },
+                timestamp: DateTime.makeUnsafe(1),
+              }),
+      })
+      yield* Effect.gen(function* () {
+        const delivery = yield* make(native)
+        yield* delivery.flush()
+        expect(state.rows.get("invalid")?.result).toEqual(
+          read
+            ? { _tag: "Failed", reason: "InvalidResponse", retry: "denied" }
+            : { _tag: "Unknown" },
+        )
+        expect(JSON.stringify(state.completions)).not.toContain(
+          "private provider defect",
+        )
+      }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
+    }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+  )
+})

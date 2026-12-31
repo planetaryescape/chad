@@ -552,6 +552,40 @@ retains lost acknowledgements in memory while the process lives; a process loss
 leaves a durable reservation for explicit reconciliation. This is not yet a
 running Hetzner service, and no bot credential or responder has moved.
 
+Ordinary chat operations have a separate typed contract alongside notices:
+`POST /api/persistence/chat/enqueue`, `get`, `deliveries`, `reserve` and
+`complete`. This first subset covers post, edit, delete, fetching a message and
+reading thread details. An executor must supply its whole running execution
+reference and a target proved by admitted intake or a trusted timer mapping.
+Producer approval alone does not authorize arbitrary conversations. D1 checks
+the assignment, incarnation, running attempt, actor policy and producer approval
+at reads and writes, including reservation and result publication.
+
+Each operation ID has immutable arguments. A single connector can reserve it;
+repeating a reservation never grants another provider call. Completion requires
+the reserving connector's ownership generation, and replaying the same result
+does not change it. The native `ChatDelivery` module disables adapter retries,
+checks that results match the requested message and thread, and retries lost
+completion acknowledgements without repeating provider calls. Interrupted
+writes remain Unknown; process loss leaves Reserved records intact. Provider
+failures cross the boundary as classifications and retry hints, without causes
+or private provider details. Delivery pages use a workspace/connection/phase/ID
+index and bounded keyset cursors.
+
+The native executor client submits caller-owned immutable IDs, retries only
+idempotent HTTP intent/read requests and waits for the connector's result. It
+rejects a response for another request, conversation or lifecycle state. A
+one-minute wait ending without a result reports Unresolved; it does not cancel
+the intent, prove that no send happened or allocate a replacement. Reconciliation
+uses the same ID and arguments while the execution remains authorized.
+
+These endpoints, executor client and dispatch module are not yet wired into executor Chat.
+Attachment transfer, history and the remaining Chat operations, command
+handoff, connector startup and enrollment are still required before removing
+bot credentials from executors or enabling connection transfer. Secrets,
+one-time values and OAuth submissions remain executor-local; this protocol
+adds no durable secret-input relay.
+
 ## Ownership and recovery
 
 Sessions stay assigned to a machine. An offline machine's work waits; another
