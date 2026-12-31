@@ -61,6 +61,8 @@ const cloud = (
   const reservations: Array<typeof Operation.Reserve.Type> = []
   const lists: Array<typeof Operation.List.Type> = []
   const uploads: Array<{ id: string; content: Uint8Array }> = []
+  const contents = new Map<string, { content: Uint8Array; status?: number }>()
+  const reads: Array<typeof Operation.PostContent.Type> = []
   const unavailable = new Set<string>()
   let loseCompletion = false
   let includeReserved = false
@@ -116,6 +118,35 @@ const cloud = (
       const respond = (body: unknown, status = 200) =>
         HttpClientResponse.fromWeb(request, Response.json(body, { status }))
       switch (url.pathname) {
+        case "/api/persistence/chat/post/content": {
+          const body = yield* Schema.decodeUnknownEffect(Operation.PostContent)(
+            input,
+          )
+          reads.push(body)
+          const row = rows.get(body.id)
+          expect(row?.phase).toBe("Reserved")
+          expect(body.reservationId).toBe(row?.reservationId)
+          expect(body.workspaceId).toBe("workspace")
+          expect(body.connectionId).toBe("discord")
+          const operation = row?.request.operation
+          const file =
+            operation?._tag === "post"
+              ? operation.files?.[body.index]
+              : undefined
+          const stored = contents.get(`${body.id}/${body.index}`)
+          if (stored === undefined)
+            return respond({ private: "missing private file" }, 404)
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(new Uint8Array(stored.content), {
+              status: stored.status ?? 200,
+              headers: {
+                "content-type": "application/octet-stream",
+                "x-chad-sha256": file?.media.sha256 ?? "",
+              },
+            }),
+          )
+        }
         case "/api/persistence/chat/deliveries": {
           const body = yield* Schema.decodeUnknownEffect(Operation.List)(input)
           lists.push(body)
@@ -197,6 +228,8 @@ const cloud = (
     reservations,
     lists,
     uploads,
+    contents,
+    reads,
     unavailable,
     http,
     loseCompletion: () => {
@@ -239,6 +272,218 @@ const make = (
       },
     },
   })
+
+test.each(["scoped", "machine"] as const)(
+  "%s posts all verified files once and retries only the lost completion acknowledgement",
+  async (identity) => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const chat = yield* Chat.Chat
+        const fake = yield* ChatTest.ChatTest
+        const thread = yield* fake.makeThread()
+        const original = yield* chat.post(thread, { markdown: "original" })
+        const bytes = [
+          new Uint8Array([0, 255, 128, 17]),
+          new Uint8Array([3, 0, 9]),
+        ]
+        const files = bytes.map((content, index) => ({
+          name: `private-${index}-é.bin`,
+          contentType: `application/x-private-${index}`,
+          media: {
+            sha256: createHash("sha256").update(content).digest("hex"),
+            bytes: content.byteLength,
+          },
+        }))
+        const state = cloud(
+          [
+            pending(
+              "post",
+              {
+                _tag: "post",
+                markdown: "with files",
+                files,
+                replyTo: { messageId: original.id },
+                actions: [{ _tag: "Button", id: "action", label: "Continue" }],
+              },
+              thread.id,
+            ),
+          ],
+          identity,
+        )
+        bytes.forEach((content, index) =>
+          state.contents.set(`post/${index}`, { content }),
+        )
+        const native = Chat.Chat.of({
+          ...chat,
+          post: Effect.fnUntraced(function* (address, content) {
+            expect(state.reads.map((read) => read.index)).toEqual([0, 1])
+            expect(content).toEqual({
+              markdown: "with files",
+              replyTo: { messageId: original.id },
+              actions: [{ _tag: "Button", id: "action", label: "Continue" }],
+              files: files.map((file, index) => ({
+                name: file.name,
+                contentType: file.contentType,
+                content: bytes[index],
+              })),
+            })
+            return yield* chat.post(address, content)
+          }),
+        })
+        yield* Effect.gen(function* () {
+          const delivery = yield* make(native, identity)
+          state.loseCompletion()
+          expect((yield* Effect.result(delivery.flush()))._tag).toBe("Failure")
+          yield* delivery.flush()
+          yield* delivery.flush()
+          expect(state.completions[1]).toEqual(state.completions[0])
+          expect(state.rows.get("post")?.result?._tag).toBe("post")
+          expect(state.reads).toHaveLength(2)
+          expect(
+            (yield* fake.calls).filter((call) => call.op === "post"),
+          ).toHaveLength(2)
+        }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
+      }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+    )
+  },
+)
+
+test.each(["corrupt", "unavailable", "forbidden"] as const)(
+  "a %s second outbound file fails before any provider invocation",
+  async (failure) => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const chat = yield* Chat.Chat
+        const fake = yield* ChatTest.ChatTest
+        const bytes = new Uint8Array([0, 255, 128])
+        const file = {
+          name: "private.bin",
+          contentType: "application/octet-stream",
+          media: {
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+            bytes: bytes.byteLength,
+          },
+        }
+        const state = cloud([
+          pending("post", {
+            _tag: "post",
+            markdown: "never sent",
+            files: [file, file],
+          }),
+        ])
+        state.contents.set("post/0", { content: bytes })
+        if (failure !== "unavailable")
+          state.contents.set("post/1", {
+            content: new Uint8Array([1, 2, 3]),
+            ...(failure === "forbidden" ? { status: 403 } : {}),
+          })
+        yield* Effect.gen(function* () {
+          const delivery = yield* make(chat)
+          state.loseCompletion()
+          expect((yield* Effect.result(delivery.flush()))._tag).toBe("Failure")
+          yield* delivery.flush()
+          expect(state.reads.map((read) => read.index)).toEqual([0, 1])
+          expect(yield* fake.calls).toEqual([])
+          expect(state.rows.get("post")?.result).toEqual({
+            _tag: "Failed",
+            reason: "InvalidResponse",
+            retry: "denied",
+          })
+          expect(state.completions[1]).toEqual(state.completions[0])
+          expect(JSON.stringify(state.completions)).not.toContain("private")
+        }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
+      }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+    )
+  },
+)
+
+test("interrupted file preparation settles Failed without invoking the provider or repeating the read", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const chat = yield* Chat.Chat
+      const fake = yield* ChatTest.ChatTest
+      const started = yield* Deferred.make<void>()
+      const state = cloud([
+        pending("interrupted-media", {
+          _tag: "post",
+          markdown: "never sent",
+          files: [
+            {
+              name: "private.bin",
+              contentType: "application/octet-stream",
+              media: { sha256: "0".repeat(64), bytes: 1 },
+            },
+          ],
+        }),
+      ])
+      let reads = 0
+      const http = HttpClient.make((request, url) => {
+        if (url.pathname !== "/api/persistence/chat/post/content")
+          return state.http.execute(request)
+        reads++
+        return Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Effect.never),
+        )
+      })
+      yield* Effect.gen(function* () {
+        const delivery = yield* make(chat)
+        state.loseCompletion()
+        const fiber = yield* Effect.forkChild(delivery.flush())
+        yield* Deferred.await(started)
+        yield* Fiber.interrupt(fiber)
+        yield* delivery.flush()
+        expect(reads).toBe(1)
+        expect(yield* fake.calls).toEqual([])
+        expect(state.rows.get("interrupted-media")?.result).toEqual({
+          _tag: "Failed",
+          reason: "InvalidResponse",
+          retry: "denied",
+        })
+        expect(state.completions[1]).toEqual(state.completions[0])
+      }).pipe(Effect.provideService(HttpClient.HttpClient, http))
+    }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+  )
+})
+
+test.each(["workspaceId", "connectionId"] as const)(
+  "a post outside its %s scope is never prepared or dispatched",
+  async (field) => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const chat = yield* Chat.Chat
+        const fake = yield* ChatTest.ChatTest
+        const row = pending("wrong-scope", {
+          _tag: "post",
+          markdown: "never sent",
+          files: [
+            {
+              name: "private.bin",
+              contentType: "application/octet-stream",
+              media: { sha256: "0".repeat(64), bytes: 1 },
+            },
+          ],
+        })
+        const state = cloud([
+          {
+            ...row,
+            request: {
+              ...row.request,
+              target: { ...row.request.target, [field]: "unrelated" },
+            },
+          },
+        ])
+        yield* Effect.gen(function* () {
+          const delivery = yield* make(chat)
+          expect((yield* Effect.result(delivery.flush()))._tag).toBe("Failure")
+          expect(state.reads).toEqual([])
+          expect(state.reservations).toEqual([])
+          expect(state.completions).toEqual([])
+          expect(yield* fake.calls).toEqual([])
+        }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
+      }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+    )
+  },
+)
 
 test("native chat operations reserve before dispatch, project dates, and retry only lost completion acknowledgements", async () => {
   await Effect.runPromise(
@@ -625,11 +870,27 @@ test.each(["post", "download"] as const)(
         const chat = yield* Chat.Chat
         const started = yield* Deferred.make<void>()
         let sends = 0
+        const content = new Uint8Array([0, 255, 3])
         const state = cloud([
           pending(
             "interrupted",
             operation === "post"
-              ? { _tag: "post", markdown: "message" }
+              ? {
+                  _tag: "post",
+                  markdown: "message",
+                  files: [
+                    {
+                      name: "private.bin",
+                      contentType: "application/octet-stream",
+                      media: {
+                        sha256: createHash("sha256")
+                          .update(content)
+                          .digest("hex"),
+                        bytes: content.byteLength,
+                      },
+                    },
+                  ],
+                }
               : {
                   _tag: "download",
                   threadId: "channel",
@@ -639,6 +900,7 @@ test.each(["post", "download"] as const)(
                 },
           ),
         ])
+        state.contents.set("interrupted/0", { content })
         state.loseCompletion()
         const native = Chat.Chat.of({
           ...chat,
@@ -674,6 +936,7 @@ test.each(["post", "download"] as const)(
           yield* Fiber.interrupt(fiber)
           yield* delivery.flush()
           expect(sends).toBe(1)
+          expect(state.reads).toHaveLength(operation === "post" ? 1 : 0)
           expect(state.rows.get("interrupted")?.result).toEqual(
             operation === "post"
               ? {

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {
   DateTime,
   Duration,
@@ -106,6 +106,7 @@ export const make = Effect.fn("CloudExecutor.Chat.make")(function* (
 ) {
   const run = yield* ChatOperations.make(config)
   const media = yield* ChatMedia.make(config)
+  const upload = yield* ChatMedia.makePostUpload(config)
   return (
     execution: ExecutionRef,
     target: typeof Operation.Target.Type,
@@ -114,6 +115,7 @@ export const make = Effect.fn("CloudExecutor.Chat.make")(function* (
     const submit = Effect.fn("CloudExecutor.Chat.submit")(function* (
       thread: ChatThread.ChatThread,
       operation: Operation.Operation,
+      files: ReadonlyArray<Uint8Array> = [],
     ) {
       const op = operation._tag
       yield* beforeAction.pipe(
@@ -127,13 +129,43 @@ export const make = Effect.fn("CloudExecutor.Chat.make")(function* (
         return yield* error(op, new ChatError.Forbidden({}))
       // The immutable request is allocated outside the client's transport retries.
       const id = yield* Effect.sync(randomUUID)
-      const result = yield* run({
+      const request = yield* Schema.decodeEffect(Operation.Request)({
         version: 1,
         id,
         execution,
         target,
         operation,
-      }).pipe(Effect.mapError((cause) => cloudError(op, cause)))
+      }).pipe(
+        Effect.mapError(() => error(op, new ChatError.InvalidRequest({}))),
+      )
+      if (request.operation._tag === "post") {
+        for (const [index, file] of (request.operation.files ?? []).entries()) {
+          const content = files[index]
+          if (content === undefined)
+            return yield* error(op, new ChatError.InvalidRequest({}))
+          yield* beforeAction.pipe(
+            Effect.mapError((cause) => cloudError(op, cause)),
+          )
+          yield* upload({ id, execution, target, index, file }, content).pipe(
+            Effect.mapError((cause) => {
+              if (cause.reason === "WrongExecution" || cause.status === 403)
+                return error(op, new ChatError.Forbidden({}))
+              if (cause.reason === "InvalidInput")
+                return error(op, new ChatError.InvalidRequest({}))
+              if (cause.reason === "InvalidResponse")
+                return error(op, new ChatError.InvalidResponse({}))
+              // No send intent exists yet, so a staging failure cannot mean "possibly sent".
+              return error(op, new ChatError.Transport({ retry: "denied" }))
+            }),
+          )
+        }
+        yield* beforeAction.pipe(
+          Effect.mapError((cause) => cloudError(op, cause)),
+        )
+      }
+      const result = yield* run(request).pipe(
+        Effect.mapError((cause) => cloudError(op, cause)),
+      )
       const value = yield* Match.value(result).pipe(
         Match.tag("Failed", (failure) =>
           Effect.fail(providerError(op, failure)),
@@ -167,18 +199,50 @@ export const make = Effect.fn("CloudExecutor.Chat.make")(function* (
 
     return {
       post: Effect.fn("CloudExecutor.Chat.post")(function* (thread, content) {
-        if ((content.files?.length ?? 0) > 0)
-          return yield* unsupported("post", "files")
-        const { value } = yield* submit(thread, {
-          _tag: "post",
-          markdown: content.markdown,
-          ...(content.actions === undefined
-            ? {}
-            : { actions: content.actions }),
-          ...(content.replyTo === undefined
-            ? {}
-            : { replyTo: content.replyTo }),
-        })
+        if (
+          (content.files?.length ?? 0) > 10 ||
+          (content.files ?? []).reduce(
+            (sum, file) => sum + file.content.byteLength,
+            0,
+          ) > Operation.maxMediaBytes
+        )
+          return yield* error(
+            "post",
+            new ChatError.TooLarge({ subject: "files" }),
+          )
+        // Keep bytes stable across asynchronous uploads and retries, even if the caller reuses its buffer.
+        const files = content.files?.map((file) => ({
+          ...file,
+          content: new Uint8Array(file.content),
+        }))
+        const { value } = yield* submit(
+          thread,
+          {
+            _tag: "post",
+            markdown: content.markdown,
+            ...(files === undefined
+              ? {}
+              : {
+                  files: files.map((file) => ({
+                    name: file.name,
+                    contentType: file.contentType,
+                    media: {
+                      bytes: file.content.byteLength,
+                      sha256: createHash("sha256")
+                        .update(file.content)
+                        .digest("hex"),
+                    },
+                  })),
+                }),
+            ...(content.actions === undefined
+              ? {}
+              : { actions: content.actions }),
+            ...(content.replyTo === undefined
+              ? {}
+              : { replyTo: content.replyTo }),
+          },
+          files?.map((file) => file.content),
+        )
         if (value._tag !== "post") return yield* invalid("post")
         return {
           id: value.id,
@@ -222,12 +286,13 @@ export const make = Effect.fn("CloudExecutor.Chat.make")(function* (
                 "opener",
                 "buttons",
                 "selects",
+                "files",
               ] as const),
               measure: (markdown: string) => markdown.length,
               limits: {
                 messageLength: 2000,
-                filesPerMessage: 0,
-                uploadBytes: 0,
+                filesPerMessage: 10,
+                uploadBytes: Operation.maxMediaBytes,
                 minWriteInterval: Duration.millis(1500),
                 actionsPerMessage: 25,
                 actionDataLength: 100,

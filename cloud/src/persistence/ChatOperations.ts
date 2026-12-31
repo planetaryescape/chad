@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { and, eq, gt, sql, type SQL } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { Context, Effect, Layer, Match, Schema } from "effect"
@@ -29,6 +30,12 @@ const bounded = (maximum: number) =>
       new TextEncoder().encode(JSON.stringify(value)).byteLength <= maximum,
   )
 const Timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const File = Schema.Struct({
+  name: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
+  contentType: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
+  media: Media,
+})
+const FileIndex = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 9 }))
 const Content = Schema.Struct({
   markdown: Schema.String.check(Schema.isMaxLength(8192)),
   actions: Schema.optionalKey(
@@ -36,7 +43,19 @@ const Content = Schema.Struct({
   ),
 })
 export const Operation = Schema.TaggedUnion({
-  post: { ...Content.fields, replyTo: Schema.optionalKey(ChatMessage.ReplyTo) },
+  post: {
+    ...Content.fields,
+    replyTo: Schema.optionalKey(ChatMessage.ReplyTo),
+    files: Schema.optionalKey(
+      Schema.Array(File).check(
+        Schema.isMaxLength(10),
+        Schema.makeFilter(
+          (files) =>
+            files.reduce((sum, file) => sum + file.media.bytes, 0) <= maxBytes,
+        ),
+      ),
+    ),
+  },
   edit: { messageId: M.Identifier, ...Content.fields },
   delete: { messageId: M.Identifier },
   fetchMessage: { messageId: M.Identifier },
@@ -169,6 +188,19 @@ export const MediaUpload = Schema.Struct({
   reservationId: M.Identifier,
   media: Media,
 })
+export const PostUpload = Schema.Struct({
+  id: M.Identifier,
+  execution: ExecutionRef,
+  target: Target,
+  index: FileIndex,
+  file: File,
+})
+export const PostContent = Schema.Struct({
+  ...Address.fields,
+  connectionId: M.Identifier,
+  reservationId: M.Identifier,
+  index: FileIndex,
+})
 
 export class ChatOperations extends Context.Service<
   ChatOperations,
@@ -211,11 +243,43 @@ export class ChatOperations extends Context.Service<
       { readonly body: ReadableStream<Uint8Array>; readonly media: Media },
       M.PersistenceError
     >
+    readonly uploadPost: (
+      machineId: string,
+      input: typeof PostUpload.Type,
+      body: ReadableStream<Uint8Array>,
+    ) => Effect.Effect<Media, M.PersistenceError>
+    readonly postContent: (
+      owner: ConnectionOwner,
+      input: typeof PostContent.Type,
+    ) => Effect.Effect<
+      { readonly body: ReadableStream<Uint8Array>; readonly media: Media },
+      M.PersistenceError
+    >
   }
 >()("chad/cloud/persistence/ChatOperations") {}
 
 const failure = (reason: M.PersistenceError["reason"]) =>
   new M.PersistenceError({ reason })
+const postMediaAddress = (
+  input: Pick<Request, "id" | "execution" | "target">,
+  index: number,
+  media: Media,
+) => ({
+  workspaceId: input.target.workspaceId,
+  id: input.id,
+  reservationId:
+    "post:" +
+    createHash("sha256")
+      .update(
+        canonicalJson({
+          execution: input.execution,
+          target: input.target,
+          index,
+        }),
+      )
+      .digest("hex"),
+  media,
+})
 const phase = (result: Result): Record["phase"] => {
   if (result._tag === "Unknown") return "Unknown"
   if (result._tag === "Failed") return "Failed"
@@ -397,6 +461,19 @@ export const layer = Layer.effect(
       if (rows[0] === undefined) return yield* failure("forbidden")
       return yield* parseRow(rows[0])
     })
+    const authorizeDraft = Effect.fnUntraced(function* (
+      machineId: string,
+      input: Pick<Request, "execution" | "target">,
+    ) {
+      if (machineId !== input.execution.machine.machineId)
+        return yield* failure("forbidden")
+      const rows = yield* M.query(() =>
+        db.all(sql`SELECT 1 AS allowed FROM
+          (SELECT ${canonicalJson({ execution: input.execution, target: input.target })} AS chat_intent)
+          WHERE ${permitted(sql`chat_intent`)}`),
+      )
+      if (rows.length !== 1) return yield* failure("forbidden")
+    })
     const enqueue = Effect.fn("ChatOperations.enqueue")(function* (
       machineId: string,
       raw: Request,
@@ -404,6 +481,13 @@ export const layer = Layer.effect(
       const input = yield* M.decode(Request, raw)
       if (machineId !== input.execution.machine.machineId)
         return yield* failure("forbidden")
+      // No deliverable intent exists until every immutable object is present.
+      if (input.operation._tag === "post" && input.operation.files?.length) {
+        yield* authorizeDraft(machineId, input)
+        yield* Effect.forEach(input.operation.files ?? [], (file, index) =>
+          media.verify(postMediaAddress(input, index, file.media)),
+        )
+      }
       const request = canonicalJson(input)
       const rows = yield* M.query(() =>
         db
@@ -643,6 +727,56 @@ export const layer = Layer.effect(
       )
       return { body, media: record.result.media }
     })
+    const uploadPost = Effect.fn("ChatOperations.uploadPost")(function* (
+      machineId: string,
+      raw: typeof PostUpload.Type,
+      body: ReadableStream<Uint8Array>,
+    ) {
+      const input = yield* M.decode(PostUpload, raw)
+      // Staging grants no delivery authority and does not publish an incomplete intent.
+      yield* authorizeDraft(machineId, input)
+      yield* media.put(
+        postMediaAddress(input, input.index, input.file.media),
+        body,
+      )
+      yield* authorizeDraft(machineId, input)
+      return input.file.media
+    })
+    const postContent = Effect.fn("ChatOperations.postContent")(function* (
+      rawOwner: ConnectionOwner,
+      raw: typeof PostContent.Type,
+    ) {
+      const owner = yield* M.decode(ConnectionOwner, rawOwner)
+      const input = yield* M.decode(PostContent, raw)
+      const validate = Effect.fnUntraced(function* () {
+        const before = yield* load(owner, input)
+        if (
+          before.record.phase !== "Reserved" ||
+          before.row.reservationId !== input.reservationId ||
+          before.row.connectorId !== owner.connectorId ||
+          before.row.ownershipGeneration !== (owner.ownershipGeneration ?? 1)
+        )
+          return yield* failure("conflict")
+        const operation = before.record.request.operation
+        const file =
+          operation._tag === "post" ? operation.files?.[input.index] : undefined
+        if (file === undefined) return yield* failure("invalid_input")
+        return { request: before.record.request, media: file.media }
+      })
+      const stored = yield* validate()
+      const body = yield* media.content(
+        postMediaAddress(stored.request, input.index, stored.media),
+      )
+      yield* validate().pipe(
+        Effect.tapError(() =>
+          Effect.tryPromise({
+            try: () => body.cancel(),
+            catch: () => failure("storage"),
+          }).pipe(Effect.ignore),
+        ),
+      )
+      return { body, media: stored.media }
+    })
     return ChatOperations.of({
       enqueue,
       get,
@@ -651,6 +785,8 @@ export const layer = Layer.effect(
       complete,
       uploadMedia,
       mediaContent,
+      uploadPost,
+      postContent,
     })
   }),
 )

@@ -15,6 +15,14 @@ export const MediaRef = Schema.Struct({
   ),
 })
 export type MediaRef = typeof MediaRef.Type
+export const File = Schema.Struct({
+  name: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
+  contentType: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
+  media: MediaRef,
+})
+export const FileIndex = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: 9 }),
+)
 const bounded = (maximum: number) =>
   Schema.makeFilter(
     (value: unknown) =>
@@ -32,6 +40,16 @@ export const Operation = Schema.TaggedUnion({
   post: {
     ...Content.fields,
     replyTo: Schema.optionalKey(ChatMessage.ReplyTo),
+    files: Schema.optionalKey(
+      Schema.Array(File).check(
+        Schema.isMaxLength(10),
+        Schema.makeFilter(
+          (files) =>
+            files.reduce((sum, file) => sum + file.media.bytes, 0) <=
+            maxMediaBytes,
+        ),
+      ),
+    ),
   },
   edit: { messageId: Id, ...Content.fields },
   delete: { messageId: Id },
@@ -214,6 +232,20 @@ export const Record = Schema.Struct({
 export type Record = typeof Record.Type
 export const Address = Schema.Struct({ workspaceId: Id, id: Id })
 export const Get = Schema.Struct({ ...Address.fields, execution: ExecutionRef })
+/** Bytes are staged before enqueue; only a reserved connector can fetch them. */
+export const PostUpload = Schema.Struct({
+  id: Id,
+  execution: ExecutionRef,
+  target: Target,
+  index: FileIndex,
+  file: File,
+})
+export const PostContent = Schema.Struct({
+  ...Address.fields,
+  connectionId: Id,
+  reservationId: Id,
+  index: FileIndex,
+})
 export const List = Schema.Struct({
   workspaceId: Id,
   connectionId: Id,

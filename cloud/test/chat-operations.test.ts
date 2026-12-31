@@ -646,6 +646,181 @@ it("binds operations to admitted running work and reserves provider effects once
   ])
 })
 
+it("stages complete outbound files before publishing and releases them only to the current reserved connector", async () => {
+  await seed()
+  const db = drizzle(env.DB)
+  const call = await make()
+  const contents = [new Uint8Array([0, 255, 17, 128]), new Uint8Array()]
+  const files = await Promise.all(
+    contents.map(async (bytes, index) => ({
+      name: index === 0 ? "résumé 📎.bin" : "empty.md",
+      contentType: index === 0 ? "application/octet-stream" : "text/markdown",
+      media: {
+        bytes: bytes.byteLength,
+        sha256: Array.from(
+          new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+          (value) => value.toString(16).padStart(2, "0"),
+        ).join(""),
+      },
+    })),
+  )
+  const post = {
+    ...input,
+    operation: { _tag: "post", markdown: "  exact caption 📎  ", files },
+  }
+  const upload = (index: number) => ({
+    id: input.id,
+    execution: input.execution,
+    target: input.target,
+    index,
+    file: files[index],
+  })
+  const read = { ...address, owner, reservationId: "file-send-once", index: 0 }
+  expect((await call("enqueue", post)).status).toBe(503)
+  expect(await db.select().from(chatOperations)).toHaveLength(0)
+  for (const identity of ["connector", "workspace", "other-machine"])
+    expect(
+      (await call("post/upload", upload(0), identity, contents[0])).status,
+    ).toBe(403)
+  expect(
+    (
+      await call(
+        "post/upload",
+        { ...upload(0), target: { ...input.target, threadId: "other" } },
+        "desktop",
+        contents[0],
+      )
+    ).status,
+  ).toBe(403)
+  expect(
+    (
+      await call(
+        "post/upload",
+        {
+          ...upload(0),
+          file: {
+            ...files[0],
+            media: { ...files[0]!.media, sha256: "0".repeat(64) },
+          },
+        },
+        "desktop",
+        contents[0],
+      )
+    ).status,
+  ).toBe(503)
+  const saved = await call("post/upload", upload(0), "desktop", contents[0])
+  expect(saved).toEqual({ status: 200, value: files[0]!.media })
+  expect(await call("post/upload", upload(0), "desktop", contents[0])).toEqual(
+    saved,
+  )
+  expect((await call("enqueue", post)).status).toBe(503)
+  expect((await call("deliveries", list, "connector")).value).toMatchObject({
+    items: [],
+  })
+  expect(
+    (await call("post/upload", upload(1), "desktop", contents[1])).status,
+  ).toBe(200)
+  // A later attempt cannot borrow staged bytes, even with the same operation ID and hashes.
+  await db.update(attempts).set({ state: "Reconciled" })
+  await db.insert(attempts).values({
+    attemptId: "later-attempt",
+    sessionId: "session",
+    requestKey: "request",
+    turnId: "turn",
+    machineId: "desktop",
+    incarnationId: "incarnation",
+    claimOperationId: "later-claim",
+    state: "Running",
+    createdAt: 1,
+  })
+  expect(
+    (
+      await call("enqueue", {
+        ...post,
+        execution: { ...input.execution, attemptId: "later-attempt" },
+      })
+    ).status,
+  ).toBe(503)
+  await db
+    .update(attempts)
+    .set({ state: "Reconciled" })
+    .where(eq(attempts.attemptId, "later-attempt"))
+  await db
+    .update(attempts)
+    .set({ state: "Running" })
+    .where(eq(attempts.attemptId, "attempt"))
+  expect((await call("enqueue", post)).value).toMatchObject({
+    phase: "Pending",
+    request: post,
+  })
+  expect((await call("post/content", read, "connector")).status).toBe(409)
+  expect(
+    (
+      await call(
+        "reserve",
+        { ...read, index: undefined, expectedRevision: 1 },
+        "connector",
+      )
+    ).value,
+  ).toMatchObject({ _tag: "Granted" })
+  for (const identity of ["desktop", "workspace", "other-machine"])
+    expect((await call("post/content", read, identity)).status).toBe(403)
+  expect(
+    (
+      await call(
+        "post/content",
+        { ...read, reservationId: "wrong" },
+        "connector",
+      )
+    ).status,
+  ).toBe(409)
+  expect(
+    (await call("post/content", { ...read, index: 2 }, "connector")).status,
+  ).toBe(400)
+  for (let index = 0; index < files.length; index++)
+    expect(await call("post/content", { ...read, index }, "connector")).toEqual(
+      { status: 200, value: contents[index] },
+    )
+  await db.update(connectionOwners).set({ ownershipGeneration: 2 })
+  expect((await call("post/content", read, "connector")).status).toBe(403)
+  expect(
+    (
+      await call(
+        "post/content",
+        { ...read, owner: { ...owner, ownershipGeneration: 2 } },
+        "replacement",
+      )
+    ).status,
+  ).toBe(409)
+  await db.update(connectionOwners).set({ ownershipGeneration: 1 })
+
+  let revokeDuringRead = true
+  const bucket = new Proxy(env.CHAT_MEDIA_BUCKET, {
+    get: (bucket, property) => {
+      if (property === "get")
+        return async (...args: Parameters<R2Bucket["get"]>) => {
+          const object = await bucket.get(...args)
+          if (revokeDuringRead) {
+            revokeDuringRead = false
+            await db
+              .update(connectionPolicies)
+              .set({ producerMachineIds: "[]" })
+          }
+          return object
+        }
+      const value = Reflect.get(bucket, property, bucket)
+      return typeof value === "function" ? value.bind(bucket) : value
+    },
+  })
+  const racing = await make(env.DB, ChatMediaStorage.r2(bucket))
+  expect((await racing("post/content", read, "connector")).status).toBe(403)
+  expect(revokeDuringRead).toBe(false)
+  expect(
+    (await call("post/upload", upload(0), "desktop", contents[0])).status,
+  ).toBe(403)
+  expect((await call("enqueue", post)).status).toBe(403)
+})
+
 it("relays exact private attachment bytes only for the reserved operation and currently authorized execution", async () => {
   await seed()
   const db = drizzle(env.DB)

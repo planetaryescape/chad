@@ -10,7 +10,13 @@ import {
   Semaphore,
   Stream,
 } from "effect"
-import { Chat, ChatError, type ChatMessage, ChatThread } from "effect/chat"
+import {
+  Chat,
+  type ChatAdapter,
+  ChatError,
+  type ChatMessage,
+  ChatThread,
+} from "effect/chat"
 import type { Chats } from "../daemon/Chats.ts"
 import type { Config } from "../executor/Config.ts"
 import * as ChatMedia from "./ChatMedia.ts"
@@ -43,6 +49,7 @@ const dispatch = Effect.fnUntraced(
     upload: (
       content: Uint8Array,
     ) => Effect.Effect<ChatOperation.MediaRef, ConnectorError>,
+    files: ReadonlyArray<ChatAdapter.File>,
   ): Effect.fn.Return<unknown, ChatError.ChatError> {
     const chat = yield* chats.get(request.target.connectionId)
     // Ingress stores Discord's opaque channel id, not a formatted ChatThread.
@@ -54,6 +61,7 @@ const dispatch = Effect.fnUntraced(
             markdown: operation.markdown,
             replyTo: operation.replyTo,
             actions: operation.actions,
+            files,
           })
           .pipe(
             Effect.map((posted) => ({
@@ -257,6 +265,7 @@ export const make = Effect.fn("CloudConnector.ChatDelivery.make")(
   }) {
     const request = yield* makeRequest(options.config)
     const upload = yield* ChatMedia.make(options.config)
+    const read = yield* ChatMedia.makeReader(options.config)
     const mutex = yield* Semaphore.make(1)
     const owner = {
       workspaceId: options.workspaceId,
@@ -324,6 +333,33 @@ export const make = Effect.fn("CloudConnector.ChatDelivery.make")(
         record.request.operation._tag === "download" ? invalid : unknown
       yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
+          const operation = reserved.record.request.operation
+          const files: Array<ChatAdapter.File> = []
+          if (operation._tag === "post" && operation.files !== undefined) {
+            // Until preparation finishes, no provider side effect is possible.
+            acknowledgements.set(record.request.id, {
+              record: reserved.record,
+              result: invalid,
+            })
+            const prepared = yield* Effect.exit(
+              restore(
+                Effect.forEach(operation.files, (file, index) =>
+                  read(reserved.record, index).pipe(
+                    Effect.map((content) => ({
+                      name: file.name,
+                      contentType: file.contentType,
+                      content,
+                    })),
+                  ),
+                ),
+              ),
+            )
+            if (Exit.isFailure(prepared)) {
+              yield* acknowledge(reserved.record, invalid)
+              return
+            }
+            files.push(...prepared.value)
+          }
           // Own only reservations acquired here. A restart never settles someone else's send.
           acknowledgements.set(record.request.id, {
             record: reserved.record,
@@ -331,8 +367,11 @@ export const make = Effect.fn("CloudConnector.ChatDelivery.make")(
           })
           const sent = yield* Effect.exit(
             restore(
-              dispatch(options.chats, reserved.record.request, (content) =>
-                upload(reserved.record, content),
+              dispatch(
+                options.chats,
+                reserved.record.request,
+                (content) => upload(reserved.record, content),
+                files,
               ).pipe(
                 Effect.flatMap(
                   Schema.decodeUnknownEffect(

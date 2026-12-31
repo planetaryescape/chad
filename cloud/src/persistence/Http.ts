@@ -200,6 +200,54 @@ export const makePersistenceHandler = Effect.gen(function* () {
       )
 
   const routes: Readonly<Record<string, Route>> = {
+    "/api/persistence/chat/post/upload": (request, principal) =>
+      Effect.gen(function* () {
+        if (request.headers.get("content-type") !== "application/octet-stream")
+          return yield* new InputError({ reason: "unsupported_media_type" })
+        const header = request.headers.get("x-chad-chat-media")
+        if (
+          header === null ||
+          new TextEncoder().encode(header).byteLength > 32768 ||
+          request.body === null
+        )
+          return yield* new M.PersistenceError({ reason: "invalid_input" })
+        const input = yield* M.decode(
+          Schema.fromJsonString(Chat.PostUpload),
+          yield* Effect.try({
+            try: () => decodeURIComponent(header),
+            catch: () => new M.PersistenceError({ reason: "invalid_input" }),
+          }),
+        )
+        yield* chatProducer(principal, input.execution)
+        const length = request.headers.get("content-length")
+        if (length !== null && length !== String(input.file.media.bytes))
+          return yield* new M.PersistenceError({ reason: "invalid_input" })
+        return yield* chat.uploadPost(
+          input.execution.machine.machineId,
+          input,
+          request.body,
+        )
+      }),
+    "/api/persistence/chat/post/content": command(
+      Schema.Struct({
+        owner: Connections.ConnectionOwner,
+        ...Chat.PostContent.fields,
+      }),
+      ({ owner, ...input }, principal) =>
+        Effect.gen(function* () {
+          yield* connectionOwner(principal, owner, input.connectionId)
+          const { body, media } = yield* chat.postContent(owner, input)
+          return new Response(body, {
+            headers: {
+              "content-type": "application/octet-stream",
+              "content-length": String(media.bytes),
+              "x-chad-sha256": media.sha256,
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff",
+            },
+          })
+        }),
+    ),
     "/api/persistence/chat/media/upload": (request, principal) =>
       Effect.gen(function* () {
         if (request.headers.get("content-type") !== "application/octet-stream")

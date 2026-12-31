@@ -12,7 +12,7 @@ import {
   Schema,
   Stream,
 } from "effect"
-import { ChatThread } from "effect/chat"
+import { Chat, ChatMarkdown, ChatThread } from "effect/chat"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { expect } from "vitest"
@@ -66,10 +66,29 @@ const setup = Effect.fnUntraced(function* (
 ) {
   const requests: Array<Operation.Request> = []
   const gets: Array<typeof Operation.Get.Type> = []
+  const uploads: Array<{
+    input: typeof Operation.PostUpload.Type
+    content: Uint8Array
+  }> = []
+  let uploadStatus = 200
   const http = HttpClient.make((request, url) =>
     Effect.gen(function* () {
       expect(request.headers.authorization).toBe("Bearer machine-fixture")
       if (request.body._tag !== "Uint8Array") throw new Error("Expected JSON")
+      if (url.pathname.endsWith("/post/upload")) {
+        const input = yield* Schema.decodeEffect(
+          Schema.fromJsonString(Operation.PostUpload),
+        )(decodeURIComponent(request.headers["x-chad-chat-media"] ?? ""))
+        expect(input.file.media).toEqual({
+          bytes: request.body.body.byteLength,
+          sha256: createHash("sha256").update(request.body.body).digest("hex"),
+        })
+        uploads.push({ input, content: request.body.body })
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json(input.file.media, { status: uploadStatus }),
+        )
+      }
       const raw: unknown = JSON.parse(
         new TextDecoder().decode(request.body.body),
       )
@@ -113,7 +132,15 @@ const setup = Effect.fnUntraced(function* (
     machineId: "desktop",
     token: Redacted.make("machine-fixture"),
   }).pipe(Effect.provideService(HttpClient.HttpClient, http))
-  return { bind, requests, gets }
+  return {
+    bind,
+    requests,
+    gets,
+    uploads,
+    rejectUploads: () => {
+      uploadStatus = 403
+    },
+  }
 })
 
 it.effect(
@@ -542,7 +569,7 @@ it.effect(
 )
 
 it.effect(
-  "writes refuse wrong scope, expired authority and unsupported file content without creating intents",
+  "writes refuse wrong scope, expired authority and oversized file content without creating intents",
   () =>
     Effect.gen(function* () {
       const { bind, requests } = yield* setup(() => ({
@@ -572,18 +599,16 @@ it.effect(
         yield* Effect.result(
           chat.post(thread, {
             markdown: "do not drop file",
-            files: [
-              {
-                name: "data",
-                contentType: "application/octet-stream",
-                content: bytes,
-              },
-            ],
+            files: Array.from({ length: 11 }, () => ({
+              name: "data",
+              contentType: "application/octet-stream",
+              content: bytes,
+            })),
           }),
         ),
       ).toMatchObject({
         _tag: "Failure",
-        failure: { reason: { _tag: "Unsupported", capability: "files" } },
+        failure: { reason: { _tag: "TooLarge", subject: "files" } },
       })
       expect(requests).toHaveLength(0)
       expect(
@@ -598,10 +623,12 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const accepted = yield* Deferred.make<void>()
-      const { bind, requests } = yield* setup((_, count) => ({
-        result: { _tag: "post", id: "message", thread, timestamp: 1234 },
-        status: count === 1 ? 503 : 200,
-      }))
+      const { bind, requests, uploads, rejectUploads } = yield* setup(
+        (_, count) => ({
+          result: { _tag: "post", id: "message", thread, timestamp: 1234 },
+          status: count === 1 ? 503 : 200,
+        }),
+      )
       const read = bind(
         execution,
         target,
@@ -611,6 +638,18 @@ it.effect(
         read.post(thread, {
           markdown: "  exact é📎  ",
           replyTo: { messageId: "original" },
+          files: [
+            {
+              name: "résumé 📎.bin",
+              contentType: "application/octet-stream",
+              content: bytes,
+            },
+            {
+              name: "empty.md",
+              contentType: "text/markdown",
+              content: new Uint8Array(),
+            },
+          ],
         }),
       )
       yield* Deferred.await(accepted)
@@ -625,5 +664,50 @@ it.effect(
       })
       expect(requests).toHaveLength(2)
       expect(requests[0]).toEqual(requests[1])
+      expect(uploads).toHaveLength(2)
+      expect(uploads.map((item) => item.content)).toEqual([
+        bytes,
+        new Uint8Array(),
+      ])
+      expect(
+        uploads.every(
+          (item) =>
+            item.input.id === requests[0]?.id &&
+            item.input.execution.attemptId === "attempt",
+        ),
+      ).toBe(true)
+      expect(requests[0]?.operation).toMatchObject({
+        files: uploads.map((item) => item.input.file),
+      })
+      const long = "First paragraph\n" + "é📎".repeat(2500)
+      const split = yield* ChatMarkdown.post(thread, long, {
+        maxParts: 1,
+        minWriteInterval: Duration.zero,
+        overflow: { file: { name: "answer.md" } },
+      }).pipe(Effect.provideService(Chat.Chat, read))
+      const overflow = uploads.at(-1)
+      expect(overflow?.input.file.name).toBe("answer.md")
+      expect(
+        split.parts
+          .filter((part) => part.kind === "text")
+          .map((part) => part.text)
+          .join("") + new TextDecoder().decode(overflow?.content),
+      ).toBe(long)
+      const acceptedCount = requests.length
+      rejectUploads()
+      expect(
+        yield* Effect.result(
+          read.post(thread, {
+            markdown: "not deliverable",
+            files: [
+              { name: "refused", contentType: "text/plain", content: bytes },
+            ],
+          }),
+        ),
+      ).toMatchObject({
+        _tag: "Failure",
+        failure: { retry: "denied", reason: { _tag: "Forbidden" } },
+      })
+      expect(requests).toHaveLength(acceptedCount)
     }),
 )

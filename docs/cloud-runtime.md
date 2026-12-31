@@ -612,6 +612,21 @@ and checksum against the completed result, including when HTTP uses chunked
 transfer without Content-Length. Connector credentials cannot read this route.
 These retained operational copies are not a verified backup or restore process.
 
+Outbound posts stage private immutable files before enqueue. File identities
+bind the operation ID, running execution, conversation, index, checksum and
+length. Cloudflare checks current producer authority before and after upload,
+then verifies every object before publishing a deliverable intent. A partial
+upload cannot send a caption without its files. The relay accepts at most ten
+files totaling 25 MiB per post; the provider can impose a lower limit.
+
+Only the current connector's exact reservation can read outbound file bytes.
+Cloudflare rechecks authority after the object read. The connector verifies
+every file before invoking the provider, preserving names and content types.
+Failed preparation records a denied failure without a provider call; an
+interrupted send remains uncertain. Lost completion acknowledgements retry
+neither file downloads nor provider sends. Staged objects have no public URLs
+and no automatic pruning; they are operational copies, not verified backups.
+
 The native executor client submits caller-owned immutable IDs, retries only
 idempotent HTTP intent/read requests and waits for the connector's result. It
 rejects a response for another request, conversation or lifecycle state. A
@@ -629,7 +644,7 @@ the same durable transport and check the current execution gate on each call.
 A failed cloud operation never falls back to a local provider connection.
 History and thread-detail reads share this client but are not yet wired into
 every executor caller. Plugin Chat still uses local adapters. The relay refuses
-outbound file posts, thread creation, user lookups and interaction follow-ups
+thread creation, user lookups and interaction follow-ups
 with typed Unsupported errors rather than dropping content or using a local token.
 
 The remaining Chat operations, executor wiring, command
