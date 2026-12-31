@@ -23,6 +23,7 @@ import {
 } from "../plugins/request-secret/Form.ts"
 import type * as Interactions from "./Interactions.ts"
 import { CloudError } from "./Protocol.ts"
+import { ModelSettings } from "./Wire.ts"
 
 export type LocalCommand = "model" | "mention"
 type Command = keyof Interactions.CommandPorts
@@ -115,11 +116,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       Effect.asVoid,
     )
   const remote = Effect.fnUntraced(function* (
-    command: "stop" | "new" | "status" | "safe",
+    command: "stop" | "new" | "status" | "safe" | "model",
     eventId: string,
     thread: ChatThread.ChatThread,
     userId: string,
     text = "",
+    model?: typeof ModelSettings.Type,
   ) {
     if (!owner(userId) || thread.platform !== "discord") return
     const receipt = yield* options.client.ingest({
@@ -131,11 +133,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       text,
       platform: "discord",
       command: command === "new" ? "reset" : command,
+      ...(model === undefined ? {} : { model }),
     })
     yield* options.accepted(receipt, { thread, userId })
   })
   const local = Effect.fnUntraced(function* (
-    command: LocalCommand,
+    command: "mention",
     text: string,
     thread: ChatThread.ChatThread,
     userId: string,
@@ -144,35 +147,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     if (!owner(userId)) return
     const say = post(thread, userId)
     switch (command) {
-      case "model": {
-        const request = ModelSpec.parseWords(
-          text.trim().split(/\s+/).filter(Boolean),
-        )
-        if (Result.isFailure(request)) return yield* say(request.failure)
-        const account = yield* Deferred.await(state.account)
-        if (!owner(userId)) return
-        const link = connection.format.link(thread)
-        return yield* Server.modelCommand(
-          account,
-          request.success,
-          Queue.caller(undefined),
-          {
-            print: (prompt) =>
-              say(Messages.loginPrompt(prompt.verifyUrl, prompt.code)),
-            leader: {
-              id: `model ${link}`,
-              ownerPresent: true,
-              link,
-              post: say,
-              notice: say,
-              waiting: Effect.void,
-            },
-          },
-        ).pipe(
-          Effect.catch((error) => Effect.succeed(error.text)),
-          Effect.flatMap(say),
-        )
-      }
       case "mention": {
         const facts = yield* Effect.all([
           kind === undefined
@@ -230,6 +204,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     kind?: ChatEvent.ThreadKind,
   ) {
     if (!owner(userId) || thread.platform !== "discord") return
+    if (command === "model") {
+      const parsed = ModelSpec.parseWords(
+        text.trim().split(/\s+/).filter(Boolean),
+      )
+      const settings = Result.isFailure(parsed)
+        ? Option.none()
+        : Schema.decodeUnknownOption(ModelSettings, {
+            onExcessProperty: "error",
+          })(parsed.success)
+      if (Option.isNone(settings)) {
+        if (!(yield* options.claim({ eventId, command, thread, userId })))
+          return
+        return yield* post(thread, userId)(Messages.modelUsage)
+      }
+      return yield* remote(command, eventId, thread, userId, "", settings.value)
+    }
     if (command === "safe") {
       const to = text.trim().toLowerCase()
       return yield* remote(

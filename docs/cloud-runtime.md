@@ -696,6 +696,21 @@ Once the consistency-critical switch starts, a later revocation cannot undo
 that local change; completion still rechecks permission before publishing a
 reply. A state query reports that executor's state, not a workspace-wide mode.
 
+`/model` also runs on the assigned executor through this queue. The connector
+parses supported settings before admission; invalid syntax gets a deduplicated
+usage reply without uploading its arguments. Changes recheck authority after
+acquiring the executor's model-settings lock and after trial requests, before
+storing settings. Cloud commands use existing credentials only: they neither
+start nor join interactive login. A missing Codex login directs the owner to
+run `chad login` on that executor; login codes stay local.
+
+Model files each save atomically, but a hard kill can interrupt a change between
+files. A reconciled command therefore never repeats a model mutation, which
+could overwrite a newer local edit. It reports the uncertainty and asks the
+owner to inspect `/model` before retrying. Read-only `/model` can run again and
+shows the settings actually loaded from the executor's volume. Completion and
+response delivery retain the same immutable acknowledgement rules as `/status`.
+
 The remaining Chat operations, executor wiring, command
 handoff, standalone connector startup and enrollment are still required before removing
 bot credentials from executors or enabling connection transfer. Secrets,

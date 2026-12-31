@@ -102,6 +102,12 @@ export const ExecutionEvent = Schema.TaggedUnion({
   Restart: { note: Text },
 }).check(Schema.makeFilter((value) => jsonBytes(value) <= 524_288))
 export type ExecutionEvent = typeof ExecutionEvent.Type
+export const ModelSettings = Schema.Struct({
+  main: Schema.optionalKey(IngressIdentifier),
+  subagent: Schema.optionalKey(Schema.NullOr(IngressIdentifier)),
+  summarizer: Schema.optionalKey(Schema.NullOr(IngressIdentifier)),
+  fast: Schema.optionalKey(Schema.Boolean),
+})
 export const RequestPayload = Schema.TaggedUnion({
   Message: {
     text: Text,
@@ -110,8 +116,9 @@ export const RequestPayload = Schema.TaggedUnion({
   },
   Plugin: { plugin: Identifier, input: BoundedJson },
   Command: {
-    command: Schema.Literals(["status", "safe"]),
+    command: Schema.Literals(["status", "safe", "model"]),
     to: Schema.optionalKey(Schema.Literals(["on", "off"])),
+    model: Schema.optionalKey(ModelSettings),
     target: Schema.Struct({
       workspaceId: IngressIdentifier,
       connectionId: IngressIdentifier,

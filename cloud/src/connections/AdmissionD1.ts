@@ -91,6 +91,7 @@ export const layer = Layer.effect(
               messageId: payload.target.eventId,
               text: payload.to ?? "",
               command: payload.command,
+              ...(payload.model === undefined ? {} : { model: payload.model }),
             }).pipe(
               Effect.provideService(D1Binding, binding),
               Effect.mapError((error) => {

@@ -1,5 +1,6 @@
 import { Effect, Match, Option, Schema } from "effect"
 import * as Messages from "../Messages.ts"
+import * as ModelSpec from "../ModelSpec.ts"
 import * as P from "./Protocol.ts"
 import { TurnError, TurnExecutor, type Authority } from "./TurnExecutor.ts"
 import * as W from "./Wire.ts"
@@ -15,6 +16,10 @@ export const make = (options: {
   readonly authorize: (
     execution: P.ExecutionRef,
   ) => Effect.Effect<void, P.CloudError>
+  readonly model: (
+    request: typeof W.ModelSettings.Type,
+    verify: Effect.Effect<boolean>,
+  ) => Effect.Effect<string>
   readonly redact: (text: string) => string
 }): TurnExecutor["Service"] => {
   const stopped = Effect.fnUntraced(function* (
@@ -80,6 +85,18 @@ export const make = (options: {
               ),
             ),
           ),
+          Match.when("model", () => {
+            const request = command.model ?? {}
+            if (snapshot.resumed && !ModelSpec.isShow(request))
+              return Effect.succeed(Messages.cloudModelInterrupted)
+            return options.model(
+              request,
+              options.authorize(execution).pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              ),
+            )
+          }),
           Match.exhaustive,
         )
         yield* authority.beforeAction
@@ -92,7 +109,10 @@ export const make = (options: {
               Messages.cloudCommandStatus(options.redact(text)),
             ),
             Match.when("safe", () =>
-              Messages.cloudCommandSafe(options.redact(text)),
+              Messages.cloudCommandText(options.redact(text), "safe"),
+            ),
+            Match.when("model", () =>
+              Messages.cloudCommandText(options.redact(text), "model"),
             ),
             Match.exhaustive,
           ),

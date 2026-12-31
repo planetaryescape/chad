@@ -128,11 +128,14 @@ export class Models extends Context.Service<
     }>
     /**
      * `chad model` and `/model` with a change: the login when one is needed, the trial requests, the store and the
-     * generation bump, one change at a time. It gives what the command prints.
+     * generation bump, one change at a time. It gives what the command prints. An optional authority check runs
+     * after acquiring the semaphore and again after preparation, before the uninterruptible store. False refuses
+     * the change without storing or moving the active generation.
      */
     readonly change: (
       request: Request,
       login: Effect.Effect<void, Unchanged>,
+      verify?: Effect.Effect<boolean>,
     ) => Effect.Effect<string, Unchanged>
     /**
      * The title of a thread from the message that opened it, on the sub-agent model when one is set and the main model
@@ -202,9 +205,12 @@ export const make = (options: {
       Effect.provideService(Login.Unattended, true),
       Effect.provideContext(requirements),
     ),
-    change: (request, login) =>
+    change: (request, login, verify = Effect.succeed(true)) =>
       changes.withPermit(
         Effect.gen(function* () {
+          if (!(yield* verify)) {
+            return yield* new Unchanged({ text: Messages.commandNotOwner })
+          }
           // Planned on what the change before this one stored, since only one runs at a time.
           const planned = yield* prepare({
             current,
@@ -213,6 +219,9 @@ export const make = (options: {
             deadline,
             login,
           })
+          if (!(yield* verify)) {
+            return yield* new Unchanged({ text: Messages.commandNotOwner })
+          }
           // The store and the settings in force move together: an interrupt waits for both, and a store that fails
           // part way reads the files again, so the daemon runs what the volume holds.
           yield* Effect.uninterruptible(

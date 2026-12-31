@@ -208,7 +208,10 @@ export const layer = Layer.effect(
       )
       if (!policy.actorIds.includes(input.actorId))
         return yield* new M.PersistenceError({ reason: "forbidden" })
-      const reserved = input.command === "status" || input.command === "safe"
+      const reserved =
+        input.command === "status" ||
+        input.command === "safe" ||
+        input.command === "model"
       if (!reserved) {
         const claimed = yield* M.query(() =>
           db
@@ -271,6 +274,9 @@ export const layer = Layer.effect(
                 ...(input.command === "safe" &&
                 (input.text === "on" || input.text === "off")
                   ? { to: input.text }
+                  : {}),
+                ...(input.command === "model" && input.model !== undefined
+                  ? { model: input.model }
                   : {}),
                 target: {
                   workspaceId: input.workspaceId,

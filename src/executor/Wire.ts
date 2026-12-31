@@ -123,9 +123,16 @@ export const Execution = Schema.Struct({
 })
 export type Execution = typeof Execution.Type
 const IngressId = Schema.NonEmptyString.check(Schema.isMaxLength(256))
+export const ModelSettings = Schema.Struct({
+  main: Schema.optionalKey(IngressId),
+  subagent: Schema.optionalKey(Schema.NullOr(IngressId)),
+  summarizer: Schema.optionalKey(Schema.NullOr(IngressId)),
+  fast: Schema.optionalKey(Schema.Boolean),
+})
 export const Command = Schema.TaggedStruct("Command", {
-  command: Schema.Literals(["status", "safe"]),
+  command: Schema.Literals(["status", "safe", "model"]),
   to: Schema.optionalKey(Schema.Literals(["on", "off"])),
+  model: Schema.optionalKey(ModelSettings),
   target: Schema.Struct({
     workspaceId: IngressId,
     connectionId: IngressId,
@@ -135,7 +142,9 @@ export const Command = Schema.TaggedStruct("Command", {
   }),
 }).check(
   Schema.makeFilter(
-    (input) => input.command !== "status" || input.to === undefined,
+    (input) =>
+      (input.command === "safe" || input.to === undefined) &&
+      (input.command === "model" || input.model === undefined),
   ),
 )
 export const Payload = Schema.TaggedUnion({
@@ -148,6 +157,7 @@ export const Payload = Schema.TaggedUnion({
   Command: {
     command: Command.fields.command,
     to: Command.fields.to,
+    model: Command.fields.model,
     target: Command.fields.target,
   },
 })

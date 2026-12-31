@@ -64,6 +64,7 @@ test("reserved status executes without model history, redacts and bounds results
       let revoked = false
       let commandApproved = true
       let safe: "on" | "off" = "off"
+      const models: Array<typeof W.ModelSettings.Type> = []
       let report = "Recent: fixture-secret"
       const acknowledged = new Set<string>()
       const authority = {
@@ -131,6 +132,11 @@ test("reserved status executes without model history, redacts and bounds results
           if (to !== undefined) safe = to
           return `Safe mode: ${safe}`
         }),
+        model: Effect.fnUntraced(function* (request, verify) {
+          expect(yield* verify).toBe(true)
+          models.push(request)
+          return "Model result: fixture-secret"
+        }),
         redact: (text) => text.replaceAll("fixture-secret", "[redacted]"),
       })
       expect(yield* executor.run(execution, snapshot, authority)).toEqual({
@@ -193,8 +199,49 @@ test("reserved status executes without model history, redacts and bounds results
       ).toMatchObject({ status: 403 })
       expect(safe).toBe("on")
       commandApproved = true
+      const modelSnapshot = {
+        ...snapshot,
+        payload: {
+          ...command,
+          command: "model",
+          model: { main: "openai/next", subagent: null, fast: false },
+        },
+      }
+      expect(yield* executor.run(execution, modelSnapshot, authority)).toEqual({
+        _tag: "Answered",
+        summary: "Model result: [redacted]",
+      })
+      expect(models).toEqual([
+        { main: "openai/next", subagent: null, fast: false },
+      ])
+      const uncertain = yield* executor.run(
+        execution,
+        { ...modelSnapshot, resumed: true },
+        authority,
+      )
+      expect(uncertain).toMatchObject({
+        _tag: "Answered",
+        summary: expect.stringContaining("I did not repeat the change"),
+      })
+      expect(models).toHaveLength(1)
+      yield* executor.run(
+        execution,
+        {
+          ...modelSnapshot,
+          resumed: true,
+          payload: { ...command, command: "model" },
+        },
+        authority,
+      )
+      expect(models).toEqual([
+        { main: "openai/next", subagent: null, fast: false },
+        {},
+      ])
       for (const payload of [
-        { ...command, command: "model" },
+        { ...command, command: "unsupported" },
+        { ...command, model: {} },
+        { ...command, command: "model", to: "on" },
+        { ...command, command: "model", model: { fast: "on" } },
         { ...command, to: "on" },
         { ...command, command: "safe", to: "unrecognized" },
         { ...command, target: { ...command.target, actorId: "" } },

@@ -47,7 +47,7 @@ import type * as Apply from "./Apply.ts"
 import type { Commands } from "./Connections.ts"
 import * as Filesystem from "./Filesystem.ts"
 import * as Logger from "./Logger.ts"
-import type * as Login from "./Login.ts"
+import * as Login from "./Login.ts"
 import type * as Model from "./Model.ts"
 import * as Queue from "./Queue.ts"
 import type { Volume } from "./Volume.ts"
@@ -163,10 +163,17 @@ export const modelState = (account: Account): Effect.Effect<ModelState> =>
   }))
 
 /** Where a login that `chad model` or `/model` needs tells its code, as `Login.login` takes it. */
-export interface LoginPrompt {
-  readonly print: (prompt: Login.Prompt) => Effect.Effect<void>
-  readonly leader?: Login.SessionRef
-}
+export type LoginPrompt =
+  | {
+      readonly print: (prompt: Login.Prompt) => Effect.Effect<void>
+      readonly leader?: Login.SessionRef
+    }
+  | {
+      readonly unattended: {
+        readonly machineId: string
+        readonly verify: Effect.Effect<boolean>
+      }
+    }
 
 /**
  * `chad model` and `/model` in the daemon, which run the one call and print the same text. With no
@@ -186,21 +193,38 @@ export const modelCommand = (
         Status.modelLogin(state),
       )
     }
-    const login = account.login.login(prompt.print, prompt.leader).pipe(
-      Effect.asVoid,
-      Effect.mapError(
-        (error) =>
-          new ModelSpec.Unchanged({
-            text: Messages.modelLoginFailed(
-              error._tag === "LoginTimedOut" ? "TimedOut" : error.reason,
-            ),
-          }),
-      ),
-    )
-    return yield* account.models.change(request, login).pipe(
-      Effect.tapError(() => Queue.ran("model", caller, "refused")),
-      Effect.tap(() => Queue.ran("model", caller, "changed")),
-    )
+    const unattended = "unattended" in prompt
+    const login = unattended
+      ? account.login.auth.get.pipe(
+          Effect.asVoid,
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.fail(
+                  new ModelSpec.Unchanged({
+                    text: Messages.cloudModelLogin(prompt.unattended.machineId),
+                  }),
+                ),
+          ),
+        )
+      : account.login.login(prompt.print, prompt.leader).pipe(
+          Effect.asVoid,
+          Effect.mapError(
+            (error) =>
+              new ModelSpec.Unchanged({
+                text: Messages.modelLoginFailed(
+                  error._tag === "LoginTimedOut" ? "TimedOut" : error.reason,
+                ),
+              }),
+          ),
+        )
+    return yield* account.models
+      .change(request, login, unattended ? prompt.unattended.verify : undefined)
+      .pipe(
+        Effect.provideService(Login.Unattended, unattended),
+        Effect.tapError(() => Queue.ran("model", caller, "refused")),
+        Effect.tap(() => Queue.ran("model", caller, "changed")),
+      )
   })
 
 /** What "Recent" reads from the database. */

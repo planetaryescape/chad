@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { MachineId } from "../execution/Protocol.ts"
+import { MachineId, ModelSettings } from "../execution/Protocol.ts"
 import * as M from "../persistence/Model.ts"
 
 export const Address = Schema.Struct({
@@ -38,8 +38,9 @@ export const Incoming = Schema.Struct({
   text: Schema.String.check(Schema.isMaxLength(16_384)),
   platform: Schema.optionalKey(Schema.Literal("discord")),
   command: Schema.optionalKey(
-    Schema.Literals(["stop", "reset", "status", "safe"]),
+    Schema.Literals(["stop", "reset", "status", "safe", "model"]),
   ),
+  model: Schema.optionalKey(ModelSettings),
   attachments: Schema.optionalKey(
     Schema.Array(M.Identifier).check(Schema.isMaxLength(100)),
   ),
@@ -53,6 +54,9 @@ export const Incoming = Schema.Struct({
         (input.text === "" && (input.attachments?.length ?? 0) === 0)) &&
       (input.command !== "safe" ||
         (["", "on", "off"].includes(input.text) &&
-          (input.attachments?.length ?? 0) === 0)),
+          (input.attachments?.length ?? 0) === 0)) &&
+      (input.command === "model" || input.model === undefined) &&
+      (input.command !== "model" ||
+        (input.text === "" && (input.attachments?.length ?? 0) === 0)),
   ),
 )

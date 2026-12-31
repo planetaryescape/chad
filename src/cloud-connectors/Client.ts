@@ -1,7 +1,7 @@
 import { ByteSize, Context, Effect, Layer, Redacted, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpIncomingMessage } from "effect/http"
 import type { Config } from "../executor/Config.ts"
-import { Command, Control } from "../executor/Wire.ts"
+import { Command, Control, ModelSettings } from "../executor/Wire.ts"
 import * as RequestTiming from "../executor/RequestTiming.ts"
 
 export interface ScopedConfig {
@@ -32,8 +32,9 @@ export const Incoming = Schema.Struct({
   text: Schema.String.check(Schema.isMaxLength(16_384)),
   platform: Schema.optionalKey(Schema.Literal("discord")),
   command: Schema.optionalKey(
-    Schema.Literals(["stop", "reset", "status", "safe"]),
+    Schema.Literals(["stop", "reset", "status", "safe", "model"]),
   ),
+  model: Schema.optionalKey(ModelSettings),
   attachments: Schema.optionalKey(
     Schema.Array(Id).check(Schema.isMaxLength(100)),
   ),
@@ -47,7 +48,10 @@ export const Incoming = Schema.Struct({
         (input.text === "" && (input.attachments?.length ?? 0) === 0)) &&
       (input.command !== "safe" ||
         (["", "on", "off"].includes(input.text) &&
-          (input.attachments?.length ?? 0) === 0)),
+          (input.attachments?.length ?? 0) === 0)) &&
+      (input.command === "model" || input.model === undefined) &&
+      (input.command !== "model" ||
+        (input.text === "" && (input.attachments?.length ?? 0) === 0)),
   ),
 )
 export const Record = Schema.Struct({

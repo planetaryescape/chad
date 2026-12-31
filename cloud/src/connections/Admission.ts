@@ -9,7 +9,7 @@ export const ReceiptInput = Schema.Struct({
   ...P.AdmitInput.fields,
   machineId: P.MachineId,
   command: Schema.optionalKey(
-    Schema.Literals(["stop", "reset", "status", "safe"]),
+    Schema.Literals(["stop", "reset", "status", "safe", "model"]),
   ),
 })
 export const Receive = Schema.Struct({
@@ -24,11 +24,16 @@ export const Receive = Schema.Struct({
 }).check(
   Schema.makeFilter((input) => {
     if (input.payload._tag === "Message")
-      return input.command !== "status" && input.command !== "safe"
+      return (
+        input.command !== "status" &&
+        input.command !== "safe" &&
+        input.command !== "model"
+      )
     if (
       input.payload._tag !== "Command" ||
       input.command !== input.payload.command ||
-      (input.payload.command === "status" && input.payload.to !== undefined)
+      (input.payload.command !== "safe" && input.payload.to !== undefined) ||
+      (input.payload.command !== "model" && input.payload.model !== undefined)
     )
       return false
     const target = input.payload.target

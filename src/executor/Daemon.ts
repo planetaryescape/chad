@@ -39,6 +39,7 @@ import * as Discord from "../daemon/Discord.ts"
 import * as Notices from "../daemon/Notices.ts"
 import * as Persona from "../daemon/Persona.ts"
 import * as Server from "../daemon/Server.ts"
+import * as Queue from "../daemon/Queue.ts"
 import * as Login from "../daemon/Login.ts"
 import * as AntigravityLogin from "../daemon/AntigravityLogin.ts"
 import * as Model from "../daemon/Model.ts"
@@ -1162,6 +1163,18 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
         fallback: yield* TurnExecutor,
         status: Server.statusText(state),
         authorize: commandState.authorize,
+        model: (request, verify) =>
+          Deferred.await(state.account).pipe(
+            Effect.flatMap((account) =>
+              Server.modelCommand(account, request, Queue.caller(undefined), {
+                unattended: {
+                  machineId: config.machineId,
+                  verify,
+                },
+              }),
+            ),
+            Effect.catch((error) => Effect.succeed(error.text)),
+          ),
         safe: (to, verify) =>
           Deferred.await(state.repository).pipe(
             Effect.flatMap((repository) =>

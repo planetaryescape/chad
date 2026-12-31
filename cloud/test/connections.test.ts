@@ -1151,6 +1151,57 @@ it("durably queues status and messages without steering, atomically completes on
       expect(
         (yield* pending()).items.map((notice) => notice.text).sort(),
       ).toEqual(["safe result on", "safe result query"])
+      for (const [index, model] of [
+        {},
+        { main: "openai/next", subagent: null, fast: false },
+        { summarizer: "openai/summary", fast: true },
+      ].entries()) {
+        const input = {
+          ...incoming,
+          messageId: `interaction/model-${index}`,
+          command: "model",
+          model,
+        }
+        const request = yield* admit(input)
+        expect(request.payload).toMatchObject({
+          _tag: "Command",
+          command: "model",
+          model,
+        })
+        expect(yield* ingest(input)).toEqual({ _tag: "Admitted", request })
+        expect(
+          (yield* call({ ...input, model: { main: "openai/different" } }))
+            .status,
+        ).toBe(409)
+        for (const invalid of [
+          { ...input, text: "never upload command text" },
+          { ...input, attachments: ["file"] },
+          { ...input, model: { fast: "on" } },
+          { ...input, model: { main: "x".repeat(257) } },
+          { ...input, command: "status" },
+        ])
+          expect((yield* call(invalid)).status).toBe(400)
+        const ref = yield* claim(request)
+        yield* commands.authorize(executorId, { execution: ref })
+        yield* execution.complete(
+          executorId,
+          completion(ref, `model result ${index}`),
+        )
+        expect(
+          (yield* commands
+            .authorize(executorId, { execution: ref })
+            .pipe(Effect.result))._tag,
+        ).toBe("Failure")
+      }
+      expect(
+        (yield* pending()).items.map((notice) => notice.text).sort(),
+      ).toEqual([
+        "model result 0",
+        "model result 1",
+        "model result 2",
+        "safe result on",
+        "safe result query",
+      ])
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

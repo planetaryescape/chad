@@ -95,7 +95,11 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
     }
     if (path === "/api/connections/ingest") {
       const input = Schema.decodeUnknownSync(Connector.Incoming)(body)
-      if (input.command === "status" || input.command === "safe") {
+      if (
+        input.command === "status" ||
+        input.command === "safe" ||
+        input.command === "model"
+      ) {
         response.end(
           JSON.stringify({
             _tag: "Admitted",
@@ -110,6 +114,7 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
                 ...(input.command === "safe" && input.text !== ""
                   ? { to: input.text }
                   : {}),
+                ...(input.model === undefined ? {} : { model: input.model }),
                 target: {
                   workspaceId: input.workspaceId,
                   connectionId: input.connectionId,
@@ -363,6 +368,29 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
         expect(JSON.stringify(requests)).not.toContain(
           "unrecognized-private-value",
         )
+        for (const [text, settings] of [
+          ["", {}],
+          [
+            "openai/next --subagent none --fast off",
+            { main: "openai/next", subagent: null, fast: false },
+          ],
+        ] as const) {
+          const model = yield* fixture.command(thread, "model", {
+            userId: "owner",
+            text,
+          })
+          yield* handler.command(model)
+          yield* handler.command(model)
+          const sent = requests.filter(
+            ({ path }) => path === "/api/connections/ingest",
+          )
+          expect(sent.at(-1)?.body).toMatchObject({
+            command: "model",
+            text: "",
+            model: settings,
+          })
+          expect(sent.at(-1)?.body).toEqual(sent.at(-2)?.body)
+        }
         const stop = yield* fixture.command(thread, "stop", { userId: "owner" })
         yield* handler.command({
           ...stop,
@@ -529,7 +557,7 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
         expect((yield* fixture.messages(thread)).length).toBe(afterModel)
         expect(
           requests.filter(({ path }) => path === "/api/connections/ingest"),
-        ).toHaveLength(10)
+        ).toHaveLength(14)
         const normal = yield* fixture.userPosts(thread, {
           authorId: "owner",
           text: "normal chat",

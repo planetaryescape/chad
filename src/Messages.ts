@@ -689,12 +689,17 @@ export const cloudCommandStatus = (text: string) => {
   return status(text.slice(0, 4096 - suffix.length - 8) + suffix)
 }
 
-export const cloudCommandSafe = (text: string) => {
+export const cloudCommandText = (text: string, command: "safe" | "model") => {
   if (text.length <= 4096) return text
-  const suffix =
-    "\nResponse truncated; run chad safe on this executor to check its state."
+  const suffix = `\nResponse truncated; run chad ${command} on this executor to check its state.`
   return text.slice(0, 4096 - suffix.length) + suffix
 }
+
+export const cloudModelInterrupted =
+  "This executor restarted during the model command. Its settings may have changed. Run /model to inspect them, then retry the change if needed. I did not repeat the change."
+
+export const cloudModelLogin = (machine: string) =>
+  `This model needs a local login on executor ${machine}. Run chad login there, then retry /model. No login code was sent through Cloudflare.`
 
 /** The lines a prompt gets about the files on the owner's message. The model reads them. */
 export const promptFileSaved = (name: string, path: string) =>
