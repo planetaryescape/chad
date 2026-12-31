@@ -37,16 +37,22 @@ export const Incoming = Schema.Struct({
   messageId: M.Identifier,
   text: Schema.String.check(Schema.isMaxLength(16_384)),
   platform: Schema.optionalKey(Schema.Literal("discord")),
-  command: Schema.optionalKey(Schema.Literals(["stop", "reset", "status"])),
+  command: Schema.optionalKey(
+    Schema.Literals(["stop", "reset", "status", "safe"]),
+  ),
   attachments: Schema.optionalKey(
     Schema.Array(M.Identifier).check(Schema.isMaxLength(100)),
   ),
 }).check(
-  Schema.makeFilter((input) =>
-    input.command === "status"
-      ? input.text === "" && (input.attachments?.length ?? 0) === 0
-      : input.text.length > 0 ||
+  Schema.makeFilter(
+    (input) =>
+      (input.text.length > 0 ||
         (input.attachments?.length ?? 0) > 0 ||
-        input.command !== undefined,
+        input.command !== undefined) &&
+      (input.command !== "status" ||
+        (input.text === "" && (input.attachments?.length ?? 0) === 0)) &&
+      (input.command !== "safe" ||
+        (["", "on", "off"].includes(input.text) &&
+          (input.attachments?.length ?? 0) === 0)),
   ),
 )

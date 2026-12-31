@@ -208,7 +208,8 @@ export const layer = Layer.effect(
       )
       if (!policy.actorIds.includes(input.actorId))
         return yield* new M.PersistenceError({ reason: "forbidden" })
-      if (input.command !== "status") {
+      const reserved = input.command === "status" || input.command === "safe"
+      if (!reserved) {
         const claimed = yield* M.query(() =>
           db
             .select()
@@ -231,14 +232,13 @@ export const layer = Layer.effect(
         input.messageId,
       ])
       const session = yield* turns.ingress(owner, input)
-      const imported =
-        input.command === "status"
-          ? null
-          : yield* ImportedReceipts.lookup(
-              session.machineId,
-              session,
-              input,
-            ).pipe(Effect.provideService(D1Binding, binding))
+      const imported = reserved
+        ? null
+        : yield* ImportedReceipts.lookup(
+            session.machineId,
+            session,
+            input,
+          ).pipe(Effect.provideService(D1Binding, binding))
       if (imported !== null) {
         const accepted = yield* M.query(() =>
           db
@@ -255,7 +255,7 @@ export const layer = Layer.effect(
             ...owner,
             connectionId: input.connectionId,
             actorId: input.actorId,
-            ...(input.command === "status"
+            ...(reserved
               ? { threadId: input.threadId, eventId: input.messageId }
               : {}),
           },
@@ -264,33 +264,36 @@ export const layer = Layer.effect(
           ...(input.command === undefined ? {} : { command: input.command }),
           requestKey: `chat-message:${message}`,
           turnId: `chat-turn:${message}`,
-          payload:
-            input.command === "status"
-              ? {
-                  _tag: "Command",
-                  command: "status",
-                  target: {
-                    workspaceId: input.workspaceId,
-                    connectionId: input.connectionId,
-                    threadId: input.threadId,
-                    actorId: input.actorId,
-                    eventId: input.messageId,
-                  },
-                }
-              : {
-                  _tag: "Message",
-                  source: `chat:${input.connectionId}`,
-                  text: input.text,
-                  metadata: C.ChatSource.make({
-                    version: 1,
-                    connection: input.connectionId,
-                    platform: input.platform ?? "discord",
-                    threadId: input.threadId,
-                    messageId: input.messageId,
-                    actorId: input.actorId,
-                    attachments: input.attachments ?? [],
-                  }),
+          payload: reserved
+            ? {
+                _tag: "Command",
+                command: input.command,
+                ...(input.command === "safe" &&
+                (input.text === "on" || input.text === "off")
+                  ? { to: input.text }
+                  : {}),
+                target: {
+                  workspaceId: input.workspaceId,
+                  connectionId: input.connectionId,
+                  threadId: input.threadId,
+                  actorId: input.actorId,
+                  eventId: input.messageId,
                 },
+              }
+            : {
+                _tag: "Message",
+                source: `chat:${input.connectionId}`,
+                text: input.text,
+                metadata: C.ChatSource.make({
+                  version: 1,
+                  connection: input.connectionId,
+                  platform: input.platform ?? "discord",
+                  threadId: input.threadId,
+                  messageId: input.messageId,
+                  actorId: input.actorId,
+                  attachments: input.attachments ?? [],
+                }),
+              },
         }),
       )
     })

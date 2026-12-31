@@ -689,6 +689,13 @@ export const cloudCommandStatus = (text: string) => {
   return status(text.slice(0, 4096 - suffix.length - 8) + suffix)
 }
 
+export const cloudCommandSafe = (text: string) => {
+  if (text.length <= 4096) return text
+  const suffix =
+    "\nResponse truncated; run chad safe on this executor to check its state."
+  return text.slice(0, 4096 - suffix.length) + suffix
+}
+
 /** The lines a prompt gets about the files on the owner's message. The model reads them. */
 export const promptFileSaved = (name: string, path: string) =>
   `The owner attached the file ${name}. It is saved at ${path}.`

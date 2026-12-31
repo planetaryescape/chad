@@ -35,6 +35,7 @@ import * as Server from "../../src/daemon/Server.ts"
 import * as Volume from "../../src/daemon/Volume.ts"
 import * as Admin from "../../src/executor/Admin.ts"
 import * as Commands from "../../src/executor/Commands.ts"
+import * as CommandState from "../../src/executor/CommandState.ts"
 import * as Interactions from "../../src/executor/Interactions.ts"
 import * as RemoteHttp from "../../src/executor/RemoteHttp.ts"
 import { SecretButton } from "../../src/plugins/request-secret/Form.ts"
@@ -45,6 +46,7 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
   const requests: Array<{ path: string; body: unknown }> = []
   const claims = new Set<string>()
   const continuations: Array<unknown> = []
+  let commandApproved = true
   const remote = createServer(async (request, response) => {
     const chunks: Array<Buffer> = []
     for await (const chunk of request) chunks.push(Buffer.from(chunk))
@@ -54,6 +56,17 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
     const path = request.url ?? ""
     requests.push({ path, body })
     response.setHeader("content-type", "application/json")
+    if (path === "/api/connections/commands/authorize") {
+      response.statusCode = commandApproved ? 200 : 403
+      response.end(
+        JSON.stringify(
+          commandApproved
+            ? { authorized: true }
+            : { error: { reason: "forbidden" } },
+        ),
+      )
+      return
+    }
     if (path === "/claim") {
       const input = Schema.decodeUnknownSync(
         Schema.Struct({
@@ -82,7 +95,7 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
     }
     if (path === "/api/connections/ingest") {
       const input = Schema.decodeUnknownSync(Connector.Incoming)(body)
-      if (input.command === "status") {
+      if (input.command === "status" || input.command === "safe") {
         response.end(
           JSON.stringify({
             _tag: "Admitted",
@@ -93,7 +106,10 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
               createdAt: 1,
               payload: {
                 _tag: "Command",
-                command: "status",
+                command: input.command,
+                ...(input.command === "safe" && input.text !== ""
+                  ? { to: input.text }
+                  : {}),
                 target: {
                   workspaceId: input.workspaceId,
                   connectionId: input.connectionId,
@@ -220,6 +236,21 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
         })
         const clientContext = yield* Layer.build(Connector.layer(config))
         const request = yield* RemoteHttp.make(config)
+        const commandState = yield* CommandState.make(config)
+        const commandExecution = {
+          sessionId: "session",
+          requestKey: "safe-request",
+          turnId: "safe-turn",
+          attemptId: "safe-attempt",
+          machine: {
+            machineId: config.machineId,
+            incarnationId: "safe-process",
+          },
+        }
+        const verify = commandState.authorize(commandExecution).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        )
         let current = true
         let targetMachine: string | null = "machine"
         let continuationAccepted = true
@@ -307,6 +338,31 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
           threadId: thread.id,
         })
         expect(requests.some(({ path }) => path === "/claim")).toBe(false)
+        for (const [text, expected] of [
+          [" ON ", "on"],
+          ["off", "off"],
+          ["unrecognized-private-value", ""],
+        ]) {
+          const safe = yield* fixture.command(thread, "safe", {
+            userId: "owner",
+            text,
+          })
+          yield* handler.command(safe)
+          yield* handler.command(safe)
+          const sent = requests.filter(
+            ({ path }) => path === "/api/connections/ingest",
+          )
+          expect(sent.at(-1)?.body).toMatchObject({
+            command: "safe",
+            text: expected,
+          })
+          expect(sent.at(-1)?.body).toEqual(sent.at(-2)?.body)
+        }
+        expect(repository.safe()).toBe("off")
+        expect(requests.some(({ path }) => path === "/claim")).toBe(false)
+        expect(JSON.stringify(requests)).not.toContain(
+          "unrecognized-private-value",
+        )
         const stop = yield* fixture.command(thread, "stop", { userId: "owner" })
         yield* handler.command({
           ...stop,
@@ -473,7 +529,7 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
         expect((yield* fixture.messages(thread)).length).toBe(afterModel)
         expect(
           requests.filter(({ path }) => path === "/api/connections/ingest"),
-        ).toHaveLength(4)
+        ).toHaveLength(10)
         const normal = yield* fixture.userPosts(thread, {
           authorId: "owner",
           text: "normal chat",
@@ -481,6 +537,14 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
         if (normal._tag !== "MessageCreated")
           return yield* Effect.die("missing event")
         expect(yield* factory.text(normal)).toBe(false)
+        for (const to of ["on", "on", "off"] as const) {
+          yield* repository.run(
+            { _tag: "Safe", to },
+            { session: undefined, chat: true, verify },
+            () => Effect.void,
+          )
+          expect(repository.safe()).toBe(to === "on" ? "toggle" : "off")
+        }
         const queue = yield* Deferred.await(state.queue)
         const held = yield* Deferred.make<void>()
         const release = yield* Deferred.make<void>()
@@ -496,7 +560,7 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
         const safe = yield* repository
           .run(
             { _tag: "Safe", to: "on" },
-            { session: undefined, chat: true, guard: connection.current },
+            { session: undefined, chat: true, verify },
             () => Deferred.succeed(waiting, undefined).pipe(Effect.asVoid),
           )
           .pipe(Effect.forkChild)
@@ -513,6 +577,7 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
           })
           .pipe(Effect.forkChild)
         yield* posted(Messages.queueWaiting("a command"))
+        commandApproved = false
         current = false
         yield* Deferred.succeed(release, undefined)
         yield* Fiber.join(blocker)

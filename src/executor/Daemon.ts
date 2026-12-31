@@ -1161,6 +1161,20 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
       return CommandExecution.make({
         fallback: yield* TurnExecutor,
         status: Server.statusText(state),
+        authorize: commandState.authorize,
+        safe: (to, verify) =>
+          Deferred.await(state.repository).pipe(
+            Effect.flatMap((repository) =>
+              repository.run(
+                { _tag: "Safe", to },
+                { session: undefined, chat: true, verify },
+                () => Effect.void,
+              ),
+            ),
+            Effect.map((output) =>
+              [...output.stdout, ...output.stderr].join("\n"),
+            ),
+          ),
         redact: (text) => redaction.scrub("cloud-executor", text),
       })
     }),

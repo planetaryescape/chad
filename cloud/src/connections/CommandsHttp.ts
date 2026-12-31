@@ -8,6 +8,7 @@ import { credentialsFromRequest } from "../auth/Http.ts"
 import * as P from "../execution/Protocol.ts"
 import { jsonInput } from "../http/Input.ts"
 import {
+  Authorize,
   Claim,
   ClaimReset,
   Commands,
@@ -26,6 +27,7 @@ export const makeCommandsHandler = Effect.gen(function* () {
     const path = new URL(request.url).pathname
     if (
       path !== "/api/connections/commands/claim" &&
+      path !== "/api/connections/commands/authorize" &&
       path !== "/api/connections/current" &&
       path !== "/api/connections/commands/continue-secret" &&
       path !== "/api/connections/commands/claim-reset" &&
@@ -74,6 +76,13 @@ export const makeCommandsHandler = Effect.gen(function* () {
       ).pipe(
         Effect.mapError(() => new AuthenticationError({ reason: "forbidden" })),
       )
+      if (path === "/api/connections/commands/authorize") {
+        yield* commands.authorize(
+          machineId,
+          yield* jsonInput(request, Authorize, 16 * 1024),
+        )
+        return Response.json({ authorized: true })
+      }
       if (path === "/api/connections/commands/claim") {
         const input = yield* jsonInput(request, Claim, 16 * 1024)
         return Response.json(

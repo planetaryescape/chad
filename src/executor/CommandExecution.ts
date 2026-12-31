@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from "effect"
+import { Effect, Match, Option, Schema } from "effect"
 import * as Messages from "../Messages.ts"
 import * as P from "./Protocol.ts"
 import { TurnError, TurnExecutor, type Authority } from "./TurnExecutor.ts"
@@ -8,6 +8,13 @@ import * as W from "./Wire.ts"
 export const make = (options: {
   readonly fallback: TurnExecutor["Service"]
   readonly status: Effect.Effect<string>
+  readonly safe: (
+    to: "on" | "off" | undefined,
+    verify: Effect.Effect<boolean>,
+  ) => Effect.Effect<string>
+  readonly authorize: (
+    execution: P.ExecutionRef,
+  ) => Effect.Effect<void, P.CloudError>
   readonly redact: (text: string) => string
 }): TurnExecutor["Service"] => {
   const stopped = Effect.fnUntraced(function* (
@@ -54,19 +61,41 @@ export const make = (options: {
         )(snapshot.payload)
         if (Option.isNone(payload) || payload.value._tag !== "Command")
           return yield* options.fallback.run(execution, snapshot, authority)
-        yield* Schema.decodeUnknownEffect(W.Command, {
+        const command = yield* Schema.decodeUnknownEffect(W.Command, {
           onExcessProperty: "error",
         })(snapshot.payload).pipe(
           Effect.mapError(() => new TurnError({ reason: "InvalidHistory" })),
         )
         yield* authority.beforeAction
         if (yield* stopped(execution, authority)) return { _tag: "Stopped" }
-        const text = yield* options.status
+        yield* options.authorize(execution)
+        const text = yield* Match.value(command.command).pipe(
+          Match.when("status", () => options.status),
+          Match.when("safe", () =>
+            options.safe(
+              command.to,
+              options.authorize(execution).pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              ),
+            ),
+          ),
+          Match.exhaustive,
+        )
         yield* authority.beforeAction
         if (yield* stopped(execution, authority)) return { _tag: "Stopped" }
+        yield* options.authorize(execution)
         return {
           _tag: "Answered",
-          summary: Messages.cloudCommandStatus(options.redact(text)),
+          summary: Match.value(command.command).pipe(
+            Match.when("status", () =>
+              Messages.cloudCommandStatus(options.redact(text)),
+            ),
+            Match.when("safe", () =>
+              Messages.cloudCommandSafe(options.redact(text)),
+            ),
+            Match.exhaustive,
+          ),
         }
       },
     ),

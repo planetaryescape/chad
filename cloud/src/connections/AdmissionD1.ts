@@ -89,8 +89,8 @@ export const layer = Layer.effect(
           ? yield* ImportedReceipts.lookup(current.machineId, current, {
               ...payload.target,
               messageId: payload.target.eventId,
-              text: "",
-              command: "status",
+              text: payload.to ?? "",
+              command: payload.command,
             }).pipe(
               Effect.provideService(D1Binding, binding),
               Effect.mapError((error) => {

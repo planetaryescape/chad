@@ -8,7 +8,9 @@ import { Identifier } from "../persistence/Model.ts"
 export const ReceiptInput = Schema.Struct({
   ...P.AdmitInput.fields,
   machineId: P.MachineId,
-  command: Schema.optionalKey(Schema.Literals(["stop", "reset", "status"])),
+  command: Schema.optionalKey(
+    Schema.Literals(["stop", "reset", "status", "safe"]),
+  ),
 })
 export const Receive = Schema.Struct({
   ...ReceiptInput.fields,
@@ -21,8 +23,13 @@ export const Receive = Schema.Struct({
   }),
 }).check(
   Schema.makeFilter((input) => {
-    if (input.payload._tag === "Message") return input.command !== "status"
-    if (input.payload._tag !== "Command" || input.command !== "status")
+    if (input.payload._tag === "Message")
+      return input.command !== "status" && input.command !== "safe"
+    if (
+      input.payload._tag !== "Command" ||
+      input.command !== input.payload.command ||
+      (input.payload.command === "status" && input.payload.to !== undefined)
+    )
       return false
     const target = input.payload.target
     return (

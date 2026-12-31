@@ -22,6 +22,7 @@ import * as C from "./Model.ts"
 import { PluginTurns, Target } from "./PluginTurns.ts"
 import { connectionReceipts } from "./schema.ts"
 import { ReceiptInput } from "./Admission.ts"
+import * as CommandCompletion from "../execution/CommandCompletion.ts"
 import {
   commandClaims,
   resetPages,
@@ -29,6 +30,7 @@ import {
 } from "./commands-schema.ts"
 
 export { Target }
+export const Authorize = Schema.Struct({ execution: P.ExecutionRef })
 const EventId = Schema.NonEmptyString.check(Schema.isMaxLength(1024))
 const LocalCommand = Schema.Literals(["status", "model", "safe", "mention"])
 export const Claim = Schema.Struct({
@@ -110,6 +112,10 @@ export class SecretContinuation extends Context.Service<
 export class Commands extends Context.Service<
   Commands,
   {
+    readonly authorize: (
+      machineId: P.MachineId,
+      input: typeof Authorize.Type,
+    ) => Effect.Effect<void, Error>
     readonly claim: (
       owner: ConnectionOwner,
       input: typeof Claim.Type,
@@ -184,6 +190,29 @@ export const layer = Layer.effect(
     const authority = yield* PluginTurns
     const continuation = yield* SecretContinuation
     const store = yield* D1ExecutionStore
+    const authorize = Effect.fn("ConnectionCommands.authorize")(function* (
+      machineId: P.MachineId,
+      raw: typeof Authorize.Type,
+    ) {
+      const { execution } = yield* M.decode(Authorize, raw)
+      yield* store.authorize(machineId, execution.machine)
+      const { work } = yield* store.request(execution.requestKey)
+      const rows = yield* parse(
+        Schema.Array(Schema.Struct({ allowed: Schema.Int })),
+        yield* read(() =>
+          store.db.all(sql`SELECT CASE WHEN
+          ${executionAllowedSql} AND ${CommandCompletion.allowed(work, execution)}
+          AND EXISTS (SELECT 1 FROM execution_attempts a JOIN execution_machines m ON m.machine_id = a.machine_id
+            WHERE a.attempt_id = ${execution.attemptId} AND a.session_id = ${execution.sessionId}
+              AND a.request_key = ${execution.requestKey} AND a.turn_id = ${execution.turnId}
+              AND a.machine_id = ${machineId} AND a.incarnation_id = ${execution.machine.incarnationId}
+              AND a.state = 'Running' AND m.revoked = 0 AND m.incarnation_id = a.incarnation_id)
+          THEN 1 ELSE 0 END AS allowed`),
+        ),
+      )
+      if (rows[0]?.allowed !== 1)
+        return yield* new ExecutionError({ reason: "Forbidden" })
+    })
     const targetsFor = Effect.fnUntraced(function* (
       sessions: ReadonlyArray<P.Session>,
     ) {
@@ -267,7 +296,7 @@ export const layer = Layer.effect(
         const accepted = yield* parseJson(ReceiptInput, rows[0].input)
         if (
           accepted.payload._tag !== "Command" ||
-          input.command !== "status" ||
+          input.command !== accepted.payload.command ||
           accepted.payload.target.threadId !== input.threadId ||
           accepted.payload.target.actorId !== input.actorId
         )
@@ -687,6 +716,7 @@ export const layer = Layer.effect(
         )
       })
     return Commands.of({
+      authorize,
       claim,
       current,
       continueSecret,

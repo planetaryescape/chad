@@ -12,6 +12,8 @@ import {
 import { CredentialCryptoLive } from "../src/auth/Crypto.ts"
 import * as Connections from "../src/connections/Connections.ts"
 import * as AdmissionD1 from "../src/connections/AdmissionD1.ts"
+import * as Commands from "../src/connections/Commands.ts"
+import * as PluginTurns from "../src/connections/PluginTurns.ts"
 import { Admission, Receipt } from "../src/connections/Admission.ts"
 import { makeConnectionsHandler } from "../src/connections/Http.ts"
 import { layerD1 } from "../src/execution/D1.ts"
@@ -531,15 +533,43 @@ it("rejects a connector ownership change between intake authorization and the se
 
 it("durably queues status and messages without steering, atomically completes one immutable notice, and suppresses revoked or cancelled responses", async () => {
   let beforeCommit: (() => Promise<void>) | undefined
+  let beforeAuthorize: (() => Promise<void>) | undefined
   let loseResponse = false
   let attempt = 0
+  const originals = new WeakMap<D1PreparedStatement, D1PreparedStatement>()
   const binding: D1Database = {
-    prepare: (text) => env.DB.prepare(text),
+    prepare: (text) => {
+      const wrap = (statement: D1PreparedStatement): D1PreparedStatement => {
+        const proxy = new Proxy(statement, {
+          get: (statement, key) => {
+            if (key === "bind")
+              return (...values: unknown[]) => wrap(statement.bind(...values))
+            if (
+              key === "all" &&
+              text.includes("execution_attempts a JOIN execution_machines")
+            )
+              return async () => {
+                const interrupt = beforeAuthorize
+                beforeAuthorize = undefined
+                await interrupt?.()
+                return statement.all()
+              }
+            const value = Reflect.get(statement, key, statement)
+            return typeof value === "function" ? value.bind(statement) : value
+          },
+        })
+        originals.set(proxy, statement)
+        return proxy
+      }
+      return wrap(env.DB.prepare(text))
+    },
     batch: async <T>(queries: D1PreparedStatement[]) => {
       const interrupt = beforeCommit
       beforeCommit = undefined
       await interrupt?.()
-      const result = await env.DB.batch<T>(queries)
+      const result = await env.DB.batch<T>(
+        queries.map((query) => originals.get(query) ?? query),
+      )
       if (loseResponse) {
         loseResponse = false
         throw new Error("Lost committed completion response")
@@ -1031,9 +1061,108 @@ it("durably queues status and messages without steering, atomically completes on
         (yield* call({ ...message, messageId: "interaction/imported" })).status,
       ).toBe(409)
       expect((yield* work()).requests).toEqual([current])
+      const anchor = yield* claim(current)
+      yield* execution.complete(executorId, {
+        ...completion(anchor),
+        outcome: { _tag: "Stopped", reason: "Fixture finished" },
+      })
+      const commands = yield* Commands.Commands
+      for (const text of ["on", "off", ""]) {
+        const input = {
+          ...incoming,
+          messageId: `interaction/safe-${text}`,
+          command: "safe",
+          text,
+        }
+        const safe = yield* admit(input)
+        expect(safe.payload).toMatchObject({ _tag: "Command", command: "safe" })
+        if (text === "") expect(safe.payload).not.toHaveProperty("to")
+        else expect(safe.payload).toHaveProperty("to", text)
+        expect(yield* ingest(input)).toEqual({
+          _tag: "Admitted",
+          request: safe,
+        })
+        expect((yield* call({ ...input, text: "invalid" })).status).toBe(400)
+        expect((yield* call({ ...input, attachments: ["file"] })).status).toBe(
+          400,
+        )
+        const ref = yield* claim(safe)
+        yield* commands.authorize(executorId, { execution: ref })
+        for (const execution of [
+          { ...ref, turnId: P.TurnId.make("different") },
+          { ...ref, attemptId: P.AttemptId.make("different") },
+          { ...ref, sessionId: P.SessionId.make("different") },
+        ])
+          expect(
+            (yield* commands
+              .authorize(executorId, { execution })
+              .pipe(Effect.result))._tag,
+          ).toBe("Failure")
+        expect(
+          (yield* commands
+            .authorize(machineId, { execution: ref })
+            .pipe(Effect.result))._tag,
+        ).toBe("Failure")
+        for (const reason of ["actor", "producer"]) {
+          beforeAuthorize = async () => {
+            await db
+              .update(connectionPolicies)
+              .set(
+                reason === "actor"
+                  ? { actorIds: "[]" }
+                  : { producerMachineIds: "[]" },
+              )
+          }
+          expect(
+            yield* commands
+              .authorize(executorId, { execution: ref })
+              .pipe(Effect.result),
+          ).toMatchObject({ _tag: "Failure", failure: { reason: "Forbidden" } })
+          expect(beforeAuthorize).toBeUndefined()
+          yield* Effect.promise(() =>
+            db.update(connectionPolicies).set({
+              actorIds: JSON.stringify(config.actorIds),
+              producerMachineIds: JSON.stringify(config.producerMachineIds),
+            }),
+          )
+        }
+        if (text === "off") {
+          yield* ingest({
+            ...incoming,
+            messageId: "stop-safe",
+            command: "stop",
+          })
+          expect(
+            yield* commands
+              .authorize(executorId, { execution: ref })
+              .pipe(Effect.result),
+          ).toMatchObject({ _tag: "Failure", failure: { reason: "Forbidden" } })
+        }
+        yield* execution.complete(
+          executorId,
+          completion(ref, `safe result ${text || "query"}`),
+        )
+        expect(
+          (yield* commands
+            .authorize(executorId, { execution: ref })
+            .pipe(Effect.result))._tag,
+        ).toBe("Failure")
+      }
+      expect(
+        (yield* pending()).items.map((notice) => notice.text).sort(),
+      ).toEqual(["safe result on", "safe result query"])
     }).pipe(
       Effect.provide(
-        Connections.layer.pipe(
+        Layer.mergeAll(
+          Connections.layer,
+          Commands.layer.pipe(
+            Layer.provide(
+              Commands.secretContinuationD1Layer.pipe(
+                Layer.provideMerge(PluginTurns.layer),
+              ),
+            ),
+          ),
+        ).pipe(
           Layer.provideMerge(
             Layer.mergeAll(
               ConnectionStore.layer,

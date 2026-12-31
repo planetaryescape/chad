@@ -687,6 +687,15 @@ transaction; replaying completion cannot enqueue another response. Stop/reset,
 producer revocation and actor removal suppress output. A normal message arriving
 during a status command stays queued rather than becoming a discarded steer.
 
+`/safe`, `/safe on` and `/safe off` use the same queue and run on the assigned
+executor. Other arguments become a state query and are not uploaded. Explicit
+on/off requests set the desired state, so replay does not toggle it. The executor
+rechecks the running attempt, producer and actor approval, assignment and Stop
+state inside its existing settings queue before changing local safe mode.
+Once the consistency-critical switch starts, a later revocation cannot undo
+that local change; completion still rechecks permission before publishing a
+reply. A state query reports that executor's state, not a workspace-wide mode.
+
 The remaining Chat operations, executor wiring, command
 handoff, standalone connector startup and enrollment are still required before removing
 bot credentials from executors or enabling connection transfer. Secrets,

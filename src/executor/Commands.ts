@@ -24,7 +24,7 @@ import {
 import type * as Interactions from "./Interactions.ts"
 import { CloudError } from "./Protocol.ts"
 
-export type LocalCommand = "model" | "safe" | "mention"
+export type LocalCommand = "model" | "mention"
 type Command = keyof Interactions.CommandPorts
 type Message = Extract<ChatEvent.ChatEvent, { readonly _tag: "MessageCreated" }>
 
@@ -115,10 +115,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       Effect.asVoid,
     )
   const remote = Effect.fnUntraced(function* (
-    command: "stop" | "new" | "status",
+    command: "stop" | "new" | "status" | "safe",
     eventId: string,
     thread: ChatThread.ChatThread,
     userId: string,
+    text = "",
   ) {
     if (!owner(userId) || thread.platform !== "discord") return
     const receipt = yield* options.client.ingest({
@@ -127,7 +128,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       actorId: userId,
       threadId: thread.id,
       messageId: eventId,
-      text: "",
+      text,
       platform: "discord",
       command: command === "new" ? "reset" : command,
     })
@@ -171,17 +172,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           Effect.catch((error) => Effect.succeed(error.text)),
           Effect.flatMap(say),
         )
-      }
-      case "safe": {
-        const to = text.trim().toLowerCase()
-        const repository = yield* options.repository
-        if (!owner(userId)) return
-        const output = yield* repository.run(
-          { _tag: "Safe", to: to === "on" || to === "off" ? to : undefined },
-          { session: undefined, chat: true, guard: () => owner(userId) },
-          say,
-        )
-        return yield* say([...output.stdout, ...output.stderr].join("\n"))
       }
       case "mention": {
         const facts = yield* Effect.all([
@@ -240,6 +230,16 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     kind?: ChatEvent.ThreadKind,
   ) {
     if (!owner(userId) || thread.platform !== "discord") return
+    if (command === "safe") {
+      const to = text.trim().toLowerCase()
+      return yield* remote(
+        command,
+        eventId,
+        thread,
+        userId,
+        to === "on" || to === "off" ? to : "",
+      )
+    }
     if (command === "stop" || command === "new" || command === "status")
       return yield* remote(command, eventId, thread, userId)
     if (!(yield* options.claim({ eventId, command, thread, userId }))) return

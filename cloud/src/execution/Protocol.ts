@@ -110,7 +110,8 @@ export const RequestPayload = Schema.TaggedUnion({
   },
   Plugin: { plugin: Identifier, input: BoundedJson },
   Command: {
-    command: Schema.Literal("status"),
+    command: Schema.Literals(["status", "safe"]),
+    to: Schema.optionalKey(Schema.Literals(["on", "off"])),
     target: Schema.Struct({
       workspaceId: IngressIdentifier,
       connectionId: IngressIdentifier,

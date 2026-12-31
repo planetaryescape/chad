@@ -124,7 +124,8 @@ export const Execution = Schema.Struct({
 export type Execution = typeof Execution.Type
 const IngressId = Schema.NonEmptyString.check(Schema.isMaxLength(256))
 export const Command = Schema.TaggedStruct("Command", {
-  command: Schema.Literal("status"),
+  command: Schema.Literals(["status", "safe"]),
+  to: Schema.optionalKey(Schema.Literals(["on", "off"])),
   target: Schema.Struct({
     workspaceId: IngressId,
     connectionId: IngressId,
@@ -132,7 +133,11 @@ export const Command = Schema.TaggedStruct("Command", {
     actorId: IngressId,
     eventId: IngressId,
   }),
-})
+}).check(
+  Schema.makeFilter(
+    (input) => input.command !== "status" || input.to === undefined,
+  ),
+)
 export const Payload = Schema.TaggedUnion({
   Message: {
     text: Text,
@@ -140,7 +145,11 @@ export const Payload = Schema.TaggedUnion({
     metadata: Schema.optionalKey(Schema.Json),
   },
   Plugin: { plugin: Id, input: Json },
-  Command: { command: Command.fields.command, target: Command.fields.target },
+  Command: {
+    command: Command.fields.command,
+    to: Command.fields.to,
+    target: Command.fields.target,
+  },
 })
 export const Request = Schema.Struct({
   sessionId: Id,

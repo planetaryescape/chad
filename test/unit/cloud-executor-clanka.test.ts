@@ -62,6 +62,8 @@ test("reserved status executes without model history, redacts and bounds results
       let stop = false
       let stopDuringStatus = false
       let revoked = false
+      let commandApproved = true
+      let safe: "on" | "off" = "off"
       let report = "Recent: fixture-secret"
       const acknowledged = new Set<string>()
       const authority = {
@@ -112,6 +114,23 @@ test("reserved status executes without model history, redacts and bounds results
           if (stopDuringStatus) stop = true
           return report
         }),
+        authorize: () =>
+          Effect.suspend(() =>
+            commandApproved
+              ? Effect.void
+              : Effect.fail(
+                  new P.CloudError({
+                    operation: "command-authorize",
+                    reason: "Rejected",
+                    status: 403,
+                  }),
+                ),
+          ),
+        safe: Effect.fnUntraced(function* (to, verify) {
+          if (!(yield* verify)) return "Command refused"
+          if (to !== undefined) safe = to
+          return `Safe mode: ${safe}`
+        }),
         redact: (text) => text.replaceAll("fixture-secret", "[redacted]"),
       })
       expect(yield* executor.run(execution, snapshot, authority)).toEqual({
@@ -141,8 +160,43 @@ test("reserved status executes without model history, redacts and bounds results
         yield* executor.run(execution, snapshot, authority).pipe(Effect.flip),
       ).toMatchObject({ reason: "WrongExecution" })
       revoked = false
+      const safeSnapshot = {
+        ...snapshot,
+        payload: { ...command, command: "safe", to: "on" },
+      }
+      expect(yield* executor.run(execution, safeSnapshot, authority)).toEqual({
+        _tag: "Answered",
+        summary: "Safe mode: on",
+      })
+      expect(
+        yield* executor.run(
+          execution,
+          { ...safeSnapshot, resumed: true },
+          authority,
+        ),
+      ).toEqual({
+        _tag: "Answered",
+        summary: "Safe mode: on",
+      })
+      commandApproved = false
+      expect(
+        yield* executor
+          .run(
+            execution,
+            {
+              ...safeSnapshot,
+              payload: { ...command, command: "safe", to: "off" },
+            },
+            authority,
+          )
+          .pipe(Effect.flip),
+      ).toMatchObject({ status: 403 })
+      expect(safe).toBe("on")
+      commandApproved = true
       for (const payload of [
         { ...command, command: "model" },
+        { ...command, to: "on" },
+        { ...command, command: "safe", to: "unrecognized" },
         { ...command, target: { ...command.target, actorId: "" } },
         { ...command, secret: "never valid command input" },
       ]) {

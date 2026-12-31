@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import type { Config } from "./Config.ts"
 import { Address, Session } from "./PluginTurns.ts"
-import { Id } from "./Protocol.ts"
+import { Id, type ExecutionRef } from "./Protocol.ts"
 import * as RemoteHttp from "./RemoteHttp.ts"
 import * as W from "./Wire.ts"
 
@@ -46,6 +46,12 @@ export const make = Effect.fn("CloudExecutor.CommandState.make")(function* (
 ) {
   const request = yield* RemoteHttp.make(config)
   return {
+    authorize: (execution: ExecutionRef) =>
+      request(
+        "/api/connections/commands/authorize",
+        { execution },
+        Schema.Struct({ authorized: Schema.Literal(true) }),
+      ).pipe(Effect.asVoid),
     claim: (input: typeof Claim.Type) =>
       request("/api/connections/commands/claim", input, Claimed).pipe(
         Effect.map(({ claimed }) => claimed),
