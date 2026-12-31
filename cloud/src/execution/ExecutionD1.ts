@@ -14,6 +14,7 @@ import { Execution } from "./Services.js"
 import { emptyUsage, reduceSnapshot, SnapshotState } from "./Snapshot.js"
 import * as T from "./Tables.js"
 import * as TurnDetails from "./TurnDetails.ts"
+import * as CommandCompletion from "./CommandCompletion.ts"
 
 export const executionD1Layer = Layer.effect(
   Execution,
@@ -371,7 +372,11 @@ export const executionD1Layer = Layer.effect(
       const payload = yield* parseJson(P.RequestPayload, row.payload)
       const prompt =
         row.prompt ??
-        (payload._tag === "Message" ? payload.text : canonical(payload.input))
+        P.RequestPayload.match(payload, {
+          Message: (message) => message.text,
+          Plugin: (plugin) => canonical(plugin.input),
+          Command: () => "",
+        })
       const after = page.after ?? -1
       const historyLength = state.historyLength ?? state.history.length
       if (after >= historyLength)
@@ -487,6 +492,12 @@ export const executionD1Layer = Layer.effect(
       const active = yield* store.attempt(input.execution)
       if (active.state !== "Running")
         return yield* new ExecutionError({ reason: "InvalidTransition" })
+      if (
+        input.events.length > 0 &&
+        (yield* store.request(input.execution.requestKey)).work.payload._tag ===
+          "Command"
+      )
+        return yield* new ExecutionError({ reason: "InvalidInput" })
       const current = yield* store.session(input.execution.sessionId)
       const writes = yield* checkpointWrites(
         active,
@@ -540,6 +551,12 @@ export const executionD1Layer = Layer.effect(
       if (active.state !== "Running" && active.state !== "Interrupted") {
         return yield* new ExecutionError({ reason: "InvalidTransition" })
       }
+      const request = yield* store.request(input.execution.requestKey)
+      if (
+        request.work.payload._tag === "Command" &&
+        input.checkpoint.events.length > 0
+      )
+        return yield* new ExecutionError({ reason: "InvalidInput" })
       const current = yield* store.session(input.execution.sessionId)
       const writes = yield* checkpointWrites(
         active,
@@ -586,6 +603,11 @@ export const executionD1Layer = Layer.effect(
         ),
       })
       writes.push(
+        ...(yield* CommandCompletion.writes(
+          request.work,
+          input,
+          yield* store.runtime.now,
+        )),
         ...(yield* TurnDetails.writes(
           input.execution,
           fresh ? input.checkpoint.events : [],

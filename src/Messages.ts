@@ -680,6 +680,15 @@ export const fileFailed = (format: Format, name: string) =>
 /** What `/status` posts: the text of `chad status`, kept as it is. */
 export const status = (text: string) => `\`\`\`\n${text}\n\`\`\``
 
+/** Bound the durable command result; the full local report stays available on its executor. */
+export const cloudCommandStatus = (text: string) => {
+  const formatted = status(text)
+  if (formatted.length <= 4096) return formatted
+  const suffix =
+    "\nStatus truncated; run chad status on this executor for the full report."
+  return status(text.slice(0, 4096 - suffix.length - 8) + suffix)
+}
+
 /** The lines a prompt gets about the files on the owner's message. The model reads them. */
 export const promptFileSaved = (name: string, path: string) =>
   `The owner attached the file ${name}. It is saved at ${path}.`

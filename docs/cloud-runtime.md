@@ -678,6 +678,15 @@ handoff. Pending announcements block job deletion and cross-machine retargeting;
 older clients that omit the checkpoint field preserve it. Historical paused
 jobs without checkpoints remain silent.
 
+`/status` uses the existing execution queue, so it runs on the conversation's
+assigned executor and waits behind active work. Its reserved command payload
+cannot be admitted through the generic session API or write model history.
+The executor computes a redacted, bounded report without starting an agent.
+Completion commits the report's immutable delivery notice in the same D1
+transaction; replaying completion cannot enqueue another response. Stop/reset,
+producer revocation and actor removal suppress output. A normal message arriving
+during a status command stays queued rather than becoming a discarded steer.
+
 The remaining Chat operations, executor wiring, command
 handoff, standalone connector startup and enrollment are still required before removing
 bot credentials from executors or enabling connection transfer. Secrets,

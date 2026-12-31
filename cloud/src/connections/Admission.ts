@@ -8,7 +8,7 @@ import { Identifier } from "../persistence/Model.ts"
 export const ReceiptInput = Schema.Struct({
   ...P.AdmitInput.fields,
   machineId: P.MachineId,
-  command: Schema.optionalKey(Schema.Literals(["stop", "reset"])),
+  command: Schema.optionalKey(Schema.Literals(["stop", "reset", "status"])),
 })
 export const Receive = Schema.Struct({
   ...ReceiptInput.fields,
@@ -16,8 +16,25 @@ export const Receive = Schema.Struct({
     ...ConnectionOwner.fields,
     connectionId: Identifier,
     actorId: Identifier,
+    threadId: Schema.optionalKey(Identifier),
+    eventId: Schema.optionalKey(Identifier),
   }),
-}).check(Schema.makeFilter((input) => input.payload._tag === "Message"))
+}).check(
+  Schema.makeFilter((input) => {
+    if (input.payload._tag === "Message") return input.command !== "status"
+    if (input.payload._tag !== "Command" || input.command !== "status")
+      return false
+    const target = input.payload.target
+    return (
+      target.workspaceId === input.connector.workspaceId &&
+      target.connectionId === input.connector.connectionId &&
+      target.actorId === input.connector.actorId &&
+      target.threadId === input.connector.threadId &&
+      target.eventId === input.connector.eventId &&
+      input.prompt === undefined
+    )
+  }),
+)
 export type Receive = typeof Receive.Type
 
 export const Receipt = Schema.TaggedUnion({

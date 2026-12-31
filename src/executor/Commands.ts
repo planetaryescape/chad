@@ -24,7 +24,7 @@ import {
 import type * as Interactions from "./Interactions.ts"
 import { CloudError } from "./Protocol.ts"
 
-export type LocalCommand = "status" | "model" | "safe" | "mention"
+export type LocalCommand = "model" | "safe" | "mention"
 type Command = keyof Interactions.CommandPorts
 type Message = Extract<ChatEvent.ChatEvent, { readonly _tag: "MessageCreated" }>
 
@@ -115,7 +115,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       Effect.asVoid,
     )
   const remote = Effect.fnUntraced(function* (
-    command: "stop" | "new",
+    command: "stop" | "new" | "status",
     eventId: string,
     thread: ChatThread.ChatThread,
     userId: string,
@@ -129,7 +129,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       messageId: eventId,
       text: "",
       platform: "discord",
-      command: command === "stop" ? "stop" : "reset",
+      command: command === "new" ? "reset" : command,
     })
     yield* options.accepted(receipt, { thread, userId })
   })
@@ -143,10 +143,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     if (!owner(userId)) return
     const say = post(thread, userId)
     switch (command) {
-      case "status":
-        return yield* Server.statusText(state).pipe(
-          Effect.flatMap((text) => say(Messages.status(text))),
-        )
       case "model": {
         const request = ModelSpec.parseWords(
           text.trim().split(/\s+/).filter(Boolean),
@@ -244,7 +240,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     kind?: ChatEvent.ThreadKind,
   ) {
     if (!owner(userId) || thread.platform !== "discord") return
-    if (command === "stop" || command === "new")
+    if (command === "stop" || command === "new" || command === "status")
       return yield* remote(command, eventId, thread, userId)
     if (!(yield* options.claim({ eventId, command, thread, userId }))) return
     yield* launch(userId, () => local(command, text, thread, userId, kind))

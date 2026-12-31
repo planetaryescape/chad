@@ -122,6 +122,17 @@ export const Execution = Schema.Struct({
   machine: Identity,
 })
 export type Execution = typeof Execution.Type
+const IngressId = Schema.NonEmptyString.check(Schema.isMaxLength(256))
+export const Command = Schema.TaggedStruct("Command", {
+  command: Schema.Literal("status"),
+  target: Schema.Struct({
+    workspaceId: IngressId,
+    connectionId: IngressId,
+    threadId: IngressId,
+    actorId: IngressId,
+    eventId: IngressId,
+  }),
+})
 export const Payload = Schema.TaggedUnion({
   Message: {
     text: Text,
@@ -129,6 +140,7 @@ export const Payload = Schema.TaggedUnion({
     metadata: Schema.optionalKey(Schema.Json),
   },
   Plugin: { plugin: Id, input: Json },
+  Command: { command: Command.fields.command, target: Command.fields.target },
 })
 export const Request = Schema.Struct({
   sessionId: Id,

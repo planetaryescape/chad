@@ -11,10 +11,11 @@ import {
 import * as M from "../persistence/Model.ts"
 import { D1Binding } from "../storage/D1.ts"
 import * as C from "./Model.ts"
-import { connectionPolicies } from "./schema.ts"
+import { connectionPolicies, connectionReceipts } from "./schema.ts"
 import * as PluginTurns from "./PluginTurns.ts"
 import { Admission, Receive, type Receipt } from "./Admission.ts"
 import * as ImportedReceipts from "./ImportedReceipts.ts"
+import { commandClaims } from "./commands-schema.ts"
 
 export const PolicyReadInput = Schema.Struct({
   workspaceId: M.Identifier,
@@ -207,44 +208,89 @@ export const layer = Layer.effect(
       )
       if (!policy.actorIds.includes(input.actorId))
         return yield* new M.PersistenceError({ reason: "forbidden" })
+      if (input.command !== "status") {
+        const claimed = yield* M.query(() =>
+          db
+            .select()
+            .from(commandClaims)
+            .where(
+              and(
+                eq(commandClaims.workspaceId, input.workspaceId),
+                eq(commandClaims.connectionId, input.connectionId),
+                eq(commandClaims.eventId, input.messageId),
+              ),
+            )
+            .limit(1),
+        )
+        if (claimed[0] !== undefined)
+          return yield* new M.PersistenceError({ reason: "conflict" })
+      }
       const message = yield* identity([
         input.workspaceId,
         input.connectionId,
         input.messageId,
       ])
       const session = yield* turns.ingress(owner, input)
-      const imported = yield* ImportedReceipts.lookup(
-        session.machineId,
-        session,
-        input,
-      ).pipe(Effect.provideService(D1Binding, binding))
-      if (imported !== null) return imported
+      const imported =
+        input.command === "status"
+          ? null
+          : yield* ImportedReceipts.lookup(
+              session.machineId,
+              session,
+              input,
+            ).pipe(Effect.provideService(D1Binding, binding))
+      if (imported !== null) {
+        const accepted = yield* M.query(() =>
+          db
+            .select({ requestKey: connectionReceipts.requestKey })
+            .from(connectionReceipts)
+            .where(eq(connectionReceipts.requestKey, `chat-message:${message}`))
+            .limit(1),
+        )
+        if (accepted[0] === undefined) return imported
+      }
       return yield* admission.receive(
         yield* M.decode(Receive, {
           connector: {
             ...owner,
             connectionId: input.connectionId,
             actorId: input.actorId,
+            ...(input.command === "status"
+              ? { threadId: input.threadId, eventId: input.messageId }
+              : {}),
           },
           sessionId: session.sessionId,
           machineId: session.machineId,
           ...(input.command === undefined ? {} : { command: input.command }),
           requestKey: `chat-message:${message}`,
           turnId: `chat-turn:${message}`,
-          payload: {
-            _tag: "Message",
-            source: `chat:${input.connectionId}`,
-            text: input.text,
-            metadata: C.ChatSource.make({
-              version: 1,
-              connection: input.connectionId,
-              platform: input.platform ?? "discord",
-              threadId: input.threadId,
-              messageId: input.messageId,
-              actorId: input.actorId,
-              attachments: input.attachments ?? [],
-            }),
-          },
+          payload:
+            input.command === "status"
+              ? {
+                  _tag: "Command",
+                  command: "status",
+                  target: {
+                    workspaceId: input.workspaceId,
+                    connectionId: input.connectionId,
+                    threadId: input.threadId,
+                    actorId: input.actorId,
+                    eventId: input.messageId,
+                  },
+                }
+              : {
+                  _tag: "Message",
+                  source: `chat:${input.connectionId}`,
+                  text: input.text,
+                  metadata: C.ChatSource.make({
+                    version: 1,
+                    connection: input.connectionId,
+                    platform: input.platform ?? "discord",
+                    threadId: input.threadId,
+                    messageId: input.messageId,
+                    actorId: input.actorId,
+                    attachments: input.attachments ?? [],
+                  }),
+                },
         }),
       )
     })

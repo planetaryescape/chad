@@ -419,6 +419,8 @@ export const layer = Layer.effect(
     ) {
       const producer = yield* M.decode(Producer, rawProducer)
       const input = yield* M.decode(Announcement, raw)
+      if (input.plugin === "chad-command")
+        return yield* new M.PersistenceError({ reason: "forbidden" })
       if (new TextEncoder().encode(input.text).length > 16384)
         return yield* new M.PersistenceError({ reason: "invalid_input" })
       const event = {

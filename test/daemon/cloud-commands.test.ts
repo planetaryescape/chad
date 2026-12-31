@@ -40,7 +40,7 @@ import * as RemoteHttp from "../../src/executor/RemoteHttp.ts"
 import { SecretButton } from "../../src/plugins/request-secret/Form.ts"
 import { defaults } from "../../src/Timings.ts"
 
-test("cloud commands claim local work, preserve stop identities, save secrets locally, and recheck queued ownership", async () => {
+test("cloud commands queue status, preserve stop identities, save secrets locally, and recheck queued ownership", async () => {
   const directory = mkdtempSync(join(tmpdir(), "chad-cloud-commands-"))
   const requests: Array<{ path: string; body: unknown }> = []
   const claims = new Set<string>()
@@ -81,6 +81,32 @@ test("cloud commands claim local work, preserve stop identities, save secrets lo
       return
     }
     if (path === "/api/connections/ingest") {
+      const input = Schema.decodeUnknownSync(Connector.Incoming)(body)
+      if (input.command === "status") {
+        response.end(
+          JSON.stringify({
+            _tag: "Admitted",
+            request: {
+              sessionId: "session",
+              requestKey: "status-request",
+              turnId: "status-turn",
+              createdAt: 1,
+              payload: {
+                _tag: "Command",
+                command: "status",
+                target: {
+                  workspaceId: input.workspaceId,
+                  connectionId: input.connectionId,
+                  threadId: input.threadId,
+                  actorId: input.actorId,
+                  eventId: input.messageId,
+                },
+              },
+            },
+          }),
+        )
+        return
+      }
       response.end(
         JSON.stringify({
           _tag: "StopRequested",
@@ -265,11 +291,22 @@ test("cloud commands claim local work, preserve stop identities, save secrets lo
         const status = yield* fixture.command(thread, "status", {
           userId: "owner",
         })
-        yield* handler.command(status)
-        yield* posted("Recent")
         const before = (yield* fixture.messages(thread)).length
         yield* handler.command(status)
+        yield* handler.command(status)
         expect((yield* fixture.messages(thread)).length).toBe(before)
+        const statuses = requests.filter(
+          ({ path }) => path === "/api/connections/ingest",
+        )
+        expect(statuses).toHaveLength(2)
+        expect(statuses[0]?.body).toEqual(statuses[1]?.body)
+        expect(statuses[0]?.body).toMatchObject({
+          command: "status",
+          text: "",
+          actorId: "owner",
+          threadId: thread.id,
+        })
+        expect(requests.some(({ path }) => path === "/claim")).toBe(false)
         const stop = yield* fixture.command(thread, "stop", { userId: "owner" })
         yield* handler.command({
           ...stop,
@@ -282,7 +319,7 @@ test("cloud commands claim local work, preserve stop identities, save secrets lo
         const ingested = requests.filter(
           ({ path }) => path === "/api/connections/ingest",
         )
-        expect(ingested.map(({ body }) => body)).toEqual([
+        expect(ingested.slice(-2).map(({ body }) => body)).toEqual([
           expect.objectContaining({
             messageId: "interaction/stable-stop",
             command: "stop",
@@ -436,7 +473,7 @@ test("cloud commands claim local work, preserve stop identities, save secrets lo
         expect((yield* fixture.messages(thread)).length).toBe(afterModel)
         expect(
           requests.filter(({ path }) => path === "/api/connections/ingest"),
-        ).toHaveLength(2)
+        ).toHaveLength(4)
         const normal = yield* fixture.userPosts(thread, {
           authorId: "owner",
           text: "normal chat",

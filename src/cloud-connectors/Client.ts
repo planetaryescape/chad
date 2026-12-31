@@ -1,7 +1,7 @@
 import { ByteSize, Context, Effect, Layer, Redacted, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpIncomingMessage } from "effect/http"
 import type { Config } from "../executor/Config.ts"
-import { Control } from "../executor/Wire.ts"
+import { Command, Control } from "../executor/Wire.ts"
 import * as RequestTiming from "../executor/RequestTiming.ts"
 
 export interface ScopedConfig {
@@ -31,16 +31,18 @@ export const Incoming = Schema.Struct({
   messageId: Id,
   text: Schema.String.check(Schema.isMaxLength(16_384)),
   platform: Schema.optionalKey(Schema.Literal("discord")),
-  command: Schema.optionalKey(Schema.Literals(["stop", "reset"])),
+  command: Schema.optionalKey(Schema.Literals(["stop", "reset", "status"])),
   attachments: Schema.optionalKey(
     Schema.Array(Id).check(Schema.isMaxLength(100)),
   ),
 }).check(
   Schema.makeFilter(
     (input) =>
-      input.text.length > 0 ||
-      (input.attachments?.length ?? 0) > 0 ||
-      input.command !== undefined,
+      (input.text.length > 0 ||
+        (input.attachments?.length ?? 0) > 0 ||
+        input.command !== undefined) &&
+      (input.command !== "status" ||
+        (input.text === "" && (input.attachments?.length ?? 0) === 0)),
   ),
 )
 export const Record = Schema.Struct({
@@ -57,11 +59,14 @@ const AdmittedRequest = Schema.Struct({
   sessionId: Id,
   requestKey: Id,
   turnId: Id,
-  payload: Schema.TaggedStruct("Message", {
-    text: Schema.String,
-    source: Id,
-    metadata: Schema.optionalKey(Schema.Json),
-  }),
+  payload: Schema.Union([
+    Schema.TaggedStruct("Message", {
+      text: Schema.String,
+      source: Id,
+      metadata: Schema.optionalKey(Schema.Json),
+    }),
+    Command,
+  ]),
   createdAt: Revision,
 })
 const Session = Schema.Struct({

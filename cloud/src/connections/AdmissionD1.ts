@@ -1,4 +1,4 @@
-import { eq, sql, type SQL } from "drizzle-orm"
+import { and, eq, sql, type SQL } from "drizzle-orm"
 import { Effect, Layer, Schema } from "effect"
 import {
   D1ExecutionStore,
@@ -8,17 +8,21 @@ import {
   read,
   retryConflict,
 } from "../execution/D1Store.ts"
-import { ExecutionError } from "../execution/Errors.ts"
+import { ExecutionError, ExecutionStorageError } from "../execution/Errors.ts"
 import * as P from "../execution/Protocol.ts"
 import { initialSnapshot } from "../execution/Snapshot.ts"
 import { ownedBy } from "../persistence/ConnectionStore.ts"
+import { D1Binding } from "../storage/D1.ts"
 import { Admission, Receive, Receipt, ReceiptInput } from "./Admission.ts"
 import { connectionReceipts } from "./schema.ts"
+import { commandClaims } from "./commands-schema.ts"
+import * as ImportedReceipts from "./ImportedReceipts.ts"
 
 export const layer = Layer.effect(
   Admission,
   Effect.gen(function* () {
     const store = yield* D1ExecutionStore
+    const binding = yield* D1Binding
     const receive = Effect.fn("ConnectionAdmission.receive")(function* (
       raw: Receive,
     ) {
@@ -28,8 +32,6 @@ export const layer = Layer.effect(
         Effect.mapError(() => new ExecutionError({ reason: "InvalidInput" })),
       )
       const payload = input.payload
-      if (payload._tag !== "Message")
-        return yield* new ExecutionError({ reason: "InvalidInput" })
       const { connector, ...identity } = input
       const permission = sql`${ownedBy(connector, connector.connectionId)}
         AND EXISTS (SELECT 1 FROM execution_machines
@@ -82,7 +84,59 @@ export const layer = Layer.effect(
         return yield* new ExecutionError({ reason: "SessionEnded" })
       if ((yield* store.machine(current.machineId)).safe.revoked)
         return yield* new ExecutionError({ reason: "Forbidden" })
+      const imported =
+        payload._tag === "Command"
+          ? yield* ImportedReceipts.lookup(current.machineId, current, {
+              ...payload.target,
+              messageId: payload.target.eventId,
+              text: "",
+              command: "status",
+            }).pipe(
+              Effect.provideService(D1Binding, binding),
+              Effect.mapError((error) => {
+                if (error.reason === "corrupt_store")
+                  return new ExecutionStorageError({ reason: "CorruptData" })
+                if (error.reason === "storage")
+                  return new ExecutionStorageError({ reason: "Unavailable" })
+                return new ExecutionError({
+                  reason:
+                    error.reason === "forbidden"
+                      ? "Forbidden"
+                      : "RequestConflict",
+                })
+              }),
+            )
+          : null
       const active = yield* store.unresolved(current.sessionId)
+      const activePayload =
+        active === null
+          ? null
+          : (yield* store.request(active.execution.requestKey)).work.payload
+      const legacy =
+        payload._tag === "Command"
+          ? yield* read(() =>
+              store.db
+                .select()
+                .from(commandClaims)
+                .where(
+                  and(
+                    eq(commandClaims.workspaceId, payload.target.workspaceId),
+                    eq(commandClaims.connectionId, payload.target.connectionId),
+                    eq(commandClaims.eventId, payload.target.eventId),
+                  ),
+                )
+                .limit(1),
+            )
+          : []
+      const legacyClaim = legacy[0]
+      if (
+        legacyClaim !== undefined &&
+        payload._tag === "Command" &&
+        (legacyClaim.threadId !== payload.target.threadId ||
+          legacyClaim.actorId !== payload.target.actorId ||
+          legacyClaim.command !== payload.command)
+      )
+        return yield* new ExecutionError({ reason: "RequestConflict" })
       const operationId = P.OperationId.make(input.requestKey)
       const writes: Array<SQL> = []
       let receipt: Receipt
@@ -99,7 +153,15 @@ export const layer = Layer.effect(
         ${canonical(value)},${current.revision + 1})`)
         return result
       }
-      if (input.command === "reset") {
+      if (imported !== null) {
+        receipt = imported
+      } else if (legacyClaim !== undefined) {
+        receipt = Receipt.cases.Imported.make({
+          sessionId: current.sessionId,
+          sourceKey: legacyClaim.eventId,
+          disposition: "CommandConsumed",
+        })
+      } else if (input.command === "reset") {
         const reset = P.ResetContext.make({
           previousSessionId: current.sessionId,
           operationId,
@@ -131,7 +193,11 @@ export const layer = Layer.effect(
           sessionId: current.sessionId,
           control: control({ _tag: "Stop", reason: "Owner requested stop" }),
         })
-      } else if (active !== null) {
+      } else if (
+        active !== null &&
+        activePayload?._tag !== "Command" &&
+        payload._tag === "Message"
+      ) {
         const steering = yield* Schema.decodeUnknownEffect(
           P.ControlInput.fields.control,
           { onExcessProperty: "error" },
@@ -168,7 +234,14 @@ export const layer = Layer.effect(
         current,
         writes,
         undefined,
-        sql`${permission} AND EXISTS (SELECT 1 FROM execution_machines WHERE machine_id = ${current.machineId} AND revoked = 0)`,
+        sql`${permission} AND EXISTS (SELECT 1 FROM execution_machines WHERE machine_id = ${current.machineId} AND revoked = 0)
+          AND ${
+            payload._tag === "Command" && legacyClaim === undefined
+              ? sql`NOT EXISTS (SELECT 1 FROM connection_command_claims
+                WHERE workspace_id = ${payload.target.workspaceId} AND connection_id = ${payload.target.connectionId}
+                  AND event_id = ${payload.target.eventId})`
+              : sql`1`
+          }`,
       )
       return receipt
     }, retryConflict)

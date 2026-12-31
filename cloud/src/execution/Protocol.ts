@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { Identifier as IngressIdentifier } from "../persistence/Model.ts"
 
 const jsonBytes = (value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value)).byteLength
@@ -108,6 +109,16 @@ export const RequestPayload = Schema.TaggedUnion({
     metadata: Schema.optionalKey(Schema.Json),
   },
   Plugin: { plugin: Identifier, input: BoundedJson },
+  Command: {
+    command: Schema.Literal("status"),
+    target: Schema.Struct({
+      workspaceId: IngressIdentifier,
+      connectionId: IngressIdentifier,
+      threadId: IngressIdentifier,
+      actorId: IngressIdentifier,
+      eventId: IngressIdentifier,
+    }),
+  },
 })
 export const TurnOutcome = Schema.TaggedUnion({
   Succeeded: { result: BoundedJson },

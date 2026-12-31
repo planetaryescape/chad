@@ -20,7 +20,12 @@ import {
   Execution,
   ExecutionRuntime,
   Machines,
+  Sessions,
 } from "../src/execution/Services.ts"
+import * as Notices from "../src/persistence/Notices.ts"
+import { connectionPolicies } from "../src/connections/schema.ts"
+import { commandClaims } from "../src/connections/commands-schema.ts"
+import { sourceReceipts } from "../src/import/execution-schema.ts"
 import * as ConnectionStore from "../src/persistence/ConnectionStore.ts"
 import { connectionOwners } from "../src/persistence/schema.ts"
 import { D1Binding } from "../src/storage/D1.ts"
@@ -519,6 +524,533 @@ it("rejects a connector ownership change between intake authorization and the se
       Effect.provideService(ExecutionRuntime, {
         now: Effect.succeed(1000),
         nextAttemptId: Effect.succeed(P.AttemptId.make("attempt")),
+      }),
+    ),
+  )
+})
+
+it("durably queues status and messages without steering, atomically completes one immutable notice, and suppresses revoked or cancelled responses", async () => {
+  let beforeCommit: (() => Promise<void>) | undefined
+  let loseResponse = false
+  let attempt = 0
+  const binding: D1Database = {
+    prepare: (text) => env.DB.prepare(text),
+    batch: async <T>(queries: D1PreparedStatement[]) => {
+      const interrupt = beforeCommit
+      beforeCommit = undefined
+      await interrupt?.()
+      const result = await env.DB.batch<T>(queries)
+      if (loseResponse) {
+        loseResponse = false
+        throw new Error("Lost committed completion response")
+      }
+      return result
+    },
+    exec: (text) => env.DB.exec(text),
+    withSession: (constraint) => env.DB.withSession(constraint),
+    dump: () => env.DB.dump(),
+  }
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const machines = yield* Machines
+      const execution = yield* Execution
+      const sessions = yield* Sessions
+      const connections = yield* Connections.Connections
+      const notices = yield* Notices.Notices
+      const db = drizzle(env.DB)
+      const incarnationId = P.IncarnationId.make("status-process")
+      for (const id of [machineId, executorId]) {
+        yield* machines.register({
+          machineId: id,
+          name: id,
+          capabilities: [],
+          credentialHash: "fixture",
+        })
+        yield* machines.connect(id, {
+          machineId: id,
+          incarnationId,
+          protocolVersion: 1,
+        })
+      }
+      const config = {
+        workspaceId: "workspace",
+        connectionId: "discord",
+        connectorId: machineId,
+        targetMachineId: executorId,
+        producerMachineIds: [executorId],
+        actorIds: ["owner", "second"],
+        expectedRevision: 0,
+      }
+      yield* connections.configure(config)
+      const owner = { workspaceId: "workspace", connectorId: machineId }
+      const incoming = {
+        workspaceId: "workspace",
+        connectionId: "discord",
+        threadId: "status-thread",
+        actorId: "owner",
+        messageId: "interaction/status",
+        text: "",
+        command: "status",
+        attachments: [],
+      } as const
+      const handler = yield* makeConnectionsHandler
+      const call = Effect.fnUntraced(function* (body: unknown) {
+        const response = yield* handler(
+          new Request("https://chad.example/api/connections/ingest", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${machineToken}`,
+              "x-chad-machine-id": machineId,
+            },
+            body: JSON.stringify(body),
+          }),
+        )
+        if (response === undefined)
+          return yield* Effect.die("Missing ingress response")
+        return {
+          status: response.status,
+          value: yield* Effect.promise(() => response.json()),
+        }
+      })
+      const ingest = Effect.fnUntraced(function* (body: unknown) {
+        const response = yield* call(body)
+        expect(response.status).toBe(200)
+        return yield* Schema.decodeUnknownEffect(Receipt)(response.value)
+      })
+      const admit = Effect.fnUntraced(function* (body: unknown) {
+        const receipt = yield* ingest(body)
+        if (receipt._tag !== "Admitted")
+          return yield* Effect.die("Expected queued work")
+        return receipt.request
+      })
+      const claim = Effect.fnUntraced(function* (request: P.WorkRequest) {
+        const result = yield* execution.claim(executorId, {
+          requestKey: request.requestKey,
+          incarnationId,
+          operationId: P.OperationId.make(`claim-${request.requestKey}`),
+        })
+        if (result._tag !== "Granted")
+          return yield* Effect.die("Expected execution grant")
+        return result.execution
+      })
+      const completion = (
+        ref: P.ExecutionRef,
+        summary = "Status is healthy",
+      ): P.CompleteInput => ({
+        execution: ref,
+        operationId: P.OperationId.make(`finish-${ref.requestKey}`),
+        outcome: { _tag: "Succeeded", result: { summary } },
+        checkpoint: { firstSequence: 0, events: [] },
+      })
+      const work = () =>
+        execution.listWork(executorId, {
+          incarnationId,
+          after: null,
+          limit: 100,
+        })
+      const pending = () =>
+        notices.deliveries(owner, {
+          connectionId: "discord",
+          phase: "Pending",
+          limit: 50,
+        })
+      const message = {
+        ...incoming,
+        messageId: "message",
+        command: undefined,
+        text: "Do actual model work",
+      }
+      const model = yield* admit(message)
+      const modelRef = yield* claim(model)
+      const status = yield* admit(incoming)
+      expect(status.payload).toEqual({
+        _tag: "Command",
+        command: "status",
+        target: {
+          workspaceId: "workspace",
+          connectionId: "discord",
+          threadId: incoming.threadId,
+          actorId: "owner",
+          eventId: incoming.messageId,
+        },
+      })
+      expect(yield* ingest(incoming)).toEqual({
+        _tag: "Admitted",
+        request: status,
+      })
+      for (const changed of [
+        { actorId: "second" },
+        { threadId: "other-thread" },
+        { command: "stop" },
+        { command: undefined, text: "changed kind" },
+      ])
+        expect((yield* call({ ...incoming, ...changed })).status).toBe(409)
+      for (const changed of [
+        { text: "never persist this" },
+        { attachments: ["attachment"] },
+        { payload: status.payload },
+      ])
+        expect((yield* call({ ...incoming, ...changed })).status).toBe(400)
+      expect(
+        (yield* execution.listControls(executorId, {
+          execution: modelRef,
+          after: null,
+          limit: 100,
+        })).controls,
+      ).toHaveLength(0)
+      for (const requestKey of [
+        status.requestKey,
+        P.RequestKey.make("forged-command"),
+      ]) {
+        expect(
+          yield* sessions.admit({ ...status, requestKey }).pipe(Effect.result),
+        ).toMatchObject({ _tag: "Failure", failure: { reason: "Forbidden" } })
+      }
+      yield* execution.complete(executorId, completion(modelRef))
+      const statusRef = yield* claim(status)
+      const snapshot = yield* execution.snapshot(executorId, statusRef)
+      expect(snapshot.prompt).toBe("")
+      expect(snapshot.payload).toEqual(status.payload)
+      if (status.payload._tag !== "Command")
+        return yield* Effect.die("Expected trusted status payload")
+      const receive = {
+        connector: {
+          ...owner,
+          connectionId: "discord",
+          actorId: "owner",
+          threadId: incoming.threadId,
+          eventId: "interaction/stale-tenure",
+        },
+        sessionId: status.sessionId,
+        machineId: executorId,
+        requestKey: P.RequestKey.make("stale-command-tenure"),
+        turnId: P.TurnId.make("stale-command-turn"),
+        command: "status" as const,
+        payload: {
+          ...status.payload,
+          target: {
+            ...status.payload.target,
+            eventId: "interaction/stale-tenure",
+          },
+        },
+      }
+      const admission = yield* Admission
+      expect(
+        yield* admission
+          .receive({
+            ...receive,
+            connector: { ...receive.connector, actorId: "second" },
+          })
+          .pipe(Effect.result),
+      ).toMatchObject({ _tag: "Failure", failure: { reason: "InvalidInput" } })
+      beforeCommit = async () => {
+        await db.update(connectionOwners).set({ ownershipGeneration: 2 })
+      }
+      expect((yield* admission.receive(receive).pipe(Effect.result))._tag).toBe(
+        "Failure",
+      )
+      expect(beforeCommit).toBeUndefined()
+      yield* Effect.promise(() =>
+        db.update(connectionOwners).set({ ownershipGeneration: 1 }),
+      )
+      expect(
+        yield* Effect.promise(() =>
+          env.DB.prepare(
+            "SELECT COUNT(*) AS count FROM connection_receipts WHERE request_key = ?",
+          )
+            .bind(receive.requestKey)
+            .first("count"),
+        ),
+      ).toBe(0)
+      const followup = yield* admit({
+        ...message,
+        messageId: "after-status-start",
+      })
+      expect(
+        yield* Effect.promise(() =>
+          env.DB.prepare(
+            "SELECT state FROM execution_requests WHERE request_key = ?",
+          )
+            .bind(followup.requestKey)
+            .first("state"),
+        ),
+      ).toBe("Pending")
+      expect(
+        (yield* execution.listControls(executorId, {
+          execution: statusRef,
+          after: null,
+          limit: 100,
+        })).controls,
+      ).toHaveLength(0)
+      expect(
+        yield* execution
+          .checkpoint(executorId, {
+            execution: statusRef,
+            operationId: P.OperationId.make("command-history-denied"),
+            firstSequence: 0,
+            events: [
+              {
+                _tag: "History",
+                message: {
+                  role: "assistant",
+                  content: "must not enter history",
+                },
+              },
+            ],
+          })
+          .pipe(Effect.result),
+      ).toMatchObject({ _tag: "Failure", failure: { reason: "InvalidInput" } })
+      // Includes the full inclusive UTF-8 response limit, not just ASCII output.
+      const summary = "界".repeat(5461) + "a"
+      const finish = completion(statusRef, summary)
+      loseResponse = true
+      expect(
+        (yield* execution.complete(executorId, finish).pipe(Effect.result))
+          ._tag,
+      ).toBe("Failure")
+      expect((yield* pending()).items).toHaveLength(1)
+      yield* execution.complete(executorId, finish)
+      const notice = (yield* pending()).items[0]
+      if (notice === undefined)
+        return yield* Effect.die("Missing committed status notice")
+      expect(notice).toMatchObject({
+        text: summary,
+        event: {
+          plugin: "chad-command",
+          eventId: status.requestKey,
+          actorId: "owner",
+        },
+        target: { connectionId: "discord", threadId: "discord:status-thread" },
+        delivery: { _tag: "Pending" },
+      })
+      expect(
+        yield* notices
+          .announce(
+            {
+              _tag: "Producer",
+              workspaceId: "workspace",
+              machineId: executorId,
+            },
+            {
+              plugin: "chad-command",
+              eventId: status.requestKey,
+              text: "forged response",
+              target: {
+                connectionId: "discord",
+                threadId: incoming.threadId,
+                actorId: "owner",
+              },
+            },
+          )
+          .pipe(Effect.result),
+      ).toMatchObject({ _tag: "Failure", failure: { reason: "forbidden" } })
+      const address = {
+        scope: notice.scope,
+        key: notice.key,
+        connectionId: "discord",
+      }
+      expect(
+        yield* notices.clear(owner, address).pipe(Effect.result),
+      ).toMatchObject({ _tag: "Failure", failure: { reason: "conflict" } })
+      expect(
+        yield* notices
+          .recordIntent(owner, {
+            scope: notice.scope,
+            key: notice.key,
+            text: "changed",
+            target: notice.target,
+            mode: "Raise",
+          })
+          .pipe(Effect.result),
+      ).toMatchObject({ _tag: "Failure", failure: { reason: "conflict" } })
+      const reservation = {
+        ...address,
+        generation: 1,
+        expectedRevision: 1,
+        reservationId: "status-send",
+      }
+      expect((yield* notices.reserve(owner, reservation))._tag).toBe("Granted")
+      yield* notices.acknowledge(owner, {
+        ...address,
+        generation: 1,
+        reservationId: "status-send",
+        result: "Unknown",
+      })
+      yield* execution.complete(executorId, finish)
+      expect((yield* pending()).items).toHaveLength(0)
+      expect((yield* notices.reserve(owner, reservation))._tag).toBe(
+        "AlreadyObserved",
+      )
+      expect(
+        (yield* execution.snapshot(executorId, statusRef)).history,
+      ).toEqual([])
+      expect(
+        yield* Effect.promise(() =>
+          env.DB.prepare(
+            "SELECT COUNT(*) AS count FROM execution_turn_details WHERE request_key = ?",
+          )
+            .bind(status.requestKey)
+            .first("count"),
+        ),
+      ).toBe(0)
+      expect(
+        (yield* work()).requests.map((request) => request.requestKey),
+      ).toContain(followup.requestKey)
+      const messageRef = yield* claim(followup)
+      yield* execution.complete(executorId, completion(messageRef))
+
+      // Each revocation happens after completion's reads, immediately before
+      // the real D1 batch, so only the write predicate can suppress output.
+      for (const reason of ["actor", "producer", "stop", "reset"] as const) {
+        const request = yield* admit({
+          ...incoming,
+          messageId: `interaction/${reason}`,
+        })
+        const ref = yield* claim(request)
+        const queued = yield* admit({
+          ...incoming,
+          messageId: `interaction/pending-${reason}`,
+        })
+        if (reason === "actor" || reason === "producer") {
+          beforeCommit = async () => {
+            await db
+              .update(connectionPolicies)
+              .set(
+                reason === "actor"
+                  ? { actorIds: "[]" }
+                  : { producerMachineIds: "[]" },
+              )
+          }
+        } else {
+          yield* ingest({
+            ...incoming,
+            messageId: `${reason}-command`,
+            command: reason,
+          })
+          expect(
+            yield* Effect.promise(() =>
+              env.DB.prepare(
+                "SELECT state FROM execution_requests WHERE request_key = ?",
+              )
+                .bind(queued.requestKey)
+                .first("state"),
+            ),
+          ).toBe("Cancelled")
+        }
+        yield* execution.complete(executorId, completion(ref))
+        expect(beforeCommit).toBeUndefined()
+        expect((yield* execution.getAttempt(executorId, ref)).state).toBe(
+          "Finished",
+        )
+        expect((yield* pending()).items).toHaveLength(0)
+        yield* Effect.promise(() =>
+          db.update(connectionPolicies).set({
+            actorIds: JSON.stringify(config.actorIds),
+            producerMachineIds: JSON.stringify(config.producerMachineIds),
+          }),
+        )
+        // Stop clears the extra pending command from revocation cases too.
+        yield* ingest({
+          ...incoming,
+          messageId: `cleanup-${reason}`,
+          command: "stop",
+        })
+      }
+      // An accepted request survives ownership replacement and exact replay.
+      yield* Effect.promise(() =>
+        db.update(connectionOwners).set({ ownershipGeneration: 2 }),
+      )
+      expect(
+        yield* connections.ingest(
+          { ...owner, ownershipGeneration: 2 },
+          incoming,
+        ),
+      ).toEqual({ _tag: "Admitted", request: status })
+      expect(
+        yield* connections.ingest(owner, incoming).pipe(Effect.result),
+      ).toMatchObject({ _tag: "Failure", failure: { reason: "forbidden" } })
+      yield* Effect.promise(() =>
+        db.update(connectionOwners).set({ ownershipGeneration: 1 }),
+      )
+      const current = yield* admit({
+        ...incoming,
+        messageId: "interaction/anchor",
+      })
+      yield* Effect.promise(() =>
+        db.insert(commandClaims).values({
+          workspaceId: "workspace",
+          connectionId: "discord",
+          eventId: "interaction/legacy",
+          machineId,
+          threadId: incoming.threadId,
+          actorId: "owner",
+          command: "status",
+        }),
+      )
+      expect(
+        yield* ingest({ ...incoming, messageId: "interaction/legacy" }),
+      ).toMatchObject({ _tag: "Imported", disposition: "CommandConsumed" })
+      expect(
+        (yield* call({
+          ...incoming,
+          messageId: "interaction/legacy",
+          actorId: "second",
+        })).status,
+      ).toBe(409)
+      expect(
+        (yield* call({ ...message, messageId: "interaction/legacy" })).status,
+      ).toBe(409)
+      yield* Effect.promise(() =>
+        db.insert(sourceReceipts).values({
+          workspaceId: "workspace",
+          kind: "commands",
+          sourceKey: "interaction/imported",
+          importId: "import",
+          planDigest: "digest",
+          sessionId: current.sessionId,
+          turnId: null,
+          value: JSON.stringify({
+            event_key: "interaction/imported",
+            thread: "discord:status-thread",
+            ran_at: 1,
+          }),
+        }),
+      )
+      expect(
+        yield* ingest({ ...incoming, messageId: "interaction/imported" }),
+      ).toMatchObject({ _tag: "Imported", disposition: "CommandConsumed" })
+      expect(
+        (yield* call({
+          ...incoming,
+          messageId: "interaction/imported",
+          actorId: "second",
+        })).status,
+      ).toBe(409)
+      expect(
+        (yield* call({ ...message, messageId: "interaction/imported" })).status,
+      ).toBe(409)
+      expect((yield* work()).requests).toEqual([current])
+    }).pipe(
+      Effect.provide(
+        Connections.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              ConnectionStore.layer,
+              Notices.layer,
+              layerD1,
+              authentication,
+              AdmissionD1.layer,
+            ).pipe(Layer.provideMerge(ConnectionStore.layer)),
+          ),
+        ),
+      ),
+      Effect.provideService(D1Binding, binding),
+      Effect.provideService(ExecutionRuntime, {
+        now: Effect.succeed(1000),
+        nextAttemptId: Effect.sync(() =>
+          P.AttemptId.make(`status-attempt-${++attempt}`),
+        ),
       }),
     ),
   )

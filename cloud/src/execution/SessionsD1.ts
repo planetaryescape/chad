@@ -161,6 +161,8 @@ export const sessionsD1Layer = Layer.effect(
     })
 
     const admit = Effect.fn("Sessions.admit")(function* (input: P.AdmitInput) {
+      if (input.payload._tag === "Command")
+        return yield* new ExecutionError({ reason: "Forbidden" })
       const existing = yield* read(() =>
         db
           .select()

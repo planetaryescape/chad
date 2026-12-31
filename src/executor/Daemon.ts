@@ -38,6 +38,7 @@ import * as Chats from "../daemon/Chats.ts"
 import * as Discord from "../daemon/Discord.ts"
 import * as Notices from "../daemon/Notices.ts"
 import * as Persona from "../daemon/Persona.ts"
+import * as Server from "../daemon/Server.ts"
 import * as Login from "../daemon/Login.ts"
 import * as AntigravityLogin from "../daemon/AntigravityLogin.ts"
 import * as Model from "../daemon/Model.ts"
@@ -70,13 +71,14 @@ import * as PluginKV from "./PluginKV.ts"
 import * as RemoteTimers from "./Timers.ts"
 import * as ActiveExecution from "./ActiveExecution.ts"
 import * as Workspace from "./Workspace.ts"
-import { TurnError } from "./TurnExecutor.ts"
+import { TurnError, TurnExecutor } from "./TurnExecutor.ts"
 import * as Security from "./Security.ts"
 import * as RemoteActivity from "./Activity.ts"
 import * as RemotePluginTurns from "./PluginTurns.ts"
 import * as Admin from "./Admin.ts"
 import * as Interactions from "./Interactions.ts"
 import * as Commands from "./Commands.ts"
+import * as CommandExecution from "./CommandExecution.ts"
 import * as Native from "./Native.ts"
 import * as CommandState from "./CommandState.ts"
 import * as CronKV from "./CronKV.ts"
@@ -1153,8 +1155,19 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     })
     yield* Deferred.succeed(connector.handlers, factory)
   }
-  const turns = Clanka.layer.pipe(
-    Layer.provide(Layer.succeedContext(nativeContext)),
+  const turns = Layer.effect(
+    TurnExecutor,
+    Effect.gen(function* () {
+      return CommandExecution.make({
+        fallback: yield* TurnExecutor,
+        status: Server.statusText(state),
+        redact: (text) => redaction.scrub("cloud-executor", text),
+      })
+    }),
+  ).pipe(
+    Layer.provide(
+      Clanka.layer.pipe(Layer.provide(Layer.succeedContext(nativeContext))),
+    ),
   )
   const cloudState = CloudState.layer.pipe(Layer.provide(remote))
   const client = Client.adapter.pipe(Layer.provide([remote, cloudState]))

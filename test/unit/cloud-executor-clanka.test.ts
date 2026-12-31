@@ -13,11 +13,159 @@ import {
 import { LanguageModel, Model, Prompt } from "effect/ai"
 import { expect, test } from "vitest"
 import * as Clanka from "../../src/executor/Clanka.ts"
+import * as CommandExecution from "../../src/executor/CommandExecution.ts"
 import * as P from "../../src/executor/Protocol.ts"
 import { TurnExecutor } from "../../src/executor/TurnExecutor.ts"
 import * as HistoryCodec from "../../src/executor/HistoryCodec.ts"
 import { imageLimit } from "../../src/daemon/Attachments.ts"
 import * as W from "../../src/executor/Wire.ts"
+
+test("reserved status executes without model history, redacts and bounds results, and honors stop and execution fences", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const execution: P.ExecutionRef = {
+        sessionId: "session",
+        requestKey: "status-request",
+        turnId: "status-turn",
+        attemptId: "attempt",
+        machine: { machineId: "desktop", incarnationId: "process" },
+      }
+      const command = {
+        _tag: "Command",
+        command: "status",
+        target: {
+          workspaceId: "workspace",
+          connectionId: "discord",
+          threadId: "provider-thread",
+          actorId: "owner",
+          eventId: "interaction/status",
+        },
+      }
+      const snapshot: P.Snapshot = {
+        payload: command,
+        history: [],
+        environment: null,
+        system: null,
+        prompt: "",
+        promptHeld: false,
+        resumed: false,
+        committedThrough: -1,
+        usage: {
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          contextTokens: 0,
+        },
+      }
+      const checkpoints: P.Event[] = []
+      let stop = false
+      let stopDuringStatus = false
+      let revoked = false
+      let report = "Recent: fixture-secret"
+      const acknowledged = new Set<string>()
+      const authority = {
+        beforeAction: Effect.suspend(() =>
+          revoked
+            ? Effect.fail(
+                new P.CloudError({
+                  operation: "heartbeat",
+                  reason: "WrongExecution",
+                }),
+              )
+            : Effect.void,
+        ),
+        checkpoint: (event: P.Event) =>
+          Effect.sync(() => {
+            checkpoints.push(event)
+          }),
+        controls: Effect.sync(() => ({
+          controls: stop
+            ? [
+                {
+                  execution,
+                  operationId: "stop",
+                  control: {
+                    _tag: "Stop" as const,
+                    reason: "Owner requested stop",
+                  },
+                  acknowledged: acknowledged.has("stop"),
+                },
+              ]
+            : [],
+          next: null,
+        })),
+        acknowledge: (id: string) =>
+          Effect.sync(() => {
+            acknowledged.add(id)
+          }),
+      }
+      const executor = CommandExecution.make({
+        fallback: TurnExecutor.of({
+          run: () =>
+            Effect.succeed({
+              _tag: "Answered",
+              summary: "ordinary model turn",
+            }),
+        }),
+        status: Effect.sync(() => {
+          if (stopDuringStatus) stop = true
+          return report
+        }),
+        redact: (text) => text.replaceAll("fixture-secret", "[redacted]"),
+      })
+      expect(yield* executor.run(execution, snapshot, authority)).toEqual({
+        _tag: "Answered",
+        summary: "```\nRecent: [redacted]\n```",
+      })
+      report = "🪐".repeat(6000)
+      const bounded = yield* executor.run(execution, snapshot, authority)
+      expect(bounded._tag).toBe("Answered")
+      if (bounded._tag !== "Answered")
+        return yield* Effect.die("missing status")
+      expect(bounded.summary.length).toBeLessThanOrEqual(4096)
+      expect(
+        new TextEncoder().encode(bounded.summary).byteLength,
+      ).toBeLessThanOrEqual(16384)
+      expect(bounded.summary).toContain("Status truncated")
+      expect(bounded.summary.endsWith("\n```")).toBe(true)
+      stopDuringStatus = true
+      expect(yield* executor.run(execution, snapshot, authority)).toEqual({
+        _tag: "Stopped",
+      })
+      expect(acknowledged.has("stop")).toBe(true)
+      stopDuringStatus = false
+      stop = false
+      revoked = true
+      expect(
+        yield* executor.run(execution, snapshot, authority).pipe(Effect.flip),
+      ).toMatchObject({ reason: "WrongExecution" })
+      revoked = false
+      for (const payload of [
+        { ...command, command: "model" },
+        { ...command, target: { ...command.target, actorId: "" } },
+        { ...command, secret: "never valid command input" },
+      ]) {
+        expect(
+          yield* executor
+            .run(execution, { ...snapshot, payload }, authority)
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "InvalidHistory" })
+      }
+      expect(
+        yield* executor.run(
+          execution,
+          {
+            ...snapshot,
+            payload: { _tag: "Message", text: "hello", source: "chat:discord" },
+          },
+          authority,
+        ),
+      ).toEqual({ _tag: "Answered", summary: "ordinary model turn" })
+      expect(checkpoints).toEqual([])
+    }),
+  )
+})
 
 test("the Clanka capability restores history and usage, sends the restart note, and redacts checkpoints and the final result", async () => {
   await Effect.runPromise(

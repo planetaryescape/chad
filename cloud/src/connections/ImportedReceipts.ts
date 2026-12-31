@@ -33,7 +33,7 @@ export const lookup = Effect.fn("ImportedConnectionReceipts.lookup")(function* (
   const keys =
     input.command === "stop"
       ? [messageKey, `stop/discord:${input.threadId}/${input.messageId}`]
-      : [messageKey]
+      : [messageKey, input.messageId]
   const rows = yield* M.query(() =>
     db
       .select()

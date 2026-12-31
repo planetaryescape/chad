@@ -39,6 +39,7 @@ export const writes = Effect.fn("TurnDetails.writes")(function* (
     FROM execution_requests r JOIN execution_sessions s ON s.session_id = r.session_id
     WHERE r.request_key = ${execution.requestKey} AND r.session_id = ${execution.sessionId}
       AND s.machine_id = ${execution.machine.machineId}
+      AND json_extract(r.payload,'$._tag') != 'Command'
     ON CONFLICT(request_key) DO UPDATE SET
       model = CASE WHEN ${changed ? 1 : 0} = 1 THEN excluded.model ELSE execution_turn_details.model END,
       started_at = COALESCE(execution_turn_details.started_at,excluded.started_at),

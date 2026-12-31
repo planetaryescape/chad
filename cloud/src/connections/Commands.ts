@@ -20,6 +20,8 @@ import { connectionOwners, connectionRecords } from "../persistence/schema.ts"
 import * as M from "../persistence/Model.ts"
 import * as C from "./Model.ts"
 import { PluginTurns, Target } from "./PluginTurns.ts"
+import { connectionReceipts } from "./schema.ts"
+import { ReceiptInput } from "./Admission.ts"
 import {
   commandClaims,
   resetPages,
@@ -253,6 +255,26 @@ export const layer = Layer.effect(
       const machineId = yield* M.decode(P.MachineId, owner.connectorId)
       const input = yield* M.decode(Claim, raw)
       const session = yield* authority.gatewayCurrent(owner, targetOf(input))
+      const sameEvent = eq(
+        connectionReceipts.requestKey,
+        `chat-message:${yield* identity([input.workspaceId, input.connectionId, input.eventId])}`,
+      )
+      const durable = Effect.gen(function* () {
+        const rows = yield* read(() =>
+          store.db.select().from(connectionReceipts).where(sameEvent).limit(1),
+        )
+        if (rows[0] === undefined) return false
+        const accepted = yield* parseJson(ReceiptInput, rows[0].input)
+        if (
+          accepted.payload._tag !== "Command" ||
+          input.command !== "status" ||
+          accepted.payload.target.threadId !== input.threadId ||
+          accepted.payload.target.actorId !== input.actorId
+        )
+          return yield* new ExecutionError({ reason: "RequestConflict" })
+        return true
+      })
+      if (yield* durable) return { claimed: false }
       const imported = yield* read(() =>
         store.db
           .select()
@@ -308,6 +330,7 @@ export const layer = Layer.effect(
                 and(
                   eq(T.machines.machineId, machineId),
                   permission(owner, input),
+                  sql`NOT EXISTS (SELECT 1 FROM ${connectionReceipts} WHERE ${sameEvent})`,
                 ),
               ),
           )
@@ -330,6 +353,7 @@ export const layer = Layer.effect(
       )
       const row = previous[0]
       if (row === undefined) {
+        if (yield* durable) return { claimed: false }
         yield* authority.gatewayCurrent(owner, targetOf(input))
         return yield* new ExecutionError({ reason: "RevisionConflict" })
       }
