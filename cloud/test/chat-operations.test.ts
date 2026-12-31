@@ -356,6 +356,126 @@ it("binds operations to admitted running work and reserves provider effects once
   }
   expect((await call("get", get)).value).toEqual(completed.value)
   expect((await call("get", get, "connector")).status).toBe(403)
+  const thread = result.thread
+  const parent = { platform: "discord", id: "parent-channel" }
+  const message = {
+    id: "provider-thread",
+    thread: parent,
+    author: { id: "author", isBot: false, isSelf: false },
+    text: "Thread starter",
+    mentions: [],
+    attachments: [],
+    timestamp: 1234,
+    raw: {},
+  }
+  for (const [id, messageThread] of [
+    ["parent-opener", parent],
+    ["forum-opener", thread],
+  ] as const) {
+    expect(
+      (await call("enqueue", { ...input, id, operation: { _tag: "opener" } }))
+        .status,
+    ).toBe(200)
+    expect(
+      (await call("reserve", { ...reserve, id }, "connector")).status,
+    ).toBe(200)
+    const readCompletion = {
+      ...completion,
+      id,
+      reservationId: reserve.reservationId,
+      result: {
+        _tag: "opener",
+        message: { ...message, thread: messageThread },
+        parent,
+      },
+    }
+    for (const invalid of [
+      { ...message, id: "unrelated-message", thread: messageThread },
+      { ...message, thread: { platform: "discord", id: "unrelated-channel" } },
+    ])
+      expect(
+        (
+          await call(
+            "complete",
+            {
+              ...readCompletion,
+              result: { ...readCompletion.result, message: invalid },
+            },
+            "connector",
+          )
+        ).status,
+      ).toBe(400)
+    const saved = await call("complete", readCompletion, "connector")
+    expect(saved.status).toBe(200)
+    expect(saved.value).toMatchObject({
+      phase: "Succeeded",
+      result: readCompletion.result,
+    })
+    expect(await call("complete", readCompletion, "connector")).toEqual(saved)
+  }
+  const history = {
+    ...input,
+    id: "history",
+    operation: {
+      _tag: "history",
+      direction: "forward",
+      from: "exclusive",
+      limit: 3,
+    },
+  }
+  expect((await call("enqueue", history)).status).toBe(200)
+  expect(
+    (await call("reserve", { ...reserve, id: history.id }, "connector")).status,
+  ).toBe(200)
+  const reply = { ...message, id: "reply", thread }
+  const page = {
+    _tag: "history",
+    messages: [message, reply],
+    next: "reply",
+    parent,
+  }
+  const historyCompletion = {
+    ...completion,
+    id: history.id,
+    reservationId: reserve.reservationId,
+    result: page,
+  }
+  for (const invalid of [
+    { ...page, messages: [message, message], next: message.id },
+    {
+      ...page,
+      messages: [message, { ...reply, id: "exclusive" }],
+      next: "exclusive",
+    },
+    { ...page, messages: [message, { ...reply, thread: parent }] },
+    { ...page, next: message.id },
+    { ...page, messages: [] },
+    {
+      ...page,
+      messages: [
+        message,
+        reply,
+        { ...reply, id: "third" },
+        { ...reply, id: "fourth" },
+      ],
+      next: "fourth",
+    },
+  ])
+    expect(
+      (
+        await call(
+          "complete",
+          { ...historyCompletion, result: invalid },
+          "connector",
+        )
+      ).status,
+    ).toBe(400)
+  const savedHistory = await call("complete", historyCompletion, "connector")
+  expect(savedHistory.status).toBe(200)
+  expect(savedHistory.value).toMatchObject({ phase: "Succeeded", result: page })
+  expect((await call("get", { ...get, id: history.id })).value).toEqual(
+    savedHistory.value,
+  )
   await call("enqueue", { ...input, id: "interrupted" })
   await call("reserve", { ...reserve, id: "interrupted" }, "connector")
   await db.update(connectionOwners).set({ ownershipGeneration: 2 })
@@ -396,6 +516,9 @@ it("binds operations to admitted running work and reserves provider effects once
     (await db.select().from(chatOperations)).map((row) => [row.id, row.phase]),
   ).toEqual([
     [input.id, "Succeeded"],
+    ["parent-opener", "Succeeded"],
+    ["forum-opener", "Succeeded"],
+    ["history", "Succeeded"],
     ["interrupted", "Reserved"],
   ])
 })

@@ -6,8 +6,9 @@ import {
   Fiber,
   Redacted,
   Schema,
+  Stream,
 } from "effect"
-import { Chat, ChatError, ChatTest } from "effect/chat"
+import { Chat, ChatError, type ChatMessage, ChatTest } from "effect/chat"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { expect, test } from "vitest"
 import * as Delivery from "../../src/cloud-connectors/ChatDelivery.ts"
@@ -290,6 +291,202 @@ test("native chat operations reserve before dispatch, project dates, and retry o
         expect(
           (yield* fake.calls).filter((call) => call.op === "post"),
         ).toHaveLength(2)
+      }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
+    }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+  )
+})
+
+test("conversation reads preserve exclusive pagination and Discord parent or forum openers", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const chat = yield* Chat.Chat
+      const fake = yield* ChatTest.ChatTest
+      const thread = yield* fake.makeThread()
+      const messages = []
+      for (const text of ["first", "second", "third", "fourth"])
+        messages.push(yield* chat.post(thread, { markdown: text }))
+      const first = messages[0]
+      const third = messages[2]
+      if (first === undefined || third === undefined)
+        throw new Error("Missing fixture messages")
+      const state = cloud([
+        pending(
+          "a-backward",
+          { _tag: "history", direction: "backward", limit: 2 },
+          thread.id,
+        ),
+        pending(
+          "b-forward",
+          {
+            _tag: "history",
+            direction: "forward",
+            from: first.id,
+            limit: 2,
+          },
+          thread.id,
+        ),
+        pending(
+          "c-last",
+          {
+            _tag: "history",
+            direction: "backward",
+            from: third.id,
+            limit: 2,
+          },
+          thread.id,
+        ),
+        pending("d-parent", { _tag: "opener" }, "parent-opener"),
+        pending("e-forum", { _tag: "opener" }, "forum-opener"),
+        pending("f-missing", { _tag: "opener" }, "missing"),
+        pending(
+          "g-parent-history",
+          { _tag: "history", direction: "forward", limit: 2 },
+          "parent-opener",
+        ),
+        pending(
+          "h-bytes",
+          { _tag: "history", direction: "forward", limit: 2 },
+          "large",
+        ),
+        pending(
+          "i-bytes-last",
+          {
+            _tag: "history",
+            direction: "forward",
+            from: "large-one",
+            limit: 2,
+          },
+          "large",
+        ),
+        ...["duplicate", "cursor", "wrong-thread"].map((id) =>
+          pending(
+            `invalid-${id}`,
+            { _tag: "history", direction: "forward", from: "cursor", limit: 2 },
+            id,
+          ),
+        ),
+        pending("invalid-opener", { _tag: "opener" }, "wrong-opener"),
+      ])
+      const parent = { platform: "discord", id: "parent-channel" }
+      const message = (
+        id: string,
+        address: ChatMessage.ChatMessage["thread"],
+      ): ChatMessage.ChatMessage => ({
+        id,
+        thread: address,
+        author: { id: "author", isBot: false, isSelf: false },
+        text: id,
+        mentions: [],
+        attachments: [],
+        timestamp: DateTime.makeUnsafe(1234),
+        raw: {},
+      })
+      const parentOpener = message("parent-opener", parent)
+      const native = Chat.Chat.of({
+        ...chat,
+        getThread: (address) =>
+          Effect.succeed({ thread: address, kind: "thread", parent, raw: {} }),
+        opener: (address) => {
+          if (address.id === "missing") return Effect.succeedNone
+          if (address.id === "wrong-opener")
+            return Effect.succeedSome(message("different-id", address))
+          return Effect.succeedSome(
+            address.id === "parent-opener"
+              ? parentOpener
+              : message(address.id, address),
+          )
+        },
+        history: (address, options) => {
+          if (address.id === "large") {
+            const large = ["large-one", "large-two"].map((id) => ({
+              ...message(id, address),
+              text: "é".repeat(9000),
+            }))
+            return Stream.fromIterable(
+              options.from === "large-one" ? large.slice(1) : large,
+            )
+          }
+          if (address.id === "parent-opener")
+            return Stream.fromIterable([
+              parentOpener,
+              message("reply", address),
+            ])
+          if (address.id === "duplicate")
+            return Stream.fromIterable([
+              message("repeat", address),
+              message("repeat", address),
+            ])
+          if (address.id === "cursor")
+            return Stream.succeed(message("cursor", address))
+          if (address.id === "wrong-thread")
+            return Stream.succeed(message("not-the-opener", parent))
+          return chat.history(address, options)
+        },
+      })
+      yield* Effect.gen(function* () {
+        yield* (yield* make(native)).flush()
+        expect(state.rows.get("a-backward")?.result).toMatchObject({
+          _tag: "history",
+          messages: [{ text: "fourth" }, { text: "third" }],
+          next: third.id,
+        })
+        expect(state.rows.get("b-forward")?.result).toMatchObject({
+          _tag: "history",
+          messages: [{ text: "second" }, { text: "third" }],
+          next: third.id,
+        })
+        expect(state.rows.get("c-last")?.result).toMatchObject({
+          _tag: "history",
+          messages: [{ text: "second" }, { text: "first" }],
+          next: null,
+        })
+        expect(state.rows.get("d-parent")?.result).toMatchObject({
+          _tag: "opener",
+          parent,
+          message: { id: "parent-opener", thread: parent, timestamp: 1234 },
+        })
+        expect(state.rows.get("e-forum")?.result).toMatchObject({
+          _tag: "opener",
+          parent,
+          message: {
+            id: "forum-opener",
+            thread: { platform: "discord", id: "forum-opener" },
+          },
+        })
+        expect(state.rows.get("f-missing")?.result).toEqual({
+          _tag: "opener",
+          parent,
+          message: null,
+        })
+        expect(state.rows.get("g-parent-history")?.result).toMatchObject({
+          _tag: "history",
+          messages: [{ id: "parent-opener", thread: parent }, { id: "reply" }],
+          next: null,
+        })
+        for (const [id, messageId, next] of [
+          ["h-bytes", "large-one", "large-one"],
+          ["i-bytes-last", "large-two", null],
+        ] as const) {
+          const page = state.rows.get(id)?.result
+          expect(page?._tag).toBe("history")
+          if (page?._tag === "history") {
+            expect(page.messages.map((message) => message.id)).toEqual([
+              messageId,
+            ])
+            expect(
+              page.messages.every(
+                (message) => message.text === "é".repeat(9000),
+              ),
+            ).toBe(true)
+            expect(page.next).toBe(next)
+          }
+        }
+        for (const id of ["duplicate", "cursor", "wrong-thread", "opener"])
+          expect(state.rows.get(`invalid-${id}`)?.result).toEqual({
+            _tag: "Failed",
+            reason: "InvalidResponse",
+            retry: "denied",
+          })
       }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
     }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
   )

@@ -1,6 +1,6 @@
 import { and, eq, gt, sql, type SQL } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Match, Schema } from "effect"
 import { ChatMessage, ChatThread, ChatUi } from "effect/chat"
 import { canonicalJson } from "../../../src/shared/HistoryCodec.ts"
 import { connectionPolicies } from "../connections/schema.ts"
@@ -31,6 +31,12 @@ export const Operation = Schema.TaggedUnion({
   delete: { messageId: M.Identifier },
   fetchMessage: { messageId: M.Identifier },
   getThread: {},
+  opener: {},
+  history: {
+    direction: Schema.Literals(["backward", "forward"]),
+    from: Schema.optionalKey(M.Identifier),
+    limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 })),
+  },
 })
 export const Target = Schema.Struct({
   workspaceId: M.Identifier,
@@ -46,6 +52,10 @@ export const Request = Schema.Struct({
   operation: Operation,
 }).check(bounded(16_384))
 export type Request = typeof Request.Type
+const Message = Schema.Struct({
+  ...ChatMessage.ChatMessage.fields,
+  timestamp: Timestamp,
+})
 export const Result = Schema.Union([
   Schema.TaggedStruct("post", {
     id: M.Identifier,
@@ -54,12 +64,7 @@ export const Result = Schema.Union([
   }),
   Schema.TaggedStruct("edit", {}),
   Schema.TaggedStruct("delete", {}),
-  Schema.TaggedStruct("fetchMessage", {
-    message: Schema.Struct({
-      ...ChatMessage.ChatMessage.fields,
-      timestamp: Timestamp,
-    }),
-  }),
+  Schema.TaggedStruct("fetchMessage", { message: Message }),
   Schema.TaggedStruct("getThread", {
     info: Schema.Struct({
       thread: ChatThread.ChatThread,
@@ -70,6 +75,15 @@ export const Result = Schema.Union([
       createdAt: Schema.optionalKey(Timestamp),
       raw: Schema.Json,
     }),
+  }),
+  Schema.TaggedStruct("opener", {
+    message: Schema.NullOr(Message),
+    parent: Schema.NullOr(ChatThread.ChatThread),
+  }),
+  Schema.TaggedStruct("history", {
+    messages: Schema.Array(Message).check(Schema.isMaxLength(20)),
+    next: Schema.NullOr(M.Identifier),
+    parent: Schema.NullOr(ChatThread.ChatThread),
   }),
   Schema.TaggedStruct("Failed", {
     reason: Schema.Literals([
@@ -175,18 +189,52 @@ const sameThread = (
   request: Request,
 ) => thread.platform === "discord" && thread.id === request.target.threadId
 const matches = (request: Request, result: Result) => {
-  if (result._tag === "Failed" || result._tag === "Unknown") return true
-  if (result._tag !== request.operation._tag) return false
-  if (result._tag === "post") return sameThread(result.thread, request)
-  if (result._tag === "fetchMessage")
-    return (
-      sameThread(result.message.thread, request) &&
-      request.operation._tag === "fetchMessage" &&
-      result.message.id === request.operation.messageId
-    )
-  if (result._tag === "getThread")
-    return sameThread(result.info.thread, request)
-  return true
+  const operation = request.operation
+  return Match.value(result).pipe(
+    Match.tags({
+      Failed: () => true,
+      Unknown: () => true,
+      post: (value) =>
+        operation._tag === "post" && sameThread(value.thread, request),
+      edit: () => operation._tag === "edit",
+      delete: () => operation._tag === "delete",
+      fetchMessage: (value) =>
+        operation._tag === "fetchMessage" &&
+        value.message.id === operation.messageId &&
+        sameThread(value.message.thread, request),
+      getThread: (value) =>
+        operation._tag === "getThread" &&
+        sameThread(value.info.thread, request),
+      opener: (value) =>
+        operation._tag === "opener" &&
+        (value.message === null ||
+          (value.message.id === request.target.threadId &&
+            (sameThread(value.message.thread, request) ||
+              (value.parent !== null &&
+                value.message.thread.platform === "discord" &&
+                value.parent.platform === "discord" &&
+                value.message.thread.id === value.parent.id)))),
+      history: (value) =>
+        operation._tag === "history" &&
+        value.messages.length <= operation.limit &&
+        new Set(value.messages.map((message) => message.id)).size ===
+          value.messages.length &&
+        value.messages.every(
+          (message) =>
+            message.id !== operation.from &&
+            (sameThread(message.thread, request) ||
+              (value.parent !== null &&
+                value.parent.platform === "discord" &&
+                message.thread.platform === "discord" &&
+                message.thread.id === value.parent.id &&
+                message.id === request.target.threadId)),
+        ) &&
+        (value.next === null ||
+          (value.messages.length > 0 &&
+            value.next === value.messages.at(-1)?.id)),
+    }),
+    Match.exhaustive,
+  )
 }
 
 // The request row and timer mapping are written by admitted intake, not the

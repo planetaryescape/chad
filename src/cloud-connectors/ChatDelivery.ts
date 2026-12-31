@@ -5,10 +5,12 @@ import {
   Effect,
   Exit,
   Match,
+  Option,
   Schema,
   Semaphore,
+  Stream,
 } from "effect"
-import { Chat, type ChatError, ChatThread } from "effect/chat"
+import { Chat, type ChatError, type ChatMessage, ChatThread } from "effect/chat"
 import type { Chats } from "../daemon/Chats.ts"
 import * as ChatOperation from "./ChatOperation.ts"
 import { ConnectorError, makeRequest, type ScopedConfig } from "./Client.ts"
@@ -19,6 +21,18 @@ const invalid: ChatOperation.Result = {
   reason: "InvalidResponse",
   retry: "denied",
 }
+
+const projectMessage = (message: ChatMessage.ChatMessage) => ({
+  id: message.id,
+  thread: message.thread,
+  author: message.author,
+  text: message.text,
+  mentions: message.mentions,
+  ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }),
+  attachments: message.attachments,
+  timestamp: DateTime.toEpochMillis(message.timestamp),
+  raw: message.raw,
+})
 
 const dispatch = Effect.fnUntraced(
   function* (
@@ -62,19 +76,7 @@ const dispatch = Effect.fnUntraced(
         chat.fetchMessage(thread, operation.messageId).pipe(
           Effect.map((message) => ({
             _tag: "fetchMessage" as const,
-            message: {
-              id: message.id,
-              thread: message.thread,
-              author: message.author,
-              text: message.text,
-              mentions: message.mentions,
-              ...(message.replyTo === undefined
-                ? {}
-                : { replyTo: message.replyTo }),
-              attachments: message.attachments,
-              timestamp: DateTime.toEpochMillis(message.timestamp),
-              raw: message.raw,
-            },
+            message: projectMessage(message),
           })),
         ),
       ),
@@ -95,6 +97,60 @@ const dispatch = Effect.fnUntraced(
             },
           })),
         ),
+      ),
+      Match.tag("opener", () =>
+        Effect.gen(function* () {
+          const info = yield* chat.getThread(thread)
+          if (
+            info.thread.platform !== thread.platform ||
+            info.thread.id !== thread.id
+          )
+            return invalid
+          const message = yield* chat.opener(thread)
+          return {
+            _tag: "opener" as const,
+            parent: info.parent ?? null,
+            message: Option.isSome(message)
+              ? projectMessage(message.value)
+              : null,
+          }
+        }),
+      ),
+      Match.tag("history", (operation) =>
+        Effect.gen(function* () {
+          const info = yield* chat.getThread(thread)
+          if (
+            info.thread.platform !== thread.platform ||
+            info.thread.id !== thread.id
+          )
+            return invalid
+          const fetched = yield* chat
+            .history(thread, {
+              direction: operation.direction,
+              ...(operation.from === undefined ? {} : { from: operation.from }),
+            })
+            .pipe(Stream.take(operation.limit + 1), Stream.runCollect)
+          const messages = fetched.slice(0, operation.limit).map(projectMessage)
+          const page = {
+            _tag: "history" as const,
+            messages,
+            parent: info.parent ?? null,
+            next:
+              fetched.length > operation.limit
+                ? (messages.at(-1)?.id ?? null)
+                : null,
+          }
+          // Keep messages whole. A byte-limited page advances from its last included message.
+          while (
+            new TextEncoder().encode(JSON.stringify(page)).byteLength >
+            ChatOperation.maxResultBytes
+          ) {
+            if (messages.length <= 1) return invalid
+            messages.pop()
+            page.next = messages.at(-1)?.id ?? null
+          }
+          return page
+        }),
       ),
       Match.exhaustive,
     )
@@ -195,7 +251,9 @@ export const make = Effect.fn("CloudConnector.ChatDelivery.make")(
                 ),
                 Effect.orElseSucceed(() =>
                   record.request.operation._tag === "fetchMessage" ||
-                  record.request.operation._tag === "getThread"
+                  record.request.operation._tag === "getThread" ||
+                  record.request.operation._tag === "opener" ||
+                  record.request.operation._tag === "history"
                     ? invalid
                     : unknown,
                 ),

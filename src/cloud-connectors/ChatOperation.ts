@@ -4,6 +4,7 @@ import { ExecutionRef } from "../executor/Protocol.ts"
 
 const Id = Schema.NonEmptyString.check(Schema.isMaxLength(256))
 const Timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export const maxResultBytes = 32_768
 const bounded = (maximum: number) =>
   Schema.makeFilter(
     (value: unknown) =>
@@ -26,6 +27,12 @@ export const Operation = Schema.TaggedUnion({
   delete: { messageId: Id },
   fetchMessage: { messageId: Id },
   getThread: {},
+  opener: {},
+  history: {
+    direction: Schema.Literals(["backward", "forward"]),
+    from: Schema.optionalKey(Id),
+    limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 })),
+  },
 })
 export type Operation = typeof Operation.Type
 
@@ -86,15 +93,25 @@ export const Result = Schema.Union([
   Schema.TaggedStruct("delete", {}),
   Schema.TaggedStruct("fetchMessage", { message: Message }),
   Schema.TaggedStruct("getThread", { info: ThreadInfo }),
+  Schema.TaggedStruct("opener", {
+    message: Schema.NullOr(Message),
+    parent: Schema.NullOr(ChatThread.ChatThread),
+  }),
+  Schema.TaggedStruct("history", {
+    messages: Schema.Array(Message).check(Schema.isMaxLength(20)),
+    next: Schema.NullOr(Id),
+    parent: Schema.NullOr(ChatThread.ChatThread),
+  }),
   Failure,
   Schema.TaggedStruct("Unknown", {}),
-]).check(bounded(32_768))
+]).check(bounded(maxResultBytes))
 export type Result = typeof Result.Type
 
 /** A provider result cannot change the requested operation, message or conversation. */
 export const resultFor = (request: Request) =>
   Result.check(
     Schema.makeFilter((result) => {
+      const operation = request.operation
       const threadMatches = (thread: ChatThread.ChatThread) =>
         thread.platform === "discord" && thread.id === request.target.threadId
       return Match.value(result).pipe(
@@ -102,16 +119,42 @@ export const resultFor = (request: Request) =>
           Failed: () => true,
           Unknown: () => true,
           post: (value) =>
-            request.operation._tag === "post" && threadMatches(value.thread),
-          edit: () => request.operation._tag === "edit",
-          delete: () => request.operation._tag === "delete",
+            operation._tag === "post" && threadMatches(value.thread),
+          edit: () => operation._tag === "edit",
+          delete: () => operation._tag === "delete",
           fetchMessage: (value) =>
-            request.operation._tag === "fetchMessage" &&
-            value.message.id === request.operation.messageId &&
+            operation._tag === "fetchMessage" &&
+            value.message.id === operation.messageId &&
             threadMatches(value.message.thread),
           getThread: (value) =>
-            request.operation._tag === "getThread" &&
-            threadMatches(value.info.thread),
+            operation._tag === "getThread" && threadMatches(value.info.thread),
+          opener: (value) =>
+            operation._tag === "opener" &&
+            (value.message === null ||
+              (value.message.id === request.target.threadId &&
+                (threadMatches(value.message.thread) ||
+                  (value.parent !== null &&
+                    value.message.thread.platform === "discord" &&
+                    value.parent.platform === "discord" &&
+                    value.message.thread.id === value.parent.id)))),
+          history: (value) =>
+            operation._tag === "history" &&
+            value.messages.length <= operation.limit &&
+            new Set(value.messages.map((message) => message.id)).size ===
+              value.messages.length &&
+            value.messages.every(
+              (message) =>
+                message.id !== operation.from &&
+                (threadMatches(message.thread) ||
+                  (value.parent !== null &&
+                    value.parent.platform === "discord" &&
+                    message.thread.platform === "discord" &&
+                    message.thread.id === value.parent.id &&
+                    message.id === request.target.threadId)),
+            ) &&
+            (value.next === null ||
+              (value.messages.length > 0 &&
+                value.next === value.messages.at(-1)?.id)),
         }),
         Match.exhaustive,
       )

@@ -554,9 +554,10 @@ running Hetzner service, and no bot credential or responder has moved.
 
 Ordinary chat operations have a separate typed contract alongside notices:
 `POST /api/persistence/chat/enqueue`, `get`, `deliveries`, `reserve` and
-`complete`. This first subset covers post, edit, delete, fetching a message and
-reading thread details. An executor must supply its whole running execution
-reference and a target proved by admitted intake or a trusted timer mapping.
+`complete`. This subset covers post, edit, delete, fetching a message,
+reading thread details, thread openers and bounded history pages. An executor
+must supply its whole running execution reference and a target proved by
+admitted intake or a trusted timer mapping.
 Producer approval alone does not authorize arbitrary conversations. D1 checks
 the assignment, incarnation, running attempt, actor policy and producer approval
 at reads and writes, including reservation and result publication.
@@ -572,6 +573,16 @@ failures cross the boundary as classifications and retry hints, without causes
 or private provider details. Delivery pages use a workspace/connection/phase/ID
 index and bounded keyset cursors.
 
+History reads return at most 20 messages in the requested direction, with an
+exclusive provider-message cursor. The connector reads one extra message to
+decide whether another page exists, and shortens pages at whole-message
+boundaries to fit the 32 KiB result limit without truncating text. A single
+message exceeding that limit fails explicitly. Results preserve the
+parent-channel opener of a Discord message thread and the in-thread starter of a forum post. Missing
+openers remain absent. Both cloud and executor boundaries reject duplicate
+messages, echoed cursors, unrelated threads and invalid continuation cursors;
+an invalid provider read becomes a redacted InvalidResponse result.
+
 The native executor client submits caller-owned immutable IDs, retries only
 idempotent HTTP intent/read requests and waits for the connector's result. It
 rejects a response for another request, conversation or lifecycle state. A
@@ -580,7 +591,7 @@ the intent, prove that no send happened or allocate a replacement. Reconciliatio
 uses the same ID and arguments while the execution remains authorized.
 
 These endpoints, executor client and dispatch module are not yet wired into executor Chat.
-Attachment transfer, history and the remaining Chat operations, command
+Attachment transfer and the remaining Chat operations, command
 handoff, connector startup and enrollment are still required before removing
 bot credentials from executors or enabling connection transfer. Secrets,
 one-time values and OAuth submissions remain executor-local; this protocol
