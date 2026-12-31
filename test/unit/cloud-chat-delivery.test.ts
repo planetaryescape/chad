@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import {
   DateTime,
   Deferred,
@@ -48,6 +49,7 @@ const cloud = (initial: ReadonlyArray<Operation.Record>) => {
   const completions: Array<typeof Operation.Complete.Type> = []
   const reservations: Array<typeof Operation.Reserve.Type> = []
   const lists: Array<typeof Operation.List.Type> = []
+  const uploads: Array<{ id: string; content: Uint8Array }> = []
   const unavailable = new Set<string>()
   let loseCompletion = false
   let includeReserved = false
@@ -59,6 +61,39 @@ const cloud = (initial: ReadonlyArray<Operation.Record>) => {
       expect(request.headers["x-chad-machine-id"]).toBeUndefined()
       if (request.body._tag !== "Uint8Array")
         throw new Error("Expected JSON body")
+      if (url.pathname === "/api/persistence/chat/media/upload") {
+        const metadata = yield* Schema.decodeEffect(
+          Schema.fromJsonString(
+            Schema.Struct({
+              ...Operation.Address.fields,
+              connectionId: Schema.String,
+              reservationId: Schema.String,
+              owner: Schema.Unknown,
+              media: Operation.MediaRef,
+            }),
+          ),
+        )(decodeURIComponent(request.headers["x-chad-chat-media"] ?? ""))
+        const row = rows.get(metadata.id)
+        expect(row?.phase).toBe("Reserved")
+        expect(metadata.reservationId).toBe(row?.reservationId)
+        expect(metadata.owner).toEqual({
+          workspaceId: "workspace",
+          connectorId: "hetzner",
+          ownershipGeneration: 4,
+        })
+        expect(metadata.workspaceId).toBe("workspace")
+        expect(metadata.connectionId).toBe("discord")
+        expect(request.headers["content-type"]).toBe("application/octet-stream")
+        expect(metadata.media).toEqual({
+          sha256: createHash("sha256").update(request.body.body).digest("hex"),
+          bytes: request.body.body.byteLength,
+        })
+        uploads.push({ id: metadata.id, content: request.body.body })
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json(metadata.media),
+        )
+      }
       const input: unknown = JSON.parse(
         new TextDecoder().decode(request.body.body),
       )
@@ -154,6 +189,7 @@ const cloud = (initial: ReadonlyArray<Operation.Record>) => {
     completions,
     reservations,
     lists,
+    uploads,
     unavailable,
     http,
     loseCompletion: () => {
@@ -564,40 +600,78 @@ test("provider failures carry only classifications and retry hints, with native 
   )
 })
 
-test("an interrupted write records Unknown; lost completion retries never call the provider again", async () => {
-  await Effect.runPromise(
-    Effect.gen(function* () {
-      const chat = yield* Chat.Chat
-      const started = yield* Deferred.make<void>()
-      let sends = 0
-      const state = cloud([
-        pending("interrupted", { _tag: "post", markdown: "message" }),
-      ])
-      state.loseCompletion()
-      const native = Chat.Chat.of({
-        ...chat,
-        post: Effect.fnUntraced(function* () {
-          sends++
-          yield* Deferred.succeed(started, undefined)
-          return yield* Effect.never
-        }),
-      })
-      yield* Effect.gen(function* () {
-        const delivery = yield* make(native)
-        const fiber = yield* Effect.forkChild(delivery.flush())
-        yield* Deferred.await(started)
-        yield* Fiber.interrupt(fiber)
-        yield* delivery.flush()
-        expect(sends).toBe(1)
-        expect(state.rows.get("interrupted")?.result).toEqual({
-          _tag: "Unknown",
+test.each(["post", "download"] as const)(
+  "an interrupted %s never repeats its provider call after a lost completion",
+  async (operation) => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const chat = yield* Chat.Chat
+        const started = yield* Deferred.make<void>()
+        let sends = 0
+        const state = cloud([
+          pending(
+            "interrupted",
+            operation === "post"
+              ? { _tag: "post", markdown: "message" }
+              : {
+                  _tag: "download",
+                  threadId: "channel",
+                  messageId: "message",
+                  attachmentId: "message/file",
+                  maxBytes: 5,
+                },
+          ),
+        ])
+        state.loseCompletion()
+        const native = Chat.Chat.of({
+          ...chat,
+          post: Effect.fnUntraced(function* () {
+            sends++
+            yield* Deferred.succeed(started, undefined)
+            return yield* Effect.never
+          }),
+          fetchMessage: (thread, id) =>
+            Effect.succeed({
+              id,
+              thread,
+              author: { id: "owner", isBot: false, isSelf: false },
+              text: "",
+              mentions: [],
+              attachments: [{ id: `${id}/file` }],
+              timestamp: DateTime.makeUnsafe(1),
+              raw: {},
+            }),
+          download: () =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                sends++
+                yield* Deferred.succeed(started, undefined)
+                return yield* Effect.never
+              }),
+            ),
         })
-        expect(state.completions).toHaveLength(2)
-        expect(state.completions[1]).toEqual(state.completions[0])
-      }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
-    }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
-  )
-})
+        yield* Effect.gen(function* () {
+          const delivery = yield* make(native)
+          const fiber = yield* Effect.forkChild(delivery.flush())
+          yield* Deferred.await(started)
+          yield* Fiber.interrupt(fiber)
+          yield* delivery.flush()
+          expect(sends).toBe(1)
+          expect(state.rows.get("interrupted")?.result).toEqual(
+            operation === "post"
+              ? {
+                  _tag: "Unknown",
+                }
+              : { _tag: "Failed", reason: "InvalidResponse", retry: "denied" },
+          )
+          expect(state.uploads).toEqual([])
+          expect(state.completions).toHaveLength(2)
+          expect(state.completions[1]).toEqual(state.completions[0])
+        }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
+      }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+    )
+  },
+)
 
 test.each([
   "oversized-read",
@@ -649,6 +723,191 @@ test.each([
         )
         expect(JSON.stringify(state.completions)).not.toContain(
           "private provider defect",
+        )
+      }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
+    }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),
+  )
+})
+
+test("reserved downloads keep exact private bytes, permit only the opener parent, and never repeat after a lost acknowledgement", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const chat = yield* Chat.Chat
+      const content = new Uint8Array([0, 255, 128, 3, 17])
+      const download = (
+        id: string,
+        threadId = "channel",
+        messageId = id,
+        attachmentId = `${messageId}/file`,
+      ) =>
+        pending(id, {
+          _tag: "download",
+          threadId,
+          messageId,
+          attachmentId,
+          maxBytes: 5,
+        })
+      const state = cloud([
+        download("a-valid"),
+        download("b-parent", "parent", "channel"),
+        download("c-empty"),
+        download("d-forum", "channel", "channel"),
+        download("deny-parent-message", "parent", "private-message"),
+        download("deny-unrelated", "unrelated", "channel"),
+        download("deny-attachment", "channel", "other", "unrelated/file"),
+        ...[
+          "wrong-message",
+          "wrong-thread",
+          "missing-file",
+          "declared-large",
+          "stream-large",
+          "defect",
+          "uncertain-read",
+        ].map((id) => download(id)),
+        {
+          ...download("z-inherited"),
+          phase: "Reserved",
+          reservationId: "other-owner",
+        },
+      ])
+      state.includeReserved()
+      const fetched: Array<string> = []
+      const downloaded: Array<string> = []
+      const native = Chat.Chat.of({
+        ...chat,
+        getThread: (thread) =>
+          Effect.succeed({
+            thread,
+            kind: "thread",
+            parent: { platform: "discord", id: "parent" },
+            raw: {},
+          }),
+        fetchMessage: (thread, id) => {
+          fetched.push(`${thread.id}/${id}`)
+          const size = id === "declared-large" ? 6 : 0
+          return Effect.succeed({
+            id: id === "wrong-message" ? "different" : id,
+            thread:
+              id === "wrong-thread"
+                ? { platform: "discord", id: "unrelated" }
+                : thread,
+            author: { id: "author", isBot: false, isSelf: false },
+            text: "",
+            mentions: [],
+            attachments:
+              id === "missing-file" ? [] : [{ id: `${id}/file`, size }],
+            timestamp: DateTime.makeUnsafe(1),
+            raw: {},
+          })
+        },
+        download: (thread, attachment, options) => {
+          expect(options.maxBytes).toBe(5)
+          downloaded.push(`${thread.id}/${attachment.id}`)
+          if (attachment.id === "defect/file")
+            return Stream.die("private download defect")
+          if (attachment.id === "uncertain-read/file")
+            return Stream.fail(
+              new ChatError.ChatError({
+                platform: "discord",
+                op: "download",
+                reason: new ChatError.Unknown({
+                  cause: "private download detail",
+                }),
+              }),
+            )
+          if (attachment.id === "c-empty/file") return Stream.empty
+          return Stream.fromIterable([
+            content.subarray(0, 2),
+            content.subarray(2),
+            ...(attachment.id === "stream-large/file"
+              ? [new Uint8Array([9])]
+              : []),
+          ])
+        },
+      })
+      yield* Effect.gen(function* () {
+        const delivery = yield* make(native)
+        state.loseCompletion()
+        expect((yield* Effect.result(delivery.flush()))._tag).toBe("Failure")
+        expect(downloaded).toEqual(["channel/a-valid/file"])
+        expect(state.uploads).toHaveLength(1)
+        yield* delivery.flush()
+        expect(state.completions[1]).toEqual(state.completions[0])
+        expect(state.uploads.map((item) => item.id)).toEqual([
+          "a-valid",
+          "b-parent",
+          "c-empty",
+          "d-forum",
+        ])
+        expect(state.uploads[0]?.content).toEqual(content)
+        expect(state.uploads[1]?.content).toEqual(content)
+        expect(state.uploads[2]?.content).toEqual(new Uint8Array())
+        expect(
+          downloaded.filter((id) => id === "channel/a-valid/file"),
+        ).toHaveLength(1)
+        expect(downloaded).toContain("parent/channel/file")
+        expect(downloaded).toContain("channel/channel/file")
+        expect(fetched).not.toContain("parent/private-message")
+        expect(fetched).not.toContain("unrelated/channel")
+        expect(fetched).not.toContain("channel/other")
+        expect(fetched).not.toContain("channel/z-inherited")
+        expect(state.rows.get("z-inherited")?.phase).toBe("Reserved")
+        for (const id of [
+          "deny-parent-message",
+          "deny-unrelated",
+          "deny-attachment",
+        ])
+          expect(state.rows.get(id)?.result).toEqual({
+            _tag: "Failed",
+            reason: "InvalidRequest",
+            retry: "denied",
+          })
+        for (const id of [
+          "wrong-message",
+          "wrong-thread",
+          "missing-file",
+          "defect",
+          "uncertain-read",
+        ])
+          expect(state.rows.get(id)?.result).toEqual({
+            _tag: "Failed",
+            reason: "InvalidResponse",
+            retry: "denied",
+          })
+        for (const id of ["declared-large", "stream-large"])
+          expect(state.rows.get(id)?.result).toEqual({
+            _tag: "Failed",
+            reason: "TooLarge",
+            retry: "denied",
+          })
+        const result = state.rows.get("a-valid")?.result
+        expect(result).toEqual({
+          _tag: "download",
+          media: {
+            sha256: createHash("sha256").update(content).digest("hex"),
+            bytes: 5,
+          },
+        })
+        expect(
+          Schema.is(
+            Operation.resultFor(
+              pending("limit", {
+                _tag: "download",
+                threadId: "channel",
+                messageId: "message",
+                attachmentId: "message/file",
+                maxBytes: 4,
+              }).request,
+            ),
+          )(result),
+        ).toBe(false)
+        expect(
+          Schema.is(
+            Operation.resultFor(pending("tag", { _tag: "getThread" }).request),
+          )(result),
+        ).toBe(false)
+        expect(JSON.stringify(state.completions)).not.toContain(
+          "private download defect",
         )
       }).pipe(Effect.provideService(HttpClient.HttpClient, state.http))
     }).pipe(Effect.provide(ChatTest.layer({ platform: "discord" }))),

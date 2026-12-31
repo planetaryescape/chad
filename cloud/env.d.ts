@@ -3,6 +3,7 @@ declare namespace Cloudflare {
     DB: D1Database
     RECORDINGS_DB: D1Database
     RECORDING_BUCKET: R2Bucket
+    CHAT_MEDIA_BUCKET: R2Bucket
     OWNER_API_TOKEN: string
     TEST_MIGRATIONS: Array<{
       name: string

@@ -200,6 +200,55 @@ export const makePersistenceHandler = Effect.gen(function* () {
       )
 
   const routes: Readonly<Record<string, Route>> = {
+    "/api/persistence/chat/media/upload": (request, principal) =>
+      Effect.gen(function* () {
+        if (request.headers.get("content-type") !== "application/octet-stream")
+          return yield* new InputError({ reason: "unsupported_media_type" })
+        const header = request.headers.get("x-chad-chat-media")
+        if (
+          header === null ||
+          new TextEncoder().encode(header).byteLength > 32768 ||
+          request.body === null
+        )
+          return yield* new M.PersistenceError({ reason: "invalid_input" })
+        const { owner, ...input } = yield* M.decode(
+          Schema.fromJsonString(
+            Schema.Struct({
+              owner: Connections.ConnectionOwner,
+              ...Chat.MediaUpload.fields,
+            }),
+          ),
+          yield* Effect.try({
+            try: () => decodeURIComponent(header),
+            catch: () => new M.PersistenceError({ reason: "invalid_input" }),
+          }),
+        )
+        yield* connectionOwner(principal, owner, input.connectionId)
+        const length = request.headers.get("content-length")
+        if (length !== null && length !== String(input.media.bytes))
+          return yield* new M.PersistenceError({ reason: "invalid_input" })
+        return yield* chat.uploadMedia(owner, input, request.body)
+      }),
+    "/api/persistence/chat/media/content": command(
+      Chat.Get,
+      (input, principal) =>
+        Effect.gen(function* () {
+          yield* chatProducer(principal, input.execution)
+          const { body, media } = yield* chat.mediaContent(
+            input.execution.machine.machineId,
+            input,
+          )
+          return new Response(body, {
+            headers: {
+              "content-type": "application/octet-stream",
+              "content-length": String(media.bytes),
+              "x-chad-sha256": media.sha256,
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff",
+            },
+          })
+        }),
+    ),
     "/api/persistence/chat/enqueue": command(Chat.Request, (input, principal) =>
       chatProducer(principal, input.execution).pipe(
         Effect.andThen(chat.enqueue(input.execution.machine.machineId, input)),
@@ -429,7 +478,8 @@ export const makePersistenceHandler = Effect.gen(function* () {
         return yield* new AuthenticationError({ reason: "forbidden" })
       if (request.method !== "POST")
         return json({ error: "method_not_allowed" }, 405, { allow: "POST" })
-      return json((yield* route(request, principal)) ?? null)
+      const value = yield* route(request, principal)
+      return value instanceof Response ? value : json(value ?? null)
     }).pipe(Effect.catch((error) => Effect.succeed(errorResponse(error))))
   })
 })

@@ -113,6 +113,12 @@ export const PublicWorker = (
         lockfile: true,
       },
     })
+    const chatMedia = yield* Cloudflare.R2.Bucket("ChatAttachments", {
+      name: `chad-${stage}-chat-attachments`,
+      publicAccess: false,
+      domains: [],
+      locationHint: "weur",
+    })
     return yield* Cloudflare.Worker("PublicApi", {
       name: `chad-${stage}-api`,
       main: "./src/worker.ts",
@@ -148,6 +154,7 @@ export const PublicWorker = (
       },
       env: {
         DB: database,
+        CHAT_MEDIA_BUCKET: chatMedia,
         CLUSTER_POOL: pool,
         CLUSTER_GATEWAY_TOKEN: poolToken,
         OWNER_API_TOKEN: ownerApiToken,

@@ -5,6 +5,16 @@ import { ExecutionRef } from "../executor/Protocol.ts"
 const Id = Schema.NonEmptyString.check(Schema.isMaxLength(256))
 const Timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 export const maxResultBytes = 32_768
+/** The hard limit for private attachment transport, independent of provider limits. */
+export const maxMediaBytes = 26_214_400
+/** Immutable content identity; no provider or public download URL crosses the boundary. */
+export const MediaRef = Schema.Struct({
+  sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  bytes: Schema.Int.check(
+    Schema.isBetween({ minimum: 0, maximum: maxMediaBytes }),
+  ),
+})
+export type MediaRef = typeof MediaRef.Type
 const bounded = (maximum: number) =>
   Schema.makeFilter(
     (value: unknown) =>
@@ -26,6 +36,14 @@ export const Operation = Schema.TaggedUnion({
   edit: { messageId: Id, ...Content.fields },
   delete: { messageId: Id },
   fetchMessage: { messageId: Id },
+  download: {
+    threadId: Id,
+    messageId: Id,
+    attachmentId: Id,
+    maxBytes: Schema.Int.check(
+      Schema.isBetween({ minimum: 1, maximum: maxMediaBytes }),
+    ),
+  },
   getThread: {},
   opener: {},
   history: {
@@ -92,6 +110,7 @@ export const Result = Schema.Union([
   Schema.TaggedStruct("edit", {}),
   Schema.TaggedStruct("delete", {}),
   Schema.TaggedStruct("fetchMessage", { message: Message }),
+  Schema.TaggedStruct("download", { media: MediaRef }),
   Schema.TaggedStruct("getThread", { info: ThreadInfo }),
   Schema.TaggedStruct("opener", {
     message: Schema.NullOr(Message),
@@ -126,6 +145,9 @@ export const resultFor = (request: Request) =>
             operation._tag === "fetchMessage" &&
             value.message.id === operation.messageId &&
             threadMatches(value.message.thread),
+          download: (value) =>
+            operation._tag === "download" &&
+            value.media.bytes <= operation.maxBytes,
           getThread: (value) =>
             operation._tag === "getThread" && threadMatches(value.info.thread),
           opener: (value) =>

@@ -15,7 +15,7 @@ export default defineConfig({
               compatibilityDate: "2026-12-18",
               compatibilityFlags: ["nodejs_compat"],
               d1Databases: ["DB", "RECORDINGS_DB"],
-              r2Buckets: ["RECORDING_BUCKET"],
+              r2Buckets: ["RECORDING_BUCKET", "CHAT_MEDIA_BUCKET"],
               durableObjects: {
                 ClusterEntity: { className: "ClusterEntity", useSQLite: true },
                 ClusterScheduled: {

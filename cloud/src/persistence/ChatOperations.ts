@@ -7,6 +7,7 @@ import { connectionPolicies } from "../connections/schema.ts"
 import { ExecutionRef } from "../execution/Protocol.ts"
 import { attempts, machines, requests, sessions } from "../execution/Tables.ts"
 import { D1Binding } from "../storage/D1.ts"
+import { ChatMediaStorage, Media, maxBytes } from "./ChatMediaStorage.ts"
 import { ConnectionOwner, ownedBy } from "./ConnectionStore.ts"
 import * as M from "./Model.ts"
 import { producerAllowed } from "./Notices.ts"
@@ -32,6 +33,14 @@ export const Operation = Schema.TaggedUnion({
   fetchMessage: { messageId: M.Identifier },
   getThread: {},
   opener: {},
+  download: {
+    threadId: M.Identifier,
+    messageId: M.Identifier,
+    attachmentId: M.Identifier,
+    maxBytes: Schema.Int.check(
+      Schema.isBetween({ minimum: 1, maximum: maxBytes }),
+    ),
+  },
   history: {
     direction: Schema.Literals(["backward", "forward"]),
     from: Schema.optionalKey(M.Identifier),
@@ -76,6 +85,7 @@ export const Result = Schema.Union([
       raw: Schema.Json,
     }),
   }),
+  Schema.TaggedStruct("download", { media: Media }),
   Schema.TaggedStruct("opener", {
     message: Schema.NullOr(Message),
     parent: Schema.NullOr(ChatThread.ChatThread),
@@ -144,6 +154,12 @@ export const Complete = Schema.Struct({
   reservationId: M.Identifier,
   result: Result,
 })
+export const MediaUpload = Schema.Struct({
+  ...Address.fields,
+  connectionId: M.Identifier,
+  reservationId: M.Identifier,
+  media: Media,
+})
 
 export class ChatOperations extends Context.Service<
   ChatOperations,
@@ -174,6 +190,18 @@ export class ChatOperations extends Context.Service<
       owner: ConnectionOwner,
       input: typeof Complete.Type,
     ) => Effect.Effect<Record, M.PersistenceError>
+    readonly uploadMedia: (
+      owner: ConnectionOwner,
+      input: typeof MediaUpload.Type,
+      body: ReadableStream<Uint8Array>,
+    ) => Effect.Effect<Media, M.PersistenceError>
+    readonly mediaContent: (
+      machineId: string,
+      input: typeof Get.Type,
+    ) => Effect.Effect<
+      { readonly body: ReadableStream<Uint8Array>; readonly media: Media },
+      M.PersistenceError
+    >
   }
 >()("chad/cloud/persistence/ChatOperations") {}
 
@@ -205,6 +233,9 @@ const matches = (request: Request, result: Result) => {
       getThread: (value) =>
         operation._tag === "getThread" &&
         sameThread(value.info.thread, request),
+      download: (value) =>
+        operation._tag === "download" &&
+        value.media.bytes <= operation.maxBytes,
       opener: (value) =>
         operation._tag === "opener" &&
         (value.message === null ||
@@ -318,6 +349,7 @@ export const layer = Layer.effect(
   ChatOperations,
   Effect.gen(function* () {
     const db = drizzle(yield* D1Binding)
+    const media = yield* ChatMediaStorage
     const address = (input: typeof Address.Type) =>
       and(eq(records.workspaceId, input.workspaceId), eq(records.id, input.id))
     const get = Effect.fn("ChatOperations.get")(function* (
@@ -488,6 +520,8 @@ export const layer = Layer.effect(
         return yield* failure("conflict")
       if (!matches(before.record.request, input.result))
         return yield* failure("invalid_input")
+      if (input.result._tag === "download")
+        yield* media.verify({ ...input, media: input.result.media })
       if (before.record.result !== null) {
         if (canonicalJson(before.record.result) === canonicalJson(input.result))
           return before.record
@@ -524,6 +558,77 @@ export const layer = Layer.effect(
         return current
       return yield* failure("conflict")
     })
-    return ChatOperations.of({ enqueue, get, deliveries, reserve, complete })
+    const uploadMedia = Effect.fn("ChatOperations.uploadMedia")(function* (
+      rawOwner: ConnectionOwner,
+      raw: typeof MediaUpload.Type,
+      body: ReadableStream<Uint8Array>,
+    ) {
+      const owner = yield* M.decode(ConnectionOwner, rawOwner)
+      const input = yield* M.decode(MediaUpload, raw)
+      const validate = Effect.fnUntraced(function* () {
+        const before = yield* load(owner, input)
+        if (
+          before.record.phase !== "Reserved" ||
+          before.row.reservationId !== input.reservationId ||
+          before.row.connectorId !== owner.connectorId ||
+          before.row.ownershipGeneration !== (owner.ownershipGeneration ?? 1)
+        )
+          return yield* failure("conflict")
+        if (
+          before.record.request.operation._tag !== "download" ||
+          input.media.bytes > before.record.request.operation.maxBytes
+        )
+          return yield* failure("invalid_input")
+      })
+      yield* validate()
+      yield* media.put(
+        {
+          workspaceId: input.workspaceId,
+          id: input.id,
+          reservationId: input.reservationId,
+          media: input.media,
+        },
+        body,
+      )
+      // An upload racing revocation can leave an unreachable object, never a readable result.
+      yield* validate()
+      return input.media
+    })
+    const mediaContent = Effect.fn("ChatOperations.mediaContent")(function* (
+      machineId: string,
+      input: typeof Get.Type,
+    ) {
+      const record = yield* get(machineId, input)
+      if (
+        record.phase !== "Succeeded" ||
+        record.result?._tag !== "download" ||
+        record.reservationId === null
+      )
+        return yield* failure("conflict")
+      const body = yield* media.content({
+        ...input,
+        reservationId: record.reservationId,
+        media: record.result.media,
+      })
+      // Check authority after the object read too, before releasing any bytes to HTTP.
+      yield* get(machineId, input).pipe(
+        Effect.tapError(() =>
+          Effect.tryPromise({
+            try: () => body.cancel(),
+            catch: () => failure("storage"),
+          }).pipe(Effect.ignore),
+        ),
+      )
+      return { body, media: record.result.media }
+    })
+    return ChatOperations.of({
+      enqueue,
+      get,
+      deliveries,
+      reserve,
+      complete,
+      uploadMedia,
+      mediaContent,
+    })
   }),
 )

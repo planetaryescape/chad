@@ -10,8 +10,9 @@ import {
   Semaphore,
   Stream,
 } from "effect"
-import { Chat, type ChatError, type ChatMessage, ChatThread } from "effect/chat"
+import { Chat, ChatError, type ChatMessage, ChatThread } from "effect/chat"
 import type { Chats } from "../daemon/Chats.ts"
+import * as ChatMedia from "./ChatMedia.ts"
 import * as ChatOperation from "./ChatOperation.ts"
 import { ConnectorError, makeRequest, type ScopedConfig } from "./Client.ts"
 
@@ -38,6 +39,9 @@ const dispatch = Effect.fnUntraced(
   function* (
     chats: Pick<Chats["Service"], "get">,
     request: ChatOperation.Request,
+    upload: (
+      content: Uint8Array,
+    ) => Effect.Effect<ChatOperation.MediaRef, ConnectorError>,
   ): Effect.fn.Return<unknown, ChatError.ChatError> {
     const chat = yield* chats.get(request.target.connectionId)
     // Ingress stores Discord's opaque channel id, not a formatted ChatThread.
@@ -78,6 +82,82 @@ const dispatch = Effect.fnUntraced(
             _tag: "fetchMessage" as const,
             message: projectMessage(message),
           })),
+        ),
+      ),
+      Match.tag("download", (operation) =>
+        Effect.gen(function* () {
+          const denied: ChatOperation.Result = {
+            _tag: "Failed",
+            reason: "InvalidRequest",
+            retry: "denied",
+          }
+          const attachmentIds = operation.attachmentId.split("/")
+          if (
+            attachmentIds.length !== 2 ||
+            attachmentIds[0] !== operation.messageId ||
+            !attachmentIds[1]
+          )
+            return denied
+          if (operation.threadId !== thread.id) {
+            if (operation.messageId !== thread.id) return denied
+            const info = yield* chat.getThread(thread)
+            if (
+              info.thread.platform !== "discord" ||
+              info.thread.id !== thread.id ||
+              info.parent?.platform !== "discord" ||
+              info.parent.id !== operation.threadId
+            )
+              return denied
+          }
+          const source = ChatThread.make("discord", operation.threadId)
+          const message = yield* chat.fetchMessage(source, operation.messageId)
+          if (
+            message.id !== operation.messageId ||
+            message.thread.platform !== "discord" ||
+            message.thread.id !== source.id
+          )
+            return invalid
+          const attachment = message.attachments.find(
+            (item) => item.id === operation.attachmentId,
+          )
+          if (attachment === undefined) return invalid
+          const tooLarge = new ChatError.ChatError({
+            platform: "discord",
+            op: "download",
+            reason: new ChatError.TooLarge({ subject: "files" }),
+          })
+          if (
+            attachment.size !== undefined &&
+            attachment.size > operation.maxBytes
+          )
+            return yield* tooLarge
+          const chunks: Array<Uint8Array> = []
+          let received = 0
+          yield* chat
+            .download(source, attachment, { maxBytes: operation.maxBytes })
+            .pipe(
+              Stream.runForEach((chunk) => {
+                received += chunk.byteLength
+                if (received > operation.maxBytes) return Effect.fail(tooLarge)
+                chunks.push(chunk)
+                return Effect.void
+              }),
+            )
+          const content = new Uint8Array(received)
+          let offset = 0
+          for (const chunk of chunks) {
+            content.set(chunk, offset)
+            offset += chunk.byteLength
+          }
+          return yield* upload(content).pipe(
+            Effect.map((media) => ({ _tag: "download" as const, media })),
+            Effect.orElseSucceed(() => invalid),
+          )
+        }).pipe(
+          Effect.catchIf(
+            (error) => error.retry === "uncertain",
+            () => Effect.succeed(invalid),
+          ),
         ),
       ),
       Match.tag("getThread", () =>
@@ -175,6 +255,7 @@ export const make = Effect.fn("CloudConnector.ChatDelivery.make")(
     readonly chats: Pick<Chats["Service"], "get">
   }) {
     const request = yield* makeRequest(options.config)
+    const upload = yield* ChatMedia.make(options.config)
     const mutex = yield* Semaphore.make(1)
     const owner = {
       workspaceId: options.workspaceId,
@@ -234,16 +315,20 @@ export const make = Effect.fn("CloudConnector.ChatDelivery.make")(
           JSON.stringify(record.request)
       )
         return yield* new ConnectorError({ reason: "InvalidResponse" })
+      const fallback =
+        record.request.operation._tag === "download" ? invalid : unknown
       yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           // Own only reservations acquired here. A restart never settles someone else's send.
           acknowledgements.set(record.request.id, {
             record: reserved.record,
-            result: unknown,
+            result: fallback,
           })
           const sent = yield* Effect.exit(
             restore(
-              dispatch(options.chats, reserved.record.request).pipe(
+              dispatch(options.chats, reserved.record.request, (content) =>
+                upload(reserved.record, content),
+              ).pipe(
                 Effect.flatMap(
                   Schema.decodeUnknownEffect(
                     ChatOperation.resultFor(record.request),
@@ -253,6 +338,7 @@ export const make = Effect.fn("CloudConnector.ChatDelivery.make")(
                   record.request.operation._tag === "fetchMessage" ||
                   record.request.operation._tag === "getThread" ||
                   record.request.operation._tag === "opener" ||
+                  record.request.operation._tag === "download" ||
                   record.request.operation._tag === "history"
                     ? invalid
                     : unknown,
@@ -260,7 +346,7 @@ export const make = Effect.fn("CloudConnector.ChatDelivery.make")(
               ),
             ),
           )
-          const result = Exit.isSuccess(sent) ? sent.value : unknown
+          const result = Exit.isSuccess(sent) ? sent.value : fallback
           acknowledgements.set(record.request.id, {
             record: reserved.record,
             result,

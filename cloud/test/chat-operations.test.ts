@@ -19,6 +19,7 @@ import {
   sessions,
 } from "../src/execution/Tables.ts"
 import * as Chat from "../src/persistence/ChatOperations.ts"
+import { ChatMediaStorage } from "../src/persistence/ChatMediaStorage.ts"
 import { makePersistenceHandler } from "../src/persistence/Http.ts"
 import * as Persistence from "../src/persistence/Live.ts"
 import {
@@ -192,29 +193,55 @@ const seed = async () => {
   })
 }
 
-const make = async (binding = env.DB) => {
-  const layer = Layer.mergeAll(auth, clients, Persistence.layer).pipe(
-    Layer.provide(Layer.succeed(D1Binding, binding)),
-  )
+const make = async (
+  binding = env.DB,
+  storage = ChatMediaStorage.r2(env.CHAT_MEDIA_BUCKET),
+) => {
+  const layer = Layer.mergeAll(
+    auth,
+    clients,
+    Persistence.withChatMedia(storage),
+  ).pipe(Layer.provide(Layer.succeed(D1Binding, binding)))
   const handle = await Effect.runPromise(
     makePersistenceHandler.pipe(Effect.provide(layer)),
   )
-  return async (operation: string, body: unknown, identity = "desktop") => {
+  return async (
+    operation: string,
+    body: unknown,
+    identity = "desktop",
+    binary?: Uint8Array<ArrayBuffer>,
+  ) => {
     const client = ["connector", "workspace", "replacement"].includes(identity)
     const response = await Effect.runPromise(
       handle(
         new Request(`https://chad.example/api/persistence/chat/${operation}`, {
           method: "POST",
           headers: {
-            "content-type": "application/json",
+            "content-type":
+              binary === undefined
+                ? "application/json"
+                : "application/octet-stream",
+            ...(binary === undefined
+              ? {}
+              : {
+                  "x-chad-chat-media": encodeURIComponent(JSON.stringify(body)),
+                }),
             authorization: `Bearer ${fixtureToken}`,
             [client ? "x-chad-client-id" : "x-chad-machine-id"]: identity,
           },
-          body: JSON.stringify(body),
+          body: binary ?? JSON.stringify(body),
         }),
       ).pipe(Effect.provide(layer)),
     )
     if (response === undefined) throw new Error("Expected chat route")
+    if (response.headers.get("content-type") === "application/octet-stream") {
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      expect(response.headers.get("content-length")).toBe(
+        String(bytes.byteLength),
+      )
+      expect(response.headers.get("cache-control")).toBe("no-store")
+      return { status: response.status, value: bytes }
+    }
     const text = await response.text()
     expect(text).not.toContain(fixtureToken)
     return { status: response.status, value: JSON.parse(text) as unknown }
@@ -521,6 +548,272 @@ it("binds operations to admitted running work and reserves provider effects once
     ["history", "Succeeded"],
     ["interrupted", "Reserved"],
   ])
+})
+
+it("relays exact private attachment bytes only for the reserved operation and currently authorized execution", async () => {
+  await seed()
+  const db = drizzle(env.DB)
+  const call = await make()
+  const bytes = new Uint8Array([0, 255, 3, 19, 128])
+  const sha256 = Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("")
+  const media = { sha256, bytes: bytes.byteLength }
+  const download = {
+    ...input,
+    operation: {
+      _tag: "download",
+      threadId: "provider-thread",
+      messageId: "incoming",
+      attachmentId: "incoming/file",
+      maxBytes: 5,
+    },
+  }
+  const upload = { ...address, owner, reservationId: "download-once", media }
+  const completion = {
+    ...address,
+    owner,
+    reservationId: upload.reservationId,
+    result: { _tag: "download", media },
+  }
+  const get = {
+    workspaceId: "workspace",
+    id: input.id,
+    execution: input.execution,
+  }
+  expect((await call("enqueue", download)).status).toBe(200)
+  expect((await call("media/upload", upload, "connector", bytes)).status).toBe(
+    409,
+  )
+  expect((await call("media/content", get)).status).toBe(409)
+  expect(
+    (
+      await call(
+        "reserve",
+        { ...upload, media: undefined, expectedRevision: 1 },
+        "connector",
+      )
+    ).status,
+  ).toBe(200)
+  // A connector cannot publish an object reference before the bytes exist.
+  expect((await call("complete", completion, "connector")).status).toBe(503)
+  expect((await call("media/upload", upload, "desktop", bytes)).status).toBe(
+    403,
+  )
+  expect((await call("media/upload", upload, "workspace", bytes)).status).toBe(
+    403,
+  )
+  expect(
+    (
+      await call(
+        "media/upload",
+        { ...upload, reservationId: "wrong" },
+        "connector",
+        bytes,
+      )
+    ).status,
+  ).toBe(409)
+  expect(
+    (
+      await call(
+        "media/upload",
+        { ...upload, media: { ...media, bytes: 6 } },
+        "connector",
+        bytes,
+      )
+    ).status,
+  ).toBe(400)
+  // The runtime enforces both checksum and length, not only supplied metadata.
+  expect(
+    (
+      await call(
+        "media/upload",
+        { ...upload, media: { ...media, sha256: "0".repeat(64) } },
+        "connector",
+        bytes,
+      )
+    ).status,
+  ).toBe(503)
+  expect(
+    (
+      await call(
+        "media/upload",
+        { ...upload, media: { ...media, bytes: 4 } },
+        "connector",
+        bytes,
+      )
+    ).status,
+  ).toBe(503)
+  expect(
+    (
+      await call(
+        "media/upload",
+        { ...upload, media: { ...media, bytes: 5 } },
+        "connector",
+        bytes.slice(0, 4),
+      )
+    ).status,
+  ).toBe(503)
+  const saved = await call("media/upload", upload, "connector", bytes)
+  expect(saved).toEqual({ status: 200, value: media })
+  expect(await call("media/upload", upload, "connector", bytes)).toEqual(saved)
+  expect((await call("media/content", get)).status).toBe(409)
+  expect((await call("complete", completion, "connector")).status).toBe(200)
+  expect((await call("complete", completion, "connector")).status).toBe(200)
+  expect(await call("media/content", get)).toEqual({
+    status: 200,
+    value: bytes,
+  })
+  expect((await call("media/content", get, "connector")).status).toBe(403)
+  expect((await call("media/content", get, "other-machine")).status).toBe(403)
+  expect(
+    (
+      await call("media/content", {
+        ...get,
+        execution: { ...input.execution, attemptId: "other" },
+      })
+    ).status,
+  ).toBe(403)
+
+  // Empty files have a checksum too and remain valid attachment contents.
+  const empty = new Uint8Array()
+  const emptyMedia = {
+    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    bytes: 0,
+  }
+  const emptyId = "📎/%".repeat(60)
+  expect((await call("enqueue", { ...download, id: emptyId })).status).toBe(200)
+  expect(
+    (
+      await call(
+        "reserve",
+        {
+          ...address,
+          id: emptyId,
+          owner,
+          reservationId: "empty",
+          expectedRevision: 1,
+        },
+        "connector",
+      )
+    ).status,
+  ).toBe(200)
+  expect(
+    (
+      await call(
+        "media/upload",
+        { ...upload, id: emptyId, reservationId: "empty", media: emptyMedia },
+        "connector",
+        empty,
+      )
+    ).status,
+  ).toBe(200)
+  expect(
+    (
+      await call(
+        "complete",
+        {
+          ...completion,
+          id: emptyId,
+          reservationId: "empty",
+          result: { _tag: "download", media: emptyMedia },
+        },
+        "connector",
+      )
+    ).status,
+  ).toBe(200)
+  expect(await call("media/content", { ...get, id: emptyId })).toEqual({
+    status: 200,
+    value: empty,
+  })
+
+  const raceId = "upload-race"
+  expect((await call("enqueue", { ...download, id: raceId })).status).toBe(200)
+  expect(
+    (
+      await call(
+        "reserve",
+        {
+          ...address,
+          id: raceId,
+          owner,
+          reservationId: upload.reservationId,
+          expectedRevision: 1,
+        },
+        "connector",
+      )
+    ).status,
+  ).toBe(200)
+  let transferDuringUpload = true
+  const transferBucket = new Proxy(env.CHAT_MEDIA_BUCKET, {
+    get: (bucket, property) => {
+      if (property === "put")
+        return async (...args: Parameters<R2Bucket["put"]>) => {
+          const object = await bucket.put(...args)
+          if (transferDuringUpload) {
+            transferDuringUpload = false
+            await db.update(connectionOwners).set({ ownershipGeneration: 2 })
+          }
+          return object
+        }
+      const value = Reflect.get(bucket, property, bucket)
+      return typeof value === "function" ? value.bind(bucket) : value
+    },
+  })
+  const transferring = await make(env.DB, ChatMediaStorage.r2(transferBucket))
+  expect(
+    (
+      await transferring(
+        "media/upload",
+        { ...upload, id: raceId },
+        "connector",
+        bytes,
+      )
+    ).status,
+  ).toBe(403)
+  expect(transferDuringUpload).toBe(false)
+  expect(
+    (
+      await call(
+        "complete",
+        {
+          ...completion,
+          id: raceId,
+          owner: { ...owner, ownershipGeneration: 2 },
+        },
+        "replacement",
+      )
+    ).status,
+  ).toBe(409)
+  expect((await call("media/content", { ...get, id: raceId })).status).toBe(409)
+  await db.update(connectionOwners).set({ ownershipGeneration: 1 })
+
+  let revokeDuringRead = true
+  const bucket = new Proxy(env.CHAT_MEDIA_BUCKET, {
+    get: (bucket, property) => {
+      if (property === "get")
+        return async (...args: Parameters<R2Bucket["get"]>) => {
+          const object = await bucket.get(...args)
+          if (revokeDuringRead) {
+            revokeDuringRead = false
+            await db
+              .update(connectionPolicies)
+              .set({ producerMachineIds: "[]" })
+          }
+          return object
+        }
+      const value = Reflect.get(bucket, property, bucket)
+      return typeof value === "function" ? value.bind(bucket) : value
+    },
+  })
+  const racing = await make(env.DB, ChatMediaStorage.r2(bucket))
+  expect((await racing("media/content", get)).status).toBe(403)
+  expect(revokeDuringRead).toBe(false)
+  expect((await call("media/content", get)).status).toBe(403)
+  expect((await call("media/content", { ...get, id: emptyId })).status).toBe(
+    403,
+  )
 })
 
 it("rechecks execution, producer approval and connector tenure at SQL writes and uses bounded indexed pages", async () => {

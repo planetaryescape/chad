@@ -555,7 +555,7 @@ running Hetzner service, and no bot credential or responder has moved.
 Ordinary chat operations have a separate typed contract alongside notices:
 `POST /api/persistence/chat/enqueue`, `get`, `deliveries`, `reserve` and
 `complete`. This subset covers post, edit, delete, fetching a message,
-reading thread details, thread openers and bounded history pages. An executor
+reading thread details, thread openers, bounded history pages and attachment downloads. An executor
 must supply its whole running execution reference and a target proved by
 admitted intake or a trusted timer mapping.
 Producer approval alone does not authorize arbitrary conversations. D1 checks
@@ -583,6 +583,30 @@ openers remain absent. Both cloud and executor boundaries reject duplicate
 messages, echoed cursors, unrelated threads and invalid continuation cursors;
 an invalid provider read becomes a redacted InvalidResponse result.
 
+Attachment downloads name a provider thread, message, normalized attachment ID
+and byte limit, up to 25 MiB. The connector fetches the actual message and
+attachment before downloading. It permits the admitted conversation, or its
+verified parent-channel opener only; it rejects unrelated parent messages.
+Streamed bytes cannot exceed the requested limit, even if provider metadata is
+missing or wrong. Empty files remain valid.
+
+The connector uploads binary bytes through `POST /api/persistence/chat/media/upload`.
+The `x-chad-chat-media` header contains URI-encoded JSON with the captured owner,
+operation address, reservation ID and `{ sha256, bytes }` reference. R2 verifies
+the checksum and exact length, and stores immutable objects in the private
+`ChatAttachments` bucket. Completion cannot publish a reference before its
+matching object exists. Uploads recheck execution and connector authority after
+storage; a concurrent revocation can leave an unreachable object, never a
+readable completed result. There is no public URL or automatic object pruning.
+
+An executor retrieves a completed file through
+`POST /api/persistence/chat/media/content`, supplying the operation address and
+its running execution reference. Cloudflare rechecks authorization after the
+object read, before returning bytes. The native reader verifies streamed length
+and checksum against the completed result, including when HTTP uses chunked
+transfer without Content-Length. Connector credentials cannot read this route.
+These retained operational copies are not a verified backup or restore process.
+
 The native executor client submits caller-owned immutable IDs, retries only
 idempotent HTTP intent/read requests and waits for the connector's result. It
 rejects a response for another request, conversation or lifecycle state. A
@@ -591,7 +615,7 @@ the intent, prove that no send happened or allocate a replacement. Reconciliatio
 uses the same ID and arguments while the execution remains authorized.
 
 These endpoints, executor client and dispatch module are not yet wired into executor Chat.
-Attachment transfer and the remaining Chat operations, command
+The remaining Chat operations, executor wiring, command
 handoff, connector startup and enrollment are still required before removing
 bot credentials from executors or enabling connection transfer. Secrets,
 one-time values and OAuth submissions remain executor-local; this protocol

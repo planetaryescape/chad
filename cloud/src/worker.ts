@@ -52,6 +52,7 @@ import { executionTargets } from "./import/ExecutionTargets.ts"
 import { preparedTargets } from "./import/Prepared.ts"
 import { makePreparedImportHandler } from "./import/PreparedHttp.ts"
 import * as Persistence from "./persistence/Live.ts"
+import { ChatMediaStorage } from "./persistence/ChatMediaStorage.ts"
 import * as Activity from "./projections/Activity.ts"
 import { HostProjection } from "./projections/Host.ts"
 import { makeProjectionHandler } from "./projections/Http.ts"
@@ -71,6 +72,7 @@ import { recordingFailure } from "./recordings/PairHttp.ts"
 
 export interface WorkerEnv {
   readonly DB: D1Database
+  readonly CHAT_MEDIA_BUCKET?: R2Bucket
   readonly OWNER_API_TOKEN: string
   readonly DASHBOARD_ORIGIN: string
   readonly ASSETS?: Fetcher
@@ -167,7 +169,9 @@ const handle = Effect.fn("CloudWorker.fetch")(function* (
   const clientCredentialStore = ClientCredentialStoreLive.pipe(
     Layer.provide(Layer.merge(database, CredentialCryptoLive)),
   )
-  const persistence = Persistence.layer.pipe(Layer.provide(database))
+  const persistence = Persistence.withChatMedia(
+    ChatMediaStorage.r2(env.CHAT_MEDIA_BUCKET),
+  ).pipe(Layer.provide(database))
   const workspace = Workspace.layer.pipe(Layer.provide(database))
   const gate = gateLayer.pipe(Layer.provide(Layer.merge(database, persistence)))
   const cron = cronStore.pipe(
