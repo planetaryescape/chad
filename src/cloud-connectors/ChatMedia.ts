@@ -8,12 +8,25 @@ import {
 } from "effect/http"
 import * as ChatOperation from "./ChatOperation.ts"
 import { ConnectorError, type ScopedConfig } from "./Client.ts"
+import type { Config } from "../executor/Config.ts"
 
 /** Uploads private bytes only for the caller's newly acquired download reservation. */
 export const make = Effect.fn("CloudConnector.ChatMedia.make")(function* (
-  config: ScopedConfig,
+  config: ScopedConfig | Config,
 ) {
   const http = yield* HttpClient.HttpClient
+  const identity =
+    "clientId" in config
+      ? {
+          header: "x-chad-client-id",
+          id: config.clientId,
+          connectorId: config.connectorId,
+        }
+      : {
+          header: "x-chad-machine-id",
+          id: config.machineId,
+          connectorId: config.machineId,
+        }
   return Effect.fn("CloudConnector.ChatMedia.upload")(
     function* (record: ChatOperation.Record, content: Uint8Array) {
       const operation = record.request.operation
@@ -35,15 +48,16 @@ export const make = Effect.fn("CloudConnector.ChatMedia.make")(function* (
             config.url + "/api/persistence/chat/media/upload",
           ).pipe(
             HttpClientRequest.bearerToken(Redacted.value(config.token)),
-            HttpClientRequest.setHeader("x-chad-client-id", config.clientId),
+            HttpClientRequest.setHeader(identity.header, identity.id),
             HttpClientRequest.setHeader(
               "x-chad-chat-media",
               encodeURIComponent(
                 JSON.stringify({
                   owner: {
                     workspaceId: record.request.target.workspaceId,
-                    connectorId: config.connectorId,
-                    ...(config.ownershipGeneration === undefined
+                    connectorId: identity.connectorId,
+                    ...(!("ownershipGeneration" in config) ||
+                    config.ownershipGeneration === undefined
                       ? {}
                       : { ownershipGeneration: config.ownershipGeneration }),
                   },

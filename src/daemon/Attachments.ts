@@ -50,7 +50,7 @@ export const prompt = (
  * way, so the turn carries on.
  */
 export const read = Effect.fnUntraced(function* (options: {
-  readonly chat: ChatService
+  readonly chat: Pick<ChatService, "download">
   /** The formatter of the connection's platform, which writes the notices. */
   readonly format: Format
   readonly message: ChatMessage.ChatMessage

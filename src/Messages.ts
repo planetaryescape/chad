@@ -390,6 +390,8 @@ const statusLineChars = 120
 export const statusActions = 5
 export const cloudRequestTiming = "Cloud request completed"
 export const cloudHistoryTiming = "Cloud history restored"
+export const cloudChatAwaitingDelivery =
+  "Cloud chat operations await connector delivery or acknowledgement"
 export const receiptReceiving = "Received your message. Saving it to the cloud…"
 export const receiptQueued = "Saved. Waiting for the executor…"
 export const receiptUncertain =

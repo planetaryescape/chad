@@ -1,0 +1,247 @@
+import { randomUUID } from "node:crypto"
+import { Duration, Effect, Match, Option, Schema, Stream } from "effect"
+import { ChatError, ChatMessage, type ChatThread } from "effect/chat"
+import * as Operation from "../cloud-connectors/ChatOperation.ts"
+import type { ChatService } from "../daemon/Chats.ts"
+import * as ChatMedia from "./ChatMedia.ts"
+import * as ChatOperations from "./ChatOperations.ts"
+import type { Config } from "./Config.ts"
+import type { CloudError, ExecutionRef } from "./Protocol.ts"
+
+export type Reads = Pick<
+  ChatService,
+  "fetchMessage" | "getThread" | "opener" | "history" | "download"
+>
+type Read = Extract<Operation.Operation, { readonly _tag: keyof Reads }>
+const Message = Schema.Struct({
+  ...ChatMessage.ChatMessage.fields,
+  timestamp: Schema.DateTimeUtcFromMillis,
+})
+
+const error = (op: keyof Reads, reason: ChatError.ChatErrorReason) =>
+  new ChatError.ChatError({ platform: "discord", op, reason })
+
+const cloudError = (op: keyof Reads, failure: CloudError) =>
+  error(
+    op,
+    Match.value(failure.reason).pipe(
+      Match.when("InvalidInput", () => new ChatError.InvalidRequest({})),
+      Match.when("InvalidResponse", () => new ChatError.InvalidResponse({})),
+      Match.when("WrongExecution", () => new ChatError.Forbidden({})),
+      Match.whenOr(
+        "Transport",
+        "Rejected",
+        "Unresolved",
+        "CapabilityUnavailable",
+        "LocalExecution",
+        "LockHeld",
+        "RecoveryState",
+        () => new ChatError.Unknown({ detail: "cloud_read_unresolved" }),
+      ),
+      Match.exhaustive,
+    ),
+  )
+
+const providerError = (
+  op: keyof Reads,
+  failure: typeof Operation.Failure.Type,
+) => {
+  if (failure.retry === "uncertain")
+    return error(
+      op,
+      new ChatError.Unknown({ detail: "provider_read_unresolved" }),
+    )
+  return error(
+    op,
+    Match.value(failure.reason).pipe(
+      Match.when(
+        "RateLimited",
+        () =>
+          new ChatError.RateLimited(
+            failure.retryAfterMs === undefined
+              ? {}
+              : { retryAfter: Duration.millis(failure.retryAfterMs) },
+          ),
+      ),
+      Match.when(
+        "Unsupported",
+        () => new ChatError.Unsupported({ capability: op }),
+      ),
+      Match.when(
+        "Transport",
+        () => new ChatError.Transport({ retry: failure.retry }),
+      ),
+      Match.when(
+        "PlatformUnavailable",
+        () => new ChatError.PlatformUnavailable({ retry: failure.retry }),
+      ),
+      Match.when("NoAdapter", () => new ChatError.NoAdapter({})),
+      Match.when("Unauthenticated", () => new ChatError.Unauthenticated({})),
+      Match.when("Forbidden", () => new ChatError.Forbidden({})),
+      Match.when("NotFound", () => new ChatError.NotFound({})),
+      Match.when(
+        "TooLarge",
+        () => new ChatError.TooLarge({ subject: "files" }),
+      ),
+      Match.when("InvalidRequest", () => new ChatError.InvalidRequest({})),
+      Match.when("InvalidResponse", () => new ChatError.InvalidResponse({})),
+      Match.when("Unknown", () => new ChatError.Unknown({})),
+      Match.exhaustive,
+    ),
+  )
+}
+
+/** Captures transports once; binding is explicit and also works before a turn session exists. */
+export const make = Effect.fn("CloudExecutor.ChatReads.make")(function* (
+  config: Config,
+) {
+  const run = yield* ChatOperations.make(config)
+  const media = yield* ChatMedia.make(config)
+  return (
+    execution: ExecutionRef,
+    target: typeof Operation.Target.Type,
+    beforeAction: Effect.Effect<void, CloudError>,
+  ): Reads => {
+    const submit = Effect.fn("CloudExecutor.ChatReads.submit")(function* (
+      thread: ChatThread.ChatThread,
+      operation: Read,
+    ) {
+      const op = operation._tag
+      yield* beforeAction.pipe(
+        Effect.mapError((cause) => cloudError(op, cause)),
+      )
+      if (
+        thread.platform !== "discord" ||
+        (thread.id !== target.threadId &&
+          !(op === "download" && operation.messageId === target.threadId))
+      )
+        return yield* error(op, new ChatError.Forbidden({}))
+      // The immutable request is allocated outside the client's transport retries.
+      const id = yield* Effect.sync(randomUUID)
+      const result = yield* run({
+        version: 1,
+        id,
+        execution,
+        target,
+        operation,
+      }).pipe(Effect.mapError((cause) => cloudError(op, cause)))
+      const value = yield* Match.value(result).pipe(
+        Match.tag("Failed", (failure) =>
+          Effect.fail(providerError(op, failure)),
+        ),
+        Match.tag("Unknown", () =>
+          Effect.fail(error(op, new ChatError.Unknown({}))),
+        ),
+        Match.tag(
+          "post",
+          "edit",
+          "delete",
+          "fetchMessage",
+          "getThread",
+          "opener",
+          "history",
+          "download",
+          (value) => Effect.succeed(value),
+        ),
+        Match.exhaustive,
+      )
+      return { id, value }
+    })
+    const invalid = (op: keyof Reads) =>
+      error(op, new ChatError.InvalidResponse({}))
+    const message = (op: keyof Reads, value: typeof Message.Encoded) =>
+      Schema.decodeEffect(Message)(value).pipe(
+        Effect.mapError(() => invalid(op)),
+      )
+
+    return {
+      fetchMessage: Effect.fn("CloudExecutor.ChatReads.fetchMessage")(
+        function* (thread, messageId) {
+          const { value } = yield* submit(thread, {
+            _tag: "fetchMessage",
+            messageId,
+          })
+          if (value._tag !== "fetchMessage")
+            return yield* invalid("fetchMessage")
+          return yield* message("fetchMessage", value.message)
+        },
+      ),
+      getThread: Effect.fn("CloudExecutor.ChatReads.getThread")(
+        function* (thread) {
+          const { value } = yield* submit(thread, { _tag: "getThread" })
+          if (value._tag !== "getThread") return yield* invalid("getThread")
+          return {
+            ...value.info,
+            createdAt:
+              value.info.createdAt === undefined
+                ? undefined
+                : yield* Schema.decodeEffect(Schema.DateTimeUtcFromMillis)(
+                    value.info.createdAt,
+                  ).pipe(Effect.mapError(() => invalid("getThread"))),
+          }
+        },
+      ),
+      opener: Effect.fn("CloudExecutor.ChatReads.opener")(function* (thread) {
+        const { value } = yield* submit(thread, { _tag: "opener" })
+        if (value._tag !== "opener") return yield* invalid("opener")
+        return value.message === null
+          ? Option.none()
+          : Option.some(yield* message("opener", value.message))
+      }),
+      history: (thread, options) =>
+        Stream.suspend(() => {
+          const seen = new Set<string>()
+          if (options.from !== undefined) seen.add(options.from)
+          return Stream.paginate(
+            options.from,
+            Effect.fnUntraced(function* (from) {
+              const { value } = yield* submit(thread, {
+                _tag: "history",
+                direction: options.direction,
+                ...(from === undefined ? {} : { from }),
+                limit: 20,
+              })
+              if (value._tag !== "history") return yield* invalid("history")
+              if (value.next !== null) {
+                if (seen.has(value.next)) return yield* invalid("history")
+                seen.add(value.next)
+              }
+              const messages = yield* Effect.forEach(value.messages, (value) =>
+                message("history", value),
+              )
+              return [messages, Option.fromNullishOr(value.next)] as const
+            }),
+          )
+        }),
+      download: (thread, attachment, options) =>
+        Stream.fromEffect(
+          Effect.gen(function* () {
+            const parts = attachment.id.split("/")
+            if (
+              parts.length !== 2 ||
+              !parts[0] ||
+              !parts[1] ||
+              !Number.isSafeInteger(options.maxBytes) ||
+              options.maxBytes < 1
+            )
+              return yield* error("download", new ChatError.InvalidRequest({}))
+            const { id, value } = yield* submit(thread, {
+              _tag: "download",
+              threadId: thread.id,
+              messageId: parts[0],
+              attachmentId: attachment.id,
+              maxBytes: Math.min(options.maxBytes, Operation.maxMediaBytes),
+            })
+            if (value._tag !== "download") return yield* invalid("download")
+            yield* beforeAction.pipe(
+              Effect.mapError((cause) => cloudError("download", cause)),
+            )
+            return yield* media(
+              { workspaceId: target.workspaceId, id, execution },
+              value.media,
+            ).pipe(Effect.mapError((cause) => cloudError("download", cause)))
+          }),
+        ),
+    }
+  }
+})

@@ -14,11 +14,13 @@ import {
   Option,
   Result,
   Schema,
+  Schedule,
   Scope,
 } from "effect"
 import { Chat, ChatHandler, ChatMarkdown, ChatThread } from "effect/chat"
 import { KeyValueStore } from "effect/persistence"
 import * as PublicSession from "../Session.ts"
+import * as Messages from "../Messages.ts"
 import type { Turns } from "../Turns.ts"
 import * as Connections from "../Connections.ts"
 import * as ModelSpec from "../ModelSpec.ts"
@@ -29,6 +31,7 @@ import * as Settings from "../Settings.ts"
 import * as Skills from "../Skills.ts"
 import * as Timezone from "../Timezone.ts"
 import * as Connector from "../cloud-connectors/Client.ts"
+import * as ChatDelivery from "../cloud-connectors/ChatDelivery.ts"
 import * as Ingress from "../cloud-connectors/Ingress.ts"
 import * as ShardStore from "../cloud-connectors/ShardStore.ts"
 import * as Chats from "../daemon/Chats.ts"
@@ -80,6 +83,7 @@ import * as CommandState from "./CommandState.ts"
 import * as CronKV from "./CronKV.ts"
 import * as Reset from "./Reset.ts"
 import * as ResetControl from "./ResetControl.ts"
+import * as ChatReads from "./ChatReads.ts"
 
 type InteractionPorts = Effect.Success<ReturnType<typeof Commands.make>>
 type ResetHandler = NonNullable<
@@ -233,6 +237,19 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
     deadline: options.inputs.timings.receiptDeadline,
   })
   yield* running.set(selected)
+  const delivery = yield* ChatDelivery.make({
+    config: options.config,
+    workspaceId: designated.workspaceId,
+    connections: designated.connections,
+    chats: running.chats,
+  })
+  yield* delivery.flush().pipe(
+    Effect.catch(() => Effect.logWarning(Messages.cloudChatAwaitingDelivery)),
+    Effect.repeat({
+      schedule: Schedule.spaced(options.inputs.timings.messagePoll),
+    }),
+    Effect.forkScoped,
+  )
   return yield* runMachine(options, {
     workspaceId: designated.workspaceId,
     client,
@@ -864,6 +881,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     }).pipe(Effect.provide(world))
   }
   const taskState = yield* Wire.taskState(config).pipe(Effect.provide(world))
+  const bindReads = yield* ChatReads.make(config).pipe(Effect.provide(world))
   const native = LocalSessionLive.layer(config, {
     volume,
     timezone: () => zone,
@@ -874,6 +892,21 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     environment: nativeEnvironment,
     redaction,
     taskState,
+    ...(connector === undefined
+      ? {}
+      : {
+          reads: (execution, source, beforeAction) =>
+            bindReads(
+              execution,
+              {
+                workspaceId: connector.workspaceId,
+                connectionId: source.connection,
+                threadId: source.threadId,
+                actorId: source.actorId,
+              },
+              beforeAction,
+            ),
+        }),
     runtime: () => ({
       safe:
         repository === undefined ? safe !== "off" : repository.safe() !== "off",

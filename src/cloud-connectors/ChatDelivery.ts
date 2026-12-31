@@ -12,6 +12,7 @@ import {
 } from "effect"
 import { Chat, ChatError, type ChatMessage, ChatThread } from "effect/chat"
 import type { Chats } from "../daemon/Chats.ts"
+import type { Config } from "../executor/Config.ts"
 import * as ChatMedia from "./ChatMedia.ts"
 import * as ChatOperation from "./ChatOperation.ts"
 import { ConnectorError, makeRequest, type ScopedConfig } from "./Client.ts"
@@ -249,7 +250,7 @@ const dispatch = Effect.fnUntraced(
 /** Dispatches reserved cloud chat operations through native Chats, never an executor. */
 export const make = Effect.fn("CloudConnector.ChatDelivery.make")(
   function* (options: {
-    readonly config: ScopedConfig
+    readonly config: ScopedConfig | Config
     readonly workspaceId: string
     readonly connections: ReadonlyArray<string>
     readonly chats: Pick<Chats["Service"], "get">
@@ -259,8 +260,12 @@ export const make = Effect.fn("CloudConnector.ChatDelivery.make")(
     const mutex = yield* Semaphore.make(1)
     const owner = {
       workspaceId: options.workspaceId,
-      connectorId: options.config.connectorId,
-      ...(options.config.ownershipGeneration === undefined
+      connectorId:
+        "clientId" in options.config
+          ? options.config.connectorId
+          : options.config.machineId,
+      ...(!("ownershipGeneration" in options.config) ||
+      options.config.ownershipGeneration === undefined
         ? {}
         : { ownershipGeneration: options.config.ownershipGeneration }),
     }

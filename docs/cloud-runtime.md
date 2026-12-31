@@ -614,9 +614,16 @@ one-minute wait ending without a result reports Unresolved; it does not cancel
 the intent, prove that no send happened or allocate a replacement. Reconciliation
 uses the same ID and arguments while the execution remains authorized.
 
-These endpoints, executor client and dispatch module are not yet wired into executor Chat.
+The combined machine connector runs ordinary-chat dispatch alongside ingress.
+Native initial attachment-message reads, file downloads and thread openers use
+execution-bound cloud reads when the cloud connector is configured. The binding
+is explicit because these reads happen before the turn's active session exists.
+A failed cloud read never falls back to a local provider connection. History and
+thread-detail reads share this client but are not yet wired into every executor
+caller. Turn preparation, progress and plugin Chat still use local adapters.
+
 The remaining Chat operations, executor wiring, command
-handoff, connector startup and enrollment are still required before removing
+handoff, standalone connector startup and enrollment are still required before removing
 bot credentials from executors or enabling connection transfer. Secrets,
 one-time values and OAuth submissions remain executor-local; this protocol
 adds no durable secret-input relay.

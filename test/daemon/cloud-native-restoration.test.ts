@@ -21,7 +21,13 @@ import {
   Stream,
 } from "effect"
 import { LanguageModel, Model, Prompt, Response } from "effect/ai"
-import { Chat, type ChatMessage, ChatTest, ChatThread } from "effect/chat"
+import {
+  Chat,
+  ChatError,
+  type ChatMessage,
+  ChatTest,
+  ChatThread,
+} from "effect/chat"
 import { FetchHttpClient } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { ChildProcessSpawner } from "effect/process"
@@ -127,6 +133,7 @@ const fixture = Effect.fnUntraced(function* (
     readonly beforeTurn?: (turn: PublicSession.Turn) => Effect.Effect<void>
     readonly afterTurn?: (ended: PublicSession.TurnEnded) => Effect.Effect<void>
     readonly taskState?: Parameters<typeof Native.layer>[1]["taskState"]
+    readonly reads?: Parameters<typeof Native.layer>[1]["reads"]
     readonly beforeModel?: (
       messages: ReadonlyArray<ChatMessage.ChatMessage>,
     ) => void
@@ -327,6 +334,7 @@ const fixture = Effect.fnUntraced(function* (
       ...(options.taskState === undefined
         ? {}
         : { taskState: options.taskState }),
+      ...(options.reads === undefined ? {} : { reads: options.reads }),
       runtime: () => ({ safe: false, persona: options.persona(), skills: [] }),
       progress: Progress.make({
         chats,
@@ -563,6 +571,97 @@ test("the first turn of a thread started on a message is told what that message 
           }),
         )
         expect(prompts[0]).toContain("spotify.albums failed at grant")
+      }).pipe(
+        Effect.scoped,
+        Effect.provide([NodeServices.layer, FetchHttpClient.layer]),
+      ),
+    )
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test("native initial context uses bound cloud reads for attachments and openers without a local read fallback", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "chad-native-cloud-reads-"))
+  try {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const prompts: Array<string> = []
+        const content = new Uint8Array([0, 255, 17, 128, 3])
+        let denied = false
+        const native = yield* fixture(directory, {
+          chunks: () => ({}),
+          persona: () => "",
+          stream: (prompt) => {
+            prompts.push(textOf(prompt))
+            return finished("done")
+          },
+          reads: (reference, source, beforeAction) => {
+            expect(reference.machine.machineId).toBe("machine")
+            expect(source.connection).toBe("discord")
+            const message = {
+              id: source.messageId,
+              thread: ChatThread.make(source.platform, source.threadId),
+              author: { id: source.actorId, isBot: false, isSelf: false },
+              text: "cloud attachment message",
+              mentions: [],
+              attachments: [{ id: "message/file", name: "cloud.bin" }],
+              timestamp: DateTime.makeUnsafe(1234),
+              raw: {},
+            }
+            return {
+              fetchMessage: () =>
+                beforeAction.pipe(
+                  Effect.orDie,
+                  Effect.andThen(() =>
+                    denied
+                      ? Effect.fail(
+                          new ChatError.ChatError({
+                            platform: "discord",
+                            op: "fetchMessage",
+                            reason: new ChatError.Forbidden({}),
+                          }),
+                        )
+                      : Effect.succeed(message),
+                  ),
+                ),
+              download: () => Stream.succeed(content),
+              opener: () =>
+                Effect.succeedSome({
+                  ...message,
+                  id: "cloud-opener",
+                  text: "opener from communication worker",
+                }),
+              getThread: () => Effect.die("unused getThread"),
+              history: () => Stream.die("unused history"),
+            }
+          },
+        })
+        const metadata = { ...native.source, attachments: ["message/file"] }
+        yield* native.run("cloud-context", snapshot({ metadata }))
+        expect(prompts[0]).toContain("opener from communication worker")
+        expect(prompts[0]).toContain("cloud.bin")
+        const fs = yield* FileSystem.FileSystem
+        const stored = yield* fs.readFile(
+          join(
+            native.volume.sessions,
+            "restored-session",
+            "inbox",
+            `${native.source.messageId}-cloud.bin`,
+          ),
+        )
+        expect([...stored]).toEqual([...content])
+        denied = true
+        expect(
+          yield* Effect.result(
+            native.run(
+              "denied-cloud-context",
+              snapshot({ metadata }),
+              "denied-session",
+            ),
+          ),
+        ).toMatchObject({ _tag: "Failure", failure: { reason: "Unavailable" } })
+        expect(prompts).toHaveLength(1)
       }).pipe(
         Effect.scoped,
         Effect.provide([NodeServices.layer, FetchHttpClient.layer]),

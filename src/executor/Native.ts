@@ -31,6 +31,7 @@ import { HttpClient } from "effect/http"
 import { ChildProcessSpawner } from "effect/process"
 import * as Attachments from "../daemon/Attachments.ts"
 import { Chats } from "../daemon/Chats.ts"
+import * as Format from "../daemon/Format.ts"
 import * as Model from "../daemon/Model.ts"
 import * as SessionEntity from "../daemon/SessionEntity.ts"
 import * as Spawner from "../daemon/Spawner.ts"
@@ -57,6 +58,7 @@ import * as P from "./Protocol.ts"
 import type * as W from "./Wire.ts"
 import { TurnError, type Authority } from "./TurnExecutor.ts"
 import * as Workspace from "./Workspace.ts"
+import type * as ChatReads from "./ChatReads.ts"
 
 const toolkit = Toolkit.merge(
   TodoTools.tools,
@@ -93,6 +95,11 @@ export const layer = (
     readonly taskState?: (
       input: typeof W.TaskStateInput.Type,
     ) => Effect.Effect<typeof W.TaskStateResult.Type, P.CloudError>
+    readonly reads?: (
+      execution: P.ExecutionRef,
+      source: typeof ChatSource.Type,
+      beforeAction: Authority["beforeAction"],
+    ) => ChatReads.Reads
     readonly runtime?: () => {
       readonly safe: boolean
       readonly persona: string
@@ -493,13 +500,22 @@ export const layer = (
         const sourceOption = Schema.decodeUnknownOption(ChatSource)(
           snapshot.metadata,
         )
+        const readChat = Effect.fnUntraced(function* (
+          source: typeof ChatSource.Type,
+        ) {
+          if (options.reads !== undefined)
+            return options.reads(execution, source, gate.check)
+          if (Option.isNone(chats))
+            return yield* new TurnError({ reason: "Unavailable" })
+          return yield* chats.value.get(source.connection)
+        })
         if (!snapshot.promptHeld && Option.isSome(sourceOption)) {
           const source = sourceOption.value
           if (source.attachments.length > 0) {
-            if (Option.isNone(chats))
-              return yield* new TurnError({ reason: "Unavailable" })
-            const chat = yield* chats.value.get(source.connection)
-            const format = yield* chats.value.format(source.connection)
+            const chat = yield* readChat(source)
+            const format = Option.isSome(chats)
+              ? yield* chats.value.format(source.connection)
+              : Format.discord
             yield* authority.beforeAction
             const message = yield* chat
               .fetchMessage(
@@ -615,10 +631,10 @@ export const layer = (
           snapshot.history.length === 0 &&
           !snapshot.promptHeld &&
           Option.isSome(sourceOption) &&
-          Option.isSome(chats)
+          (options.reads !== undefined || Option.isSome(chats))
         ) {
           const source = sourceOption.value
-          const chat = yield* chats.value.get(source.connection)
+          const chat = yield* readChat(source)
           yield* authority.beforeAction
           const opener = yield* chat
             .opener(ChatThread.make(source.platform, source.threadId))
