@@ -11,7 +11,7 @@ import * as Clanka from "./Clanka.ts"
 import * as Native from "./Native.ts"
 import * as P from "./Protocol.ts"
 import * as NativeState from "./NativeState.ts"
-import { TurnError } from "./TurnExecutor.ts"
+import { TurnError, type Authority } from "./TurnExecutor.ts"
 
 const ThreadSource = Schema.Struct({
   connection: Connector.ChatSource.fields.connection,
@@ -203,8 +203,7 @@ export const readSteer = Effect.fnUntraced(function* (
 })
 
 export const prepareTurn = (options: {
-  readonly chats: Chats["Service"]
-  readonly connections: () => ReadonlyArray<Connection>
+  readonly reads: NonNullable<Parameters<typeof Native.layer>[1]["reads"]>
   readonly sources: Map<string, typeof TimerTarget.Type>
   readonly timerStores: ReadonlyMap<string, KeyValueStore.KeyValueStore>
   readonly reset?: (
@@ -217,6 +216,7 @@ export const prepareTurn = (options: {
     execution: P.ExecutionRef,
     snapshot: P.Snapshot,
     directory: string,
+    beforeAction: Authority["beforeAction"],
   ) {
     let source: typeof ThreadSource.Type
     let origin: PublicSession.Origin
@@ -290,11 +290,7 @@ export const prepareTurn = (options: {
               ),
             )
       source = messageSource
-      const chat = yield* authorizedChat(
-        options.chats,
-        options.connections,
-        source,
-      )
+      const chat = options.reads(execution, source, beforeAction)
       const message = yield* chat
         .fetchMessage(
           ChatThread.make(source.platform, source.threadId),
@@ -305,11 +301,7 @@ export const prepareTurn = (options: {
         return yield* new TurnError({ reason: "InvalidHistory" })
       origin = { _tag: "Message", message }
     }
-    const chat = yield* authorizedChat(
-      options.chats,
-      options.connections,
-      source,
-    )
+    const chat = options.reads(execution, source, beforeAction)
     const thread = ChatThread.make(source.platform, source.threadId)
     const info = yield* chat
       .getThread(thread)

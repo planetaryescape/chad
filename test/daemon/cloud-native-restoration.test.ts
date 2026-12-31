@@ -346,8 +346,7 @@ const fixture = Effect.fnUntraced(function* (
           text.replaceAll("fixture-transport-token", "[redacted]"),
       }),
       turn: LocalSessionLive.prepareTurn({
-        chats,
-        connections,
+        reads: options.reads ?? (() => chat),
         sources,
         timerStores: new Map(),
         reset: (...args) =>
@@ -588,10 +587,21 @@ test("native initial context uses bound cloud reads for attachments and openers 
       Effect.gen(function* () {
         const prompts: Array<string> = []
         const content = new Uint8Array([0, 255, 17, 128, 3])
+        const origins: Array<{ kind: string; text: string | undefined }> = []
         let denied = false
         const native = yield* fixture(directory, {
           chunks: () => ({}),
           persona: () => "",
+          beforeTurn: (turn) =>
+            Effect.sync(() => {
+              origins.push({
+                kind: turn.session.kind,
+                text:
+                  turn.origin._tag === "Message"
+                    ? turn.origin.message.text
+                    : undefined,
+              })
+            }),
           stream: (prompt) => {
             prompts.push(textOf(prompt))
             return finished("done")
@@ -600,7 +610,7 @@ test("native initial context uses bound cloud reads for attachments and openers 
             expect(reference.machine.machineId).toBe("machine")
             expect(source.connection).toBe("discord")
             const message = {
-              id: source.messageId,
+              id: "incoming",
               thread: ChatThread.make(source.platform, source.threadId),
               author: { id: source.actorId, isBot: false, isSelf: false },
               text: "cloud attachment message",
@@ -610,7 +620,7 @@ test("native initial context uses bound cloud reads for attachments and openers 
               raw: {},
             }
             return {
-              fetchMessage: () =>
+              fetchMessage: (_thread, messageId) =>
                 beforeAction.pipe(
                   Effect.orDie,
                   Effect.andThen(() =>
@@ -622,7 +632,7 @@ test("native initial context uses bound cloud reads for attachments and openers 
                             reason: new ChatError.Forbidden({}),
                           }),
                         )
-                      : Effect.succeed(message),
+                      : Effect.succeed({ ...message, id: messageId }),
                   ),
                 ),
               download: () => Stream.succeed(content),
@@ -632,7 +642,8 @@ test("native initial context uses bound cloud reads for attachments and openers 
                   id: "cloud-opener",
                   text: "opener from communication worker",
                 }),
-              getThread: () => Effect.die("unused getThread"),
+              getThread: (thread) =>
+                Effect.succeed({ thread, kind: "thread", raw: {} }),
               history: () => Stream.die("unused history"),
             }
           },
@@ -641,6 +652,9 @@ test("native initial context uses bound cloud reads for attachments and openers 
         yield* native.run("cloud-context", snapshot({ metadata }))
         expect(prompts[0]).toContain("opener from communication worker")
         expect(prompts[0]).toContain("cloud.bin")
+        expect(origins).toEqual([
+          { kind: "thread", text: "cloud attachment message" },
+        ])
         const fs = yield* FileSystem.FileSystem
         const stored = yield* fs.readFile(
           join(

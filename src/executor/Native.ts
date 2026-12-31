@@ -97,7 +97,10 @@ export const layer = (
     ) => Effect.Effect<typeof W.TaskStateResult.Type, P.CloudError>
     readonly reads?: (
       execution: P.ExecutionRef,
-      source: typeof ChatSource.Type,
+      source: Pick<
+        typeof ChatSource.Type,
+        "connection" | "platform" | "threadId" | "actorId"
+      >,
       beforeAction: Authority["beforeAction"],
     ) => ChatReads.Reads
     readonly runtime?: () => {
@@ -109,6 +112,7 @@ export const layer = (
       execution: P.ExecutionRef,
       snapshot: P.Snapshot,
       directory: string,
+      beforeAction: Authority["beforeAction"],
     ) => Effect.Effect<PublicSession.Turn, P.CloudError | TurnError>
     readonly progress?: (
       turn: PublicSession.Turn,
@@ -271,7 +275,7 @@ export const layer = (
         const turn =
           options.turn === undefined
             ? undefined
-            : yield* options.turn(execution, snapshot, directory)
+            : yield* options.turn(execution, snapshot, directory, gate.check)
         const progress =
           turn === undefined || options.progress === undefined
             ? undefined

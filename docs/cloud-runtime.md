@@ -615,12 +615,13 @@ the intent, prove that no send happened or allocate a replacement. Reconciliatio
 uses the same ID and arguments while the execution remains authorized.
 
 The combined machine connector runs ordinary-chat dispatch alongside ingress.
-Native initial attachment-message reads, file downloads and thread openers use
-execution-bound cloud reads when the cloud connector is configured. The binding
-is explicit because these reads happen before the turn's active session exists.
+Native turn preparation, initial attachment-message reads, file downloads and
+thread openers use execution-bound cloud reads when the cloud connector is
+configured. Turn hooks receive the cloud-fetched message and thread kind. The
+binding is explicit because these reads happen before the turn's active session exists.
 A failed cloud read never falls back to a local provider connection. History and
 thread-detail reads share this client but are not yet wired into every executor
-caller. Turn preparation, progress and plugin Chat still use local adapters.
+caller. Steering, progress and plugin Chat still use local adapters.
 
 The remaining Chat operations, executor wiring, command
 handoff, standalone connector startup and enrollment are still required before removing

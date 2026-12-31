@@ -882,6 +882,20 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
   }
   const taskState = yield* Wire.taskState(config).pipe(Effect.provide(world))
   const bindReads = yield* ChatReads.make(config).pipe(Effect.provide(world))
+  const reads: Parameters<typeof Native.layer>[1]["reads"] =
+    connector === undefined
+      ? undefined
+      : (execution, source, beforeAction) =>
+          bindReads(
+            execution,
+            {
+              workspaceId: connector.workspaceId,
+              connectionId: source.connection,
+              threadId: source.threadId,
+              actorId: source.actorId,
+            },
+            beforeAction,
+          )
   const native = LocalSessionLive.layer(config, {
     volume,
     timezone: () => zone,
@@ -892,21 +906,6 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
     environment: nativeEnvironment,
     redaction,
     taskState,
-    ...(connector === undefined
-      ? {}
-      : {
-          reads: (execution, source, beforeAction) =>
-            bindReads(
-              execution,
-              {
-                workspaceId: connector.workspaceId,
-                connectionId: source.connection,
-                threadId: source.threadId,
-                actorId: source.actorId,
-              },
-              beforeAction,
-            ),
-        }),
     runtime: () => ({
       safe:
         repository === undefined ? safe !== "off" : repository.safe() !== "off",
@@ -914,9 +913,10 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
       skills: repository?.skills() ?? skills,
     }),
     target: (execution) => sources.get(execution.sessionId)?.source,
-    ...(connector === undefined
+    ...(connector === undefined || reads === undefined
       ? {}
       : {
+          reads,
           progress: Progress.make({
             chats: connector.chats,
             connections: connector.connections,
@@ -938,8 +938,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
               metadata,
             ).pipe(Effect.provide(world)),
           turn: LocalSessionLive.prepareTurn({
-            chats: connector.chats,
-            connections: connector.connections,
+            reads,
             sources,
             timerStores,
             reset: (turn, marker, source) =>
