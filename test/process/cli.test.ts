@@ -5,6 +5,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs"
 import { createServer as createHttpServer } from "node:http"
 import { createHash } from "node:crypto"
@@ -61,6 +62,53 @@ const silent = async (path: string) => {
 
 const frozen = (data: string) =>
   `chad health: daemon is starting or frozen (lock held, no answer on ${join(data, "run/chad.sock")} in 2s)\n`
+
+it("offline channel commands cannot create a second policy on an enrolled cloud executor", async () => {
+  const data = volume()
+  mkdirSync(join(data, "state"), { recursive: true })
+  mkdirSync(join(data, "secrets"), { recursive: true })
+  const path = join(data, "secrets/connections.json")
+  const original = JSON.stringify({
+    format: 1,
+    connections: [
+      { name: "local", kind: "local", owners: ["owner"], channels: ["kept"] },
+    ],
+  })
+  writeFileSync(path, original)
+  const cloud = {
+    CHAD_DATA: data,
+    CHAD_CLOUD_URL: "https://chad.example",
+    CHAD_CLOUD_MACHINE_ID: "executor",
+    CHAD_CLOUD_MACHINE_TOKEN: "fixture-token",
+  }
+  for (const [action, id] of [
+    ["add", "new"],
+    ["remove", "kept"],
+  ] as const) {
+    const result = await chad(["channel", action, "local", id], cloud)
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain("Use /mention")
+    expect(readFileSync(path, "utf8")).toBe(original)
+  }
+  writeFileSync(join(data, "state/worker.json"), "damaged enrollment")
+  const environment = {
+    CHAD_DATA: data,
+    CHAD_CLOUD_URL: undefined,
+    CHAD_CLOUD_MACHINE_ID: undefined,
+    CHAD_CLOUD_MACHINE_TOKEN: undefined,
+  }
+  expect(
+    (await chad(["channel", "add", "local", "new"], environment)).code,
+  ).toBe(1)
+  expect(readFileSync(path, "utf8")).toBe(original)
+  rmSync(join(data, "state/worker.json"))
+  expect(
+    (await chad(["channel", "add", "local", "new"], environment)).code,
+  ).toBe(0)
+  expect(
+    JSON.parse(readFileSync(path, "utf8")).connections[0].channels,
+  ).toEqual(["kept", "new"])
+})
 
 it("a daemon killed with kill -9 frees the lock at once, and the next chad serve removes the socket file it left and boots", async () => {
   const data = volume()

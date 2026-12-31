@@ -1,4 +1,4 @@
-import { Deferred, Effect, Option, Result, Schema } from "effect"
+import { Effect, Match, Option, Result, Schema } from "effect"
 import {
   Chat,
   ChatEvent,
@@ -14,8 +14,6 @@ import type * as Apply from "../daemon/Apply.ts"
 import type * as Chats from "../daemon/Chats.ts"
 import type * as Mcp from "../daemon/Mcp.ts"
 import type * as Once from "../daemon/Once.ts"
-import * as Queue from "../daemon/Queue.ts"
-import * as Server from "../daemon/Server.ts"
 import { McpLoginPaste } from "../plugins/request-mcp-login/Form.ts"
 import {
   parseSecretRequest,
@@ -25,7 +23,6 @@ import type * as Interactions from "./Interactions.ts"
 import { CloudError } from "./Protocol.ts"
 import { ModelSettings } from "./Wire.ts"
 
-export type LocalCommand = "model" | "mention"
 type Command = keyof Interactions.CommandPorts
 type Message = Extract<ChatEvent.ChatEvent, { readonly _tag: "MessageCreated" }>
 
@@ -34,13 +31,12 @@ export interface Options {
   readonly machineId: string
   readonly connection: Chats.Live
   readonly client: Connector.Client["Service"]
-  readonly state: Server.State
   readonly repository: Effect.Effect<Apply.Commands>
   readonly mcp: Pick<Mcp.Mcp, "login">
   readonly once: Once.Daemon
   readonly claim: (input: {
     readonly eventId: string
-    readonly command: LocalCommand
+    readonly command: "model"
     readonly thread: ChatThread.ChatThread
     readonly userId: string
   }) => Effect.Effect<boolean, unknown>
@@ -51,10 +47,6 @@ export interface Options {
       readonly userId: string
     },
   ) => Effect.Effect<void, unknown>
-  readonly known: (
-    thread: ChatThread.ChatThread,
-    userId: string,
-  ) => Effect.Effect<boolean, unknown>
   readonly secretTarget: (
     thread: ChatThread.ChatThread,
     userId: string,
@@ -81,8 +73,7 @@ const commandName = Schema.Literals([
 
 export const make = Effect.fnUntraced(function* (options: Options) {
   const chat = yield* Chat.Chat
-  const scope = yield* Effect.scope
-  const { connection, state } = options
+  const { connection } = options
   const owner = (userId: string) =>
     connection.current() && connection.owners().includes(userId)
   const identity = (raw: Schema.Json) =>
@@ -109,19 +100,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ),
       Effect.asVoid,
     )
-  const launch = (userId: string, work: () => Effect.Effect<void, unknown>) =>
-    Effect.suspend(() => (owner(userId) ? work() : Effect.void)).pipe(
-      Effect.catchCause(() => Effect.logError("A chat command failed")),
-      Effect.forkIn(scope),
-      Effect.asVoid,
-    )
   const remote = Effect.fnUntraced(function* (
-    command: "stop" | "new" | "status" | "safe" | "model",
+    command: Command,
     eventId: string,
     thread: ChatThread.ChatThread,
     userId: string,
     text = "",
     model?: typeof ModelSettings.Type,
+    threadKind?: ChatEvent.ThreadKind,
   ) {
     if (!owner(userId) || thread.platform !== "discord") return
     const receipt = yield* options.client.ingest({
@@ -134,66 +120,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       platform: "discord",
       command: command === "new" ? "reset" : command,
       ...(model === undefined ? {} : { model }),
+      ...(threadKind === undefined ? {} : { threadKind }),
     })
     yield* options.accepted(receipt, { thread, userId })
-  })
-  const local = Effect.fnUntraced(function* (
-    command: "mention",
-    text: string,
-    thread: ChatThread.ChatThread,
-    userId: string,
-    kind?: ChatEvent.ThreadKind,
-  ) {
-    if (!owner(userId)) return
-    const say = post(thread, userId)
-    switch (command) {
-      case "mention": {
-        const facts = yield* Effect.all([
-          kind === undefined
-            ? chat.getThread(thread).pipe(Effect.map((info) => info.kind))
-            : Effect.succeed(kind),
-          options.known(thread, userId),
-        ]).pipe(Effect.option)
-        if (!owner(userId)) return
-        if (Option.isNone(facts)) return yield* say(Messages.mentionUnchecked)
-        const [found, known] = facts.value
-        if (found === "direct") return yield* say(Messages.mentionDirect)
-        const to = text.trim().toLowerCase()
-        if (to !== "on" && to !== "off") {
-          let mode: "listed" | "session" | "needed" = "needed"
-          if (known) mode = "session"
-          if (connection.channels().includes(thread.id)) mode = "listed"
-          return yield* say(Messages.mentionState(mode))
-        }
-        const commands = yield* Deferred.await(state.commands)
-        const response = yield* commands
-          .guarded(
-            {
-              _tag: to === "off" ? "ChannelAdd" : "ChannelRemove",
-              name: connection.name,
-              id: thread.id,
-            },
-            Queue.caller(undefined),
-            () => owner(userId),
-          )
-          .pipe(
-            Effect.match({
-              onFailure: (error) =>
-                error._tag === "Stale"
-                  ? Messages.mentionStale
-                  : Messages.connectionRejected(
-                      to === "off" ? "channel add" : "channel remove",
-                      error,
-                    ),
-              onSuccess: ({ changed }) =>
-                to === "on" && known
-                  ? Messages.mentionSessionKept(changed)
-                  : Messages.mentionChanged(to === "on", changed),
-            }),
-          )
-        return yield* say(response)
-      }
-    }
   })
   const dispatch = Effect.fnUntraced(function* (
     command: Command,
@@ -232,8 +161,29 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
     if (command === "stop" || command === "new" || command === "status")
       return yield* remote(command, eventId, thread, userId)
-    if (!(yield* options.claim({ eventId, command, thread, userId }))) return
-    yield* launch(userId, () => local(command, text, thread, userId, kind))
+    yield* Match.value(command).pipe(
+      Match.when("mention", () =>
+        Effect.gen(function* () {
+          const found =
+            kind ??
+            (yield* chat.getThread(thread).pipe(
+              Effect.map((info) => info.kind),
+              Effect.orElseSucceed(() => undefined),
+            ))
+          const to = text.trim().toLowerCase()
+          yield* remote(
+            command,
+            eventId,
+            thread,
+            userId,
+            to === "on" || to === "off" ? to : "",
+            undefined,
+            found,
+          )
+        }),
+      ),
+      Match.exhaustive,
+    )
   })
   const slash = (command: Command) =>
     Effect.fnUntraced(function* (event: ChatInteraction.CommandInvoked) {

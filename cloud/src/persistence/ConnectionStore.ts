@@ -185,6 +185,9 @@ export const layer = Layer.effect(
     ) {
       const owner = yield* M.decode(ConnectionOwner, rawOwner)
       const input = yield* M.decode(Mutation, raw)
+      // This namespace belongs to the cloud command policy, never connector resume state.
+      if (input.shardId.startsWith("mention-policy/"))
+        return yield* new M.PersistenceError({ reason: "forbidden" })
       yield* authorize(owner, input.connectionId)
       const resume = yield* M.encode(input.resume)
       const rows = yield* M.query(() => {

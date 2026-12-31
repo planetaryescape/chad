@@ -20,6 +20,9 @@ export const make = (options: {
     request: typeof W.ModelSettings.Type,
     verify: Effect.Effect<boolean>,
   ) => Effect.Effect<string>
+  readonly mention: (
+    execution: P.ExecutionRef,
+  ) => Effect.Effect<string, P.CloudError>
   readonly redact: (text: string) => string
 }): TurnExecutor["Service"] => {
   const stopped = Effect.fnUntraced(function* (
@@ -97,6 +100,7 @@ export const make = (options: {
               ),
             )
           }),
+          Match.when("mention", () => options.mention(execution)),
           Match.exhaustive,
         )
         yield* authority.beforeAction
@@ -113,6 +117,9 @@ export const make = (options: {
             ),
             Match.when("model", () =>
               Messages.cloudCommandText(options.redact(text), "model"),
+            ),
+            Match.when("mention", () =>
+              Messages.cloudCommandText(options.redact(text), "mention"),
             ),
             Match.exhaustive,
           ),

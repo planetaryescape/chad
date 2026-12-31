@@ -58,10 +58,33 @@ export const layer = Layer.effect(
       )
       if (replayed[0] !== undefined) {
         const original = yield* parseJson(ReceiptInput, replayed[0].input)
+        // Admission itself can create the session. Keep the first captured
+        // fact on retries, including two overlapping first admissions.
+        let repeatedPayload = identity.payload
+        if (
+          original.payload._tag === "Command" &&
+          original.payload.command === "mention" &&
+          repeatedPayload._tag === "Command" &&
+          repeatedPayload.command === "mention"
+        ) {
+          if (
+            original.payload.mention === undefined ||
+            repeatedPayload.mention === undefined
+          )
+            return yield* new ExecutionStorageError({ reason: "CorruptData" })
+          repeatedPayload = {
+            ...repeatedPayload,
+            mention: {
+              ...repeatedPayload.mention,
+              known: original.payload.mention.known,
+            },
+          }
+        }
         if (
           canonical(original) !==
           canonical({
             ...identity,
+            payload: repeatedPayload,
             sessionId: original.sessionId,
             machineId: original.machineId,
           })
@@ -92,6 +115,9 @@ export const layer = Layer.effect(
               text: payload.to ?? "",
               command: payload.command,
               ...(payload.model === undefined ? {} : { model: payload.model }),
+              ...(payload.mention?.kind === undefined
+                ? {}
+                : { threadKind: payload.mention.kind }),
             }).pipe(
               Effect.provideService(D1Binding, binding),
               Effect.mapError((error) => {

@@ -1,6 +1,7 @@
 import { Effect } from "effect"
 import * as Connections from "../Connections.ts"
 import * as Messages from "../Messages.ts"
+import * as CloudConfig from "../executor/Config.ts"
 import * as Daemon from "./Daemon.ts"
 import { Environment } from "./Environment.ts"
 import { ExitCode, Failure } from "./Failure.ts"
@@ -62,6 +63,21 @@ export const make = <R = never>(
       command,
       Effect.gen(function* () {
         yield* Files.writable(command)
+        if (change._tag === "ChannelAdd" || change._tag === "ChannelRemove") {
+          const cloud = yield* CloudConfig.load(
+            environment.inherited,
+            environment.data,
+          ).pipe(
+            Effect.map((config) => config !== undefined),
+            Effect.orElseSucceed(() => true),
+          )
+          if (cloud)
+            return yield* new Connections.Rejected({
+              reason: "cloud-policy",
+              subject: change.name,
+              detail: "",
+            })
+        }
         const next = yield* Connections.apply(
           yield* Connections.read(environment.data),
           full,

@@ -34,10 +34,19 @@ export const layer = (
       if (
         event.kind !== "direct" &&
         event.kind !== "thread" &&
-        !connection.channels().includes(event.thread.id) &&
         !message.mentions.some((mention) => mention.isSelf)
-      )
-        return
+      ) {
+        const policy = yield* client
+          .mentionPolicy({
+            workspaceId,
+            connectionId: connection.name,
+            actorId: message.author.id,
+            threadId: event.thread.id,
+          })
+          .pipe(Effect.mapError(() => new ChatHandler.NotAccepted({})))
+        if (!policy.initialized) return yield* new ChatHandler.NotAccepted({})
+        if (!policy.listed) return
+      }
       let text = message.text
       for (const mention of message.mentions
         .filter((mention) => mention.isSelf)

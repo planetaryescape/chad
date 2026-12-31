@@ -108,6 +108,10 @@ export const ModelSettings = Schema.Struct({
   summarizer: Schema.optionalKey(Schema.NullOr(IngressIdentifier)),
   fast: Schema.optionalKey(Schema.Boolean),
 })
+export const MentionContext = Schema.Struct({
+  kind: Schema.optionalKey(Schema.Literals(["channel", "thread", "direct"])),
+  known: Schema.Boolean,
+})
 export const RequestPayload = Schema.TaggedUnion({
   Message: {
     text: Text,
@@ -116,9 +120,10 @@ export const RequestPayload = Schema.TaggedUnion({
   },
   Plugin: { plugin: Identifier, input: BoundedJson },
   Command: {
-    command: Schema.Literals(["status", "safe", "model"]),
+    command: Schema.Literals(["status", "safe", "model", "mention"]),
     to: Schema.optionalKey(Schema.Literals(["on", "off"])),
     model: Schema.optionalKey(ModelSettings),
+    mention: Schema.optionalKey(MentionContext),
     target: Schema.Struct({
       workspaceId: IngressIdentifier,
       connectionId: IngressIdentifier,

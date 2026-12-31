@@ -137,6 +137,7 @@ test("reserved status executes without model history, redacts and bounds results
           models.push(request)
           return "Model result: fixture-secret"
         }),
+        mention: () => Effect.succeed("Mention required"),
         redact: (text) => text.replaceAll("fixture-secret", "[redacted]"),
       })
       expect(yield* executor.run(execution, snapshot, authority)).toEqual({
@@ -199,6 +200,23 @@ test("reserved status executes without model history, redacts and bounds results
       ).toMatchObject({ status: 403 })
       expect(safe).toBe("on")
       commandApproved = true
+      expect(
+        yield* executor.run(
+          execution,
+          {
+            ...snapshot,
+            payload: {
+              ...command,
+              command: "mention",
+              mention: { kind: "channel", known: false },
+            },
+          },
+          authority,
+        ),
+      ).toEqual({
+        _tag: "Answered",
+        summary: "Mention required",
+      })
       const modelSnapshot = {
         ...snapshot,
         payload: {

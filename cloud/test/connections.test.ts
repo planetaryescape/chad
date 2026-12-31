@@ -402,6 +402,56 @@ it("routes allowlisted messages from the designated connector to a separate exec
       })
       expect(connectorWork.requests).toHaveLength(1)
       expect(connectorWork.requests[0]?.sessionId).not.toBe(initial.sessionId)
+      const mention = {
+        ...message,
+        threadId: "previously-unseen-channel",
+        messageId: "mention-first",
+        command: "mention",
+        threadKind: "channel",
+        text: "",
+        attachments: [],
+      }
+      const mentions = yield* Effect.all(
+        [
+          call("ingest", mention, "connector"),
+          call("ingest", mention, "connector"),
+        ],
+        { concurrency: "unbounded" },
+      )
+      const receipts = []
+      for (const response of mentions) {
+        expect(response?.status).toBe(200)
+        if (response === undefined)
+          return yield* Effect.die("Missing mention receipt")
+        receipts.push(
+          yield* Schema.decodeUnknownEffect(Receipt)(
+            yield* Effect.promise(() => response.json()),
+          ),
+        )
+      }
+      expect(receipts[0]).toEqual(receipts[1])
+      expect(receipts[0]).toMatchObject({
+        _tag: "Admitted",
+        request: {
+          payload: {
+            command: "mention",
+            mention: { known: false, kind: "channel" },
+          },
+        },
+      })
+      const retry = yield* call("ingest", mention, "connector")
+      expect(retry?.status).toBe(200)
+      expect(yield* Effect.promise(() => retry!.json())).toEqual(receipts[0])
+      const later = yield* call(
+        "ingest",
+        { ...mention, messageId: "mention-later" },
+        "connector",
+      )
+      expect(later?.status).toBe(200)
+      expect(yield* Effect.promise(() => later!.json())).toMatchObject({
+        _tag: "Admitted",
+        request: { payload: { mention: { known: true } } },
+      })
       expect(
         (yield* call("configure", {
           ...config,

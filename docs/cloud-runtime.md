@@ -711,8 +711,22 @@ owner to inspect `/model` before retrying. Read-only `/model` can run again and
 shows the settings actually loaded from the executor's volume. Completion and
 response delivery retain the same immutable acknowledgement rules as `/status`.
 
-The remaining Chat operations, executor wiring, command
-handoff, standalone connector startup and enrollment are still required before removing
+`/mention` uses the command queue too, but Cloudflare owns its policy. The
+connector imports its existing no-mention channels once before accepting events;
+later starts never overwrite cloud edits. Each channel change updates a separate
+policy record and saves its result atomically. A reconciled attempt returns that
+original result without overwriting a later change. Ingress reads the cloud
+policy for unmentioned ordinary-channel messages and retries rather than using
+a stale local list when the policy cannot be read. Direct messages, threads and
+explicit mentions retain their existing routing rules.
+
+The command captures whether a conversation existed before admission, so a first
+query does not describe its own newly created session as a prior conversation.
+Cloud-mode `chad channel add/remove` refuses local writes and directs the owner
+to `/mention`; the same guard applies offline, including damaged enrollment.
+Local-only daemons retain their existing channel commands.
+
+Standalone connector startup and enrollment are still required before removing
 bot credentials from executors or enabling connection transfer. Secrets,
 one-time values and OAuth submissions remain executor-local; this protocol
 adds no durable secret-input relay.

@@ -38,9 +38,12 @@ export const Incoming = Schema.Struct({
   text: Schema.String.check(Schema.isMaxLength(16_384)),
   platform: Schema.optionalKey(Schema.Literal("discord")),
   command: Schema.optionalKey(
-    Schema.Literals(["stop", "reset", "status", "safe", "model"]),
+    Schema.Literals(["stop", "reset", "status", "safe", "model", "mention"]),
   ),
   model: Schema.optionalKey(ModelSettings),
+  threadKind: Schema.optionalKey(
+    Schema.Literals(["channel", "thread", "direct"]),
+  ),
   attachments: Schema.optionalKey(
     Schema.Array(M.Identifier).check(Schema.isMaxLength(100)),
   ),
@@ -57,6 +60,10 @@ export const Incoming = Schema.Struct({
           (input.attachments?.length ?? 0) === 0)) &&
       (input.command === "model" || input.model === undefined) &&
       (input.command !== "model" ||
-        (input.text === "" && (input.attachments?.length ?? 0) === 0)),
+        (input.text === "" && (input.attachments?.length ?? 0) === 0)) &&
+      (input.command === "mention" || input.threadKind === undefined) &&
+      (input.command !== "mention" ||
+        (["", "on", "off"].includes(input.text) &&
+          (input.attachments?.length ?? 0) === 0)),
   ),
 )

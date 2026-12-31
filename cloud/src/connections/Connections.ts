@@ -211,7 +211,8 @@ export const layer = Layer.effect(
       const reserved =
         input.command === "status" ||
         input.command === "safe" ||
-        input.command === "model"
+        input.command === "model" ||
+        input.command === "mention"
       if (!reserved) {
         const claimed = yield* M.query(() =>
           db
@@ -234,6 +235,9 @@ export const layer = Layer.effect(
         input.connectionId,
         input.messageId,
       ])
+      const known =
+        input.command === "mention" &&
+        (yield* turns.gatewayCurrent(owner, input)) !== null
       const session = yield* turns.ingress(owner, input)
       const imported = reserved
         ? null
@@ -271,12 +275,22 @@ export const layer = Layer.effect(
             ? {
                 _tag: "Command",
                 command: input.command,
-                ...(input.command === "safe" &&
+                ...((input.command === "safe" || input.command === "mention") &&
                 (input.text === "on" || input.text === "off")
                   ? { to: input.text }
                   : {}),
                 ...(input.command === "model" && input.model !== undefined
                   ? { model: input.model }
+                  : {}),
+                ...(input.command === "mention"
+                  ? {
+                      mention: {
+                        known,
+                        ...(input.threadKind === undefined
+                          ? {}
+                          : { kind: input.threadKind }),
+                      },
+                    }
                   : {}),
                 target: {
                   workspaceId: input.workspaceId,

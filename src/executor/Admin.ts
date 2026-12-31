@@ -87,6 +87,12 @@ export const make = Effect.fn("CloudExecutor.Admin.make")(function* (options: {
     guard: () => boolean,
   ) {
     if (!guard()) return yield* new Commands.Stale()
+    if (change._tag === "ChannelAdd" || change._tag === "ChannelRemove")
+      return yield* new Connections.Rejected({
+        reason: "cloud-policy",
+        subject: change.name,
+        detail: "",
+      })
     const next = yield* Connections.apply(connections, change)
     if (next.changed) {
       if (options.validateConnections !== undefined)

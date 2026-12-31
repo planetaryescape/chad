@@ -32,9 +32,12 @@ export const Incoming = Schema.Struct({
   text: Schema.String.check(Schema.isMaxLength(16_384)),
   platform: Schema.optionalKey(Schema.Literal("discord")),
   command: Schema.optionalKey(
-    Schema.Literals(["stop", "reset", "status", "safe", "model"]),
+    Schema.Literals(["stop", "reset", "status", "safe", "model", "mention"]),
   ),
   model: Schema.optionalKey(ModelSettings),
+  threadKind: Schema.optionalKey(
+    Schema.Literals(["channel", "thread", "direct"]),
+  ),
   attachments: Schema.optionalKey(
     Schema.Array(Id).check(Schema.isMaxLength(100)),
   ),
@@ -51,7 +54,11 @@ export const Incoming = Schema.Struct({
           (input.attachments?.length ?? 0) === 0)) &&
       (input.command === "model" || input.model === undefined) &&
       (input.command !== "model" ||
-        (input.text === "" && (input.attachments?.length ?? 0) === 0)),
+        (input.text === "" && (input.attachments?.length ?? 0) === 0)) &&
+      (input.command === "mention" || input.threadKind === undefined) &&
+      (input.command !== "mention" ||
+        (["", "on", "off"].includes(input.text) &&
+          (input.attachments?.length ?? 0) === 0)),
   ),
 )
 export const Record = Schema.Struct({
@@ -126,6 +133,20 @@ export class ConnectorError extends Schema.TaggedError<ConnectorError>()(
 export class Client extends Context.Service<
   Client,
   {
+    readonly initializeMentions: (
+      workspaceId: string,
+      connectionId: string,
+      channels: ReadonlyArray<string>,
+    ) => Effect.Effect<void, ConnectorError>
+    readonly mentionPolicy: (input: {
+      readonly workspaceId: string
+      readonly connectionId: string
+      readonly actorId: string
+      readonly threadId: string
+    }) => Effect.Effect<
+      { readonly initialized: boolean; readonly listed: boolean },
+      ConnectorError
+    >
     readonly get: (
       workspaceId: string,
       connectionId: string,
@@ -204,6 +225,21 @@ export const layer = (config: Config | ScopedConfig) =>
           : {}),
       })
       return Client.of({
+        initializeMentions: (workspaceId, connectionId, channels) =>
+          post(
+            "/api/connections/mentions/initialize",
+            Schema.Struct({ initialized: Schema.Literal(true) }),
+            { workspaceId, connectionId, channels },
+          ).pipe(Effect.asVoid),
+        mentionPolicy: (input) =>
+          post(
+            "/api/connections/mentions/read",
+            Schema.Struct({
+              initialized: Schema.Boolean,
+              listed: Schema.Boolean,
+            }),
+            input,
+          ),
         get: (workspaceId, connectionId) =>
           post("/api/persistence/connections/get", Schema.NullOr(Record), {
             owner: owner(workspaceId),

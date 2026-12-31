@@ -129,10 +129,15 @@ export const ModelSettings = Schema.Struct({
   summarizer: Schema.optionalKey(Schema.NullOr(IngressId)),
   fast: Schema.optionalKey(Schema.Boolean),
 })
+export const MentionContext = Schema.Struct({
+  kind: Schema.optionalKey(Schema.Literals(["channel", "thread", "direct"])),
+  known: Schema.Boolean,
+})
 export const Command = Schema.TaggedStruct("Command", {
-  command: Schema.Literals(["status", "safe", "model"]),
+  command: Schema.Literals(["status", "safe", "model", "mention"]),
   to: Schema.optionalKey(Schema.Literals(["on", "off"])),
   model: Schema.optionalKey(ModelSettings),
+  mention: Schema.optionalKey(MentionContext),
   target: Schema.Struct({
     workspaceId: IngressId,
     connectionId: IngressId,
@@ -143,8 +148,13 @@ export const Command = Schema.TaggedStruct("Command", {
 }).check(
   Schema.makeFilter(
     (input) =>
-      (input.command === "safe" || input.to === undefined) &&
-      (input.command === "model" || input.model === undefined),
+      (input.command === "safe" ||
+        input.command === "mention" ||
+        input.to === undefined) &&
+      (input.command === "model" || input.model === undefined) &&
+      (input.command === "mention"
+        ? input.mention !== undefined
+        : input.mention === undefined),
   ),
 )
 export const Payload = Schema.TaggedUnion({
@@ -158,6 +168,7 @@ export const Payload = Schema.TaggedUnion({
     command: Command.fields.command,
     to: Command.fields.to,
     model: Command.fields.model,
+    mention: Command.fields.mention,
     target: Command.fields.target,
   },
 })

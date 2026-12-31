@@ -79,6 +79,7 @@ export const Reason = Schema.Literals([
   "newer-format",
   "unreadable",
   "malformed",
+  "cloud-policy",
 ])
 export type Reason = typeof Reason.Type
 

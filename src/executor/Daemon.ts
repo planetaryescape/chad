@@ -240,6 +240,14 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
     retention: options.inputs.timings.receiptRetention,
     deadline: options.inputs.timings.receiptDeadline,
   })
+  for (const connection of selected) {
+    if (!designated.connections.includes(connection.name)) continue
+    yield* client.initializeMentions(
+      designated.workspaceId,
+      connection.name,
+      connection.channels ?? [],
+    )
+  }
   yield* running.set(selected)
   const delivery = yield* ChatDelivery.make({
     config: options.config,
@@ -259,22 +267,38 @@ export const run = Effect.fn("CloudExecutor.Daemon.run")(function* (
     client,
     chats: running.chats,
     connections: running.list,
-    validate: (connections) => {
+    validate: Effect.fnUntraced(function* (connections) {
       const invalid = connections.find(
         (connection) =>
           designated.connections.includes(connection.name) &&
           connection.kind !== "discord",
       )
-      return invalid === undefined
-        ? Effect.void
-        : Effect.fail(
-            new Connections.Rejected({
-              reason: "malformed",
-              subject: invalid.name,
-              detail: "",
-            }),
+      if (invalid !== undefined)
+        return yield* new Connections.Rejected({
+          reason: "malformed",
+          subject: invalid.name,
+          detail: "",
+        })
+      for (const connection of connections) {
+        if (!designated.connections.includes(connection.name)) continue
+        yield* client
+          .initializeMentions(
+            designated.workspaceId,
+            connection.name,
+            connection.channels ?? [],
           )
-    },
+          .pipe(
+            Effect.mapError(
+              () =>
+                new Connections.Rejected({
+                  reason: "unreadable",
+                  subject: connection.name,
+                  detail: "Cloud channel policy could not be initialized",
+                }),
+            ),
+          )
+      }
+    }),
     set: Effect.fnUntraced(function* (connections: ReadonlyArray<Connection>) {
       const selected = connections.filter(
         (connection) => connection.kind === "discord",
@@ -1061,7 +1085,6 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
         workspaceId: connector.workspaceId,
         connection,
         client: connector.client,
-        state,
         repository: Effect.succeed(applied),
         mcp,
         once: redaction,
@@ -1074,15 +1097,6 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
             eventId: input.eventId,
             command: input.command,
           }),
-        known: (thread, userId) =>
-          commandState
-            .current({
-              workspaceId: connector.workspaceId,
-              connectionId: connection.name,
-              threadId: thread.id,
-              actorId: userId,
-            })
-            .pipe(Effect.map((session) => session !== null && !session.ended)),
         secretTarget: (thread, userId) =>
           commandState
             .current({
@@ -1163,6 +1177,7 @@ const runMachine = Effect.fn("CloudExecutor.Daemon.machine")(function* (
         fallback: yield* TurnExecutor,
         status: Server.statusText(state),
         authorize: commandState.authorize,
+        mention: commandState.mention,
         model: (request, verify) =>
           Deferred.await(state.account).pipe(
             Effect.flatMap((account) =>

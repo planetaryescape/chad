@@ -18,6 +18,7 @@ import { FetchHttpClient } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { expect, test } from "vitest"
 import * as Activity from "../../src/Activity.ts"
+import * as StoredConnections from "../../src/Connections.ts"
 import * as Messages from "../../src/Messages.ts"
 import * as Repo from "../../src/Repo.ts"
 import * as Secrets from "../../src/Secrets.ts"
@@ -98,7 +99,8 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
       if (
         input.command === "status" ||
         input.command === "safe" ||
-        input.command === "model"
+        input.command === "model" ||
+        input.command === "mention"
       ) {
         response.end(
           JSON.stringify({
@@ -115,6 +117,9 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
                   ? { to: input.text }
                   : {}),
                 ...(input.model === undefined ? {} : { model: input.model }),
+                ...(input.command === "mention"
+                  ? { mention: { kind: input.threadKind, known: true } }
+                  : {}),
                 target: {
                   workspaceId: input.workspaceId,
                   connectionId: input.connectionId,
@@ -161,6 +166,15 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
         const thread = yield* fixture.makeThread("direct")
         const volume = Volume.make(directory, join(directory, "run/chad.sock"))
         yield* Repo.prepare(volume.repo)
+        const storedConnections = [
+          {
+            name: "local",
+            kind: "local",
+            owners: ["owner"],
+            channels: ["kept"],
+          },
+        ] as const
+        yield* StoredConnections.write(directory, storedConnections)
         const state = Server.makeState()
         const once = Once.make(defaults.onceWait)
         const notices = Notices.Notices.of({
@@ -239,6 +253,18 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
             announce: () => Effect.void,
           },
         })
+        const connectionCommands = yield* Deferred.await(state.commands)
+        for (const change of [
+          { _tag: "ChannelAdd", name: "local", id: "new" },
+          { _tag: "ChannelRemove", name: "local", id: "kept" },
+        ] as const) {
+          expect(
+            yield* connectionCommands.change(change, "owner").pipe(Effect.flip),
+          ).toMatchObject({ reason: "cloud-policy" })
+          expect(yield* StoredConnections.read(directory)).toEqual(
+            storedConnections,
+          )
+        }
         const clientContext = yield* Layer.build(Connector.layer(config))
         const request = yield* RemoteHttp.make(config)
         const commandState = yield* CommandState.make(config)
@@ -272,7 +298,6 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
           machineId: config.machineId,
           connection,
           client: Context.get(clientContext, Connector.Client),
-          state,
           repository: Effect.succeed(repository),
           mcp,
           once,
@@ -288,7 +313,6 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
               Schema.Boolean,
             ),
           accepted: () => Effect.void,
-          known: () => Effect.succeed(true),
           secretTarget: () =>
             Effect.succeed(
               targetMachine === null ? null : { machineId: targetMachine },
@@ -368,6 +392,29 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
         expect(JSON.stringify(requests)).not.toContain(
           "unrecognized-private-value",
         )
+        for (const [text, expected] of [
+          [" OFF ", "off"],
+          ["on", "on"],
+          ["", ""],
+        ]) {
+          const mention = yield* fixture.command(thread, "mention", {
+            userId: "owner",
+            text,
+          })
+          const before = (yield* fixture.messages(thread)).length
+          yield* handler.command(mention)
+          yield* handler.command(mention)
+          const sent = requests.filter(
+            ({ path }) => path === "/api/connections/ingest",
+          )
+          expect(sent.at(-1)?.body).toMatchObject({
+            command: "mention",
+            text: expected,
+            threadKind: "direct",
+          })
+          expect(sent.at(-1)?.body).toEqual(sent.at(-2)?.body)
+          expect((yield* fixture.messages(thread)).length).toBe(before)
+        }
         for (const [text, settings] of [
           ["", {}],
           [
@@ -544,6 +591,9 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
           userId: "owner",
           raw: { id: "stable-mcp-finish" },
         })
+        const beforeInvalidModel = requests.filter(
+          ({ path }) => path === "/api/connections/ingest",
+        ).length
         const event = yield* fixture.userPosts(thread, {
           authorId: "owner",
           text: "/model invalid-command private-command-argument",
@@ -557,7 +607,7 @@ test("cloud commands queue status, preserve stop identities, save secrets locall
         expect((yield* fixture.messages(thread)).length).toBe(afterModel)
         expect(
           requests.filter(({ path }) => path === "/api/connections/ingest"),
-        ).toHaveLength(14)
+        ).toHaveLength(beforeInvalidModel)
         const normal = yield* fixture.userPosts(thread, {
           authorId: "owner",
           text: "normal chat",

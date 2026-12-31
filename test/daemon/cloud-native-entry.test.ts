@@ -625,9 +625,23 @@ test("cloud ingress owner-filters messages and forwards reset and stop directly 
       const ingestStarted = yield* Deferred.make<void>()
       const releaseIngest = yield* Deferred.make<void>()
       let first = true
+      let cloudPolicy: "listed" | "unlisted" | "unavailable" = "unlisted"
+      const localChannels: Array<string> = []
       const client = Connector.Client.of({
         get: () => Effect.die("ingress must not read shard state"),
         update: () => Effect.die("ingress must not write shard state"),
+        initializeMentions: () => Effect.void,
+        mentionPolicy: () =>
+          Effect.suspend(() =>
+            cloudPolicy === "unavailable"
+              ? Effect.fail(
+                  new Connector.ConnectorError({ reason: "Transport" }),
+                )
+              : Effect.succeed({
+                  initialized: true,
+                  listed: cloudPolicy === "listed",
+                }),
+          ),
         ingest: Effect.fnUntraced(function* (
           input: typeof Connector.Incoming.Type,
         ) {
@@ -673,7 +687,7 @@ test("cloud ingress owner-filters messages and forwards reset and stop directly 
         {
           name: "discord",
           owners: () => ["owner"],
-          channels: () => [],
+          channels: () => localChannels,
           current: () => true,
           format: Format.of("discord"),
           rename: () => undefined,
@@ -760,16 +774,38 @@ test("cloud ingress owner-filters messages and forwards reset and stop directly 
           authorId: "owner",
         })
         yield* handler.handle(extra)
+        const channel = yield* platform.makeThread("channel")
+        localChannels.push(channel.id)
+        const unmentioned = yield* platform.userPosts(channel, {
+          text: "route by cloud policy only",
+          authorId: "owner",
+        })
+        const beforePolicy = received.length
+        yield* handler.handle(unmentioned)
+        expect(received).toHaveLength(beforePolicy)
+        cloudPolicy = "unavailable"
+        expect(
+          yield* handler.handle(unmentioned).pipe(Effect.result),
+        ).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "NotAccepted" },
+        })
+        expect(received).toHaveLength(beforePolicy)
+        localChannels.length = 0
+        cloudPolicy = "listed"
+        yield* handler.handle(unmentioned)
+        expect(received).toHaveLength(beforePolicy + 1)
       }).pipe(Effect.provide(handlers))
     }).pipe(Effect.scoped),
   )
-  expect(received).toHaveLength(5)
-  expect(wakes).toBe(2)
+  expect(received).toHaveLength(6)
+  expect(wakes).toBe(3)
   expect(received.map((input) => input.command)).toEqual([
     undefined,
     undefined,
     "stop",
     "reset",
+    undefined,
     undefined,
   ])
   expect(received[0]).toMatchObject({

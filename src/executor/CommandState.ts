@@ -46,6 +46,12 @@ export const make = Effect.fn("CloudExecutor.CommandState.make")(function* (
 ) {
   const request = yield* RemoteHttp.make(config)
   return {
+    mention: (execution: ExecutionRef) =>
+      request(
+        "/api/connections/commands/mention",
+        { execution },
+        Schema.Struct({ summary: Schema.String }),
+      ).pipe(Effect.map(({ summary }) => summary)),
     authorize: (execution: ExecutionRef) =>
       request(
         "/api/connections/commands/authorize",
