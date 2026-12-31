@@ -1,17 +1,14 @@
-import { Effect, Match, Option, Result, Schema } from "effect"
+import { Effect, Result } from "effect"
 import {
   Chat,
-  ChatEvent,
   ChatInteraction,
   ChatMarkdown,
-  ChatThread,
+  type ChatThread,
   ChatUi,
 } from "effect/chat"
 import * as Messages from "../Messages.ts"
-import * as ModelSpec from "../ModelSpec.ts"
-import type * as Connector from "../cloud-connectors/Client.ts"
+import * as Intake from "../cloud-connectors/Commands.ts"
 import type * as Apply from "../daemon/Apply.ts"
-import type * as Chats from "../daemon/Chats.ts"
 import type * as Mcp from "../daemon/Mcp.ts"
 import type * as Once from "../daemon/Once.ts"
 import { McpLoginPaste } from "../plugins/request-mcp-login/Form.ts"
@@ -20,33 +17,12 @@ import {
   SecretForm,
 } from "../plugins/request-secret/Form.ts"
 import type * as Interactions from "./Interactions.ts"
-import { CloudError } from "./Protocol.ts"
-import { ModelSettings } from "./Wire.ts"
 
-type Command = keyof Interactions.CommandPorts
-type Message = Extract<ChatEvent.ChatEvent, { readonly _tag: "MessageCreated" }>
-
-export interface Options {
-  readonly workspaceId: string
+export interface Options extends Intake.Options {
   readonly machineId: string
-  readonly connection: Chats.Live
-  readonly client: Connector.Client["Service"]
   readonly repository: Effect.Effect<Apply.Commands>
   readonly mcp: Pick<Mcp.Mcp, "login">
   readonly once: Once.Daemon
-  readonly claim: (input: {
-    readonly eventId: string
-    readonly command: "model"
-    readonly thread: ChatThread.ChatThread
-    readonly userId: string
-  }) => Effect.Effect<boolean, unknown>
-  readonly accepted: (
-    receipt: typeof Connector.Accepted.Type,
-    context: {
-      readonly thread: ChatThread.ChatThread
-      readonly userId: string
-    },
-  ) => Effect.Effect<void, unknown>
   readonly secretTarget: (
     thread: ChatThread.ChatThread,
     userId: string,
@@ -61,32 +37,12 @@ export interface Options {
   }) => Effect.Effect<boolean, unknown>
 }
 
-const Identity = Schema.Struct({ id: Schema.NonEmptyString })
-const commandName = Schema.Literals([
-  "stop",
-  "new",
-  "status",
-  "model",
-  "safe",
-  "mention",
-])
-
 export const make = Effect.fnUntraced(function* (options: Options) {
   const chat = yield* Chat.Chat
+  const intake = yield* Intake.make(options)
   const { connection } = options
   const owner = (userId: string) =>
     connection.current() && connection.owners().includes(userId)
-  const identity = (raw: Schema.Json) =>
-    Schema.decodeUnknownEffect(Identity)(raw).pipe(
-      Effect.map(({ id }) => `interaction/${id}`),
-      Effect.mapError(
-        () =>
-          new CloudError({
-            operation: "interaction-id",
-            reason: "InvalidInput",
-          }),
-      ),
-    )
   const post = (thread: ChatThread.ChatThread, userId: string) =>
     Effect.fnUntraced(
       function* (markdown: string) {
@@ -100,120 +56,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ),
       Effect.asVoid,
     )
-  const remote = Effect.fnUntraced(function* (
-    command: Command,
-    eventId: string,
-    thread: ChatThread.ChatThread,
-    userId: string,
-    text = "",
-    model?: typeof ModelSettings.Type,
-    threadKind?: ChatEvent.ThreadKind,
-  ) {
-    if (!owner(userId) || thread.platform !== "discord") return
-    const receipt = yield* options.client.ingest({
-      workspaceId: options.workspaceId,
-      connectionId: connection.name,
-      actorId: userId,
-      threadId: thread.id,
-      messageId: eventId,
-      text,
-      platform: "discord",
-      command: command === "new" ? "reset" : command,
-      ...(model === undefined ? {} : { model }),
-      ...(threadKind === undefined ? {} : { threadKind }),
-    })
-    yield* options.accepted(receipt, { thread, userId })
-  })
-  const dispatch = Effect.fnUntraced(function* (
-    command: Command,
-    eventId: string,
-    text: string,
-    thread: ChatThread.ChatThread,
-    userId: string,
-    kind?: ChatEvent.ThreadKind,
-  ) {
-    if (!owner(userId) || thread.platform !== "discord") return
-    if (command === "model") {
-      const parsed = ModelSpec.parseWords(
-        text.trim().split(/\s+/).filter(Boolean),
-      )
-      const settings = Result.isFailure(parsed)
-        ? Option.none()
-        : Schema.decodeUnknownOption(ModelSettings, {
-            onExcessProperty: "error",
-          })(parsed.success)
-      if (Option.isNone(settings)) {
-        if (!(yield* options.claim({ eventId, command, thread, userId })))
-          return
-        return yield* post(thread, userId)(Messages.modelUsage)
-      }
-      return yield* remote(command, eventId, thread, userId, "", settings.value)
-    }
-    if (command === "safe") {
-      const to = text.trim().toLowerCase()
-      return yield* remote(
-        command,
-        eventId,
-        thread,
-        userId,
-        to === "on" || to === "off" ? to : "",
-      )
-    }
-    if (command === "stop" || command === "new" || command === "status")
-      return yield* remote(command, eventId, thread, userId)
-    yield* Match.value(command).pipe(
-      Match.when("mention", () =>
-        Effect.gen(function* () {
-          const found =
-            kind ??
-            (yield* chat.getThread(thread).pipe(
-              Effect.map((info) => info.kind),
-              Effect.orElseSucceed(() => undefined),
-            ))
-          const to = text.trim().toLowerCase()
-          yield* remote(
-            command,
-            eventId,
-            thread,
-            userId,
-            to === "on" || to === "off" ? to : "",
-            undefined,
-            found,
-          )
-        }),
-      ),
-      Match.exhaustive,
-    )
-  })
-  const slash = (command: Command) =>
-    Effect.fnUntraced(function* (event: ChatInteraction.CommandInvoked) {
-      if (!owner(event.userId))
-        return ChatInteraction.respond({
-          markdown: Messages.commandNotOwner,
-          visibility: "ephemeral",
-        })
-      const eventId = yield* identity(event.raw)
-      yield* dispatch(command, eventId, event.text, event.thread, event.userId)
-      return ChatInteraction.ack
-    })
-  const commands: Interactions.CommandPorts = {
-    stop: slash("stop"),
-    new: slash("new"),
-    status: slash("status"),
-    model: slash("model"),
-    safe: slash("safe"),
-    mention: slash("mention"),
-  }
   const native: Interactions.NativePorts = {
-    stop: Effect.fnUntraced(function* (event) {
-      if (!owner(event.userId)) return
-      yield* remote(
-        "stop",
-        yield* identity(event.raw),
-        event.thread,
-        event.userId,
-      )
-    }),
+    stop: intake.stop,
     secretOpen: Effect.fnUntraced(function* (
       event: ChatInteraction.Click<string>,
     ) {
@@ -233,7 +77,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }),
     secret: Effect.fnUntraced(function* (event) {
       if (!owner(event.userId)) return
-      const eventId = yield* identity(event.raw)
+      const eventId = yield* Intake.interactionId(event.raw)
       const { name, tag } = parseSecretRequest(event.metadata)
       const say = post(event.thread, event.userId)
       const target = yield* options
@@ -350,25 +194,5 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       )
     }),
   }
-  const text = Effect.fnUntraced(function* (
-    event: Message,
-    text = event.message.text,
-  ) {
-    const parts = text.trim().split(/\s+/)
-    const word = parts.shift()?.toLowerCase()
-    if (word === undefined || !word.startsWith("/")) return false
-    const parsed = Schema.decodeUnknownOption(commandName)(word.slice(1))
-    if (Option.isNone(parsed)) return false
-    if (event.message.author.isSelf || event.message.author.isBot) return true
-    yield* dispatch(
-      parsed.value,
-      event.message.id,
-      parts.join(" "),
-      event.thread,
-      event.message.author.id,
-      event.kind,
-    )
-    return true
-  })
-  return { commands, native, text }
+  return { commands: intake.commands, native, text: intake.text }
 })
