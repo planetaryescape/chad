@@ -1,6 +1,12 @@
 import { Context, Effect, Layer, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { Machine, MachinePage, PairDetail, WorkersError } from "./domain.ts"
+import {
+  ConnectorScope,
+  Machine,
+  MachinePage,
+  PairDetail,
+  WorkersError,
+} from "./domain.ts"
 
 const ListInput = Schema.Struct({
   after: Schema.NullOr(Schema.String),
@@ -14,6 +20,7 @@ const PairDecision = Schema.Struct({
 const Approval = Schema.Struct({
   ...PairDecision.fields,
   capabilities: Schema.Array(Schema.String),
+  connector: Schema.optionalKey(ConnectorScope),
 })
 const Drain = Schema.Struct({
   machineId: Schema.String,

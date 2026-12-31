@@ -140,6 +140,70 @@ it.effect(
 )
 
 it.effect(
+  "approves only the displayed connector tenure and shows communication authority without executor controls",
+  () =>
+    Effect.gen(function* () {
+      const connector = {
+        workspaceId: "personal",
+        connectionId: "discord",
+        ownershipGeneration: 3,
+      }
+      let pair: PairDetail = {
+        ...pending,
+        name: "Hetzner",
+        machineId: "hetzner",
+        capabilities: [],
+        connector,
+      }
+      const decisions: Array<unknown> = []
+      const api = transport((path, body) => {
+        if (path === "/api/machines/list")
+          return Response.json({
+            machines: [
+              {
+                ...desktop,
+                role: "Connector",
+                name: "Hetzner",
+                machineId: "hetzner",
+                capabilities: [],
+                readyCapabilities: [],
+                incarnationId: null,
+              },
+            ],
+            next: null,
+          })
+        if (path === "/api/workers/pair/review") return Response.json(pair)
+        expect(path).toBe("/api/workers/pair/approve")
+        decisions.push(body)
+        pair = { ...pair, state: "Approved", revision: 2 }
+        return Response.json(pair)
+      })
+      yield* Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(WorkersPanel, {})
+        yield* play.expect(button("Drain Hetzner")).toBeAbsent()
+        yield* play.expect(button("Revoke Hetzner…")).toExist()
+        yield* play.expect(Locator.text("Communication only")).toExist()
+        yield* play.click(button("Add worker"))
+        yield* play.type(HtmlLocator.label("Pairing code"), pending.code)
+        yield* play.click(button("Review request"))
+        yield* play
+          .expect(Locator.text("personal / discord · generation 3"))
+          .toExist()
+        yield* play.expect(button("Approve worker")).toBeDisabled()
+        yield* play.expect(HtmlLocator.label("Allow model")).toBeAbsent()
+        yield* play.click(
+          HtmlLocator.label("I checked the code, machine name and ID"),
+        )
+        yield* play.click(button("Approve worker"))
+        expect(decisions).toEqual([
+          { id: pair.id, expectedRevision: 1, capabilities: [], connector },
+        ])
+        yield* play.expect(button("Approve worker")).toBeAbsent()
+      }).pipe(Effect.provide(Layer.mergeAll(api, dashboardHost())))
+    }),
+)
+
+it.effect(
   "denies a reviewed request and blocks an expired or conflicting approval until another review",
   () =>
     Effect.gen(function* () {

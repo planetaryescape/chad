@@ -1309,6 +1309,372 @@ it("pairs a worker with owner-selected capabilities without delivering an owner 
   ).toBe(401)
 })
 
+it("enrolls a reviewed connector tenure without executor access and revokes it through the machine inventory", async () => {
+  const id = "aabbccdd-1111-4111-8111-111111111111"
+  const machineId = P.MachineId.make("paired-connector")
+  const token = "connector-owned-secret-fixture-".repeat(2)
+  const credentialHash = Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
+    ),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("")
+  const connector = {
+    workspaceId: "workspace",
+    connectionId: "discord",
+    ownershipGeneration: 1,
+  }
+  const address = {
+    workspaceId: connector.workspaceId,
+    connectionId: connector.connectionId,
+  }
+  const input = {
+    id,
+    machineId,
+    name: "Hetzner connector",
+    capabilities: [],
+    credentialHash,
+    connector,
+  }
+  const clientId = `connector-${id}`
+  const client = { clientId, token }
+  const owner = { token: ownerToken, origin }
+  const status = () => send("/api/workers/pair/status", { id }, { token })
+  const policy = () => send("/api/connections/policy", address, client)
+  const decision = { id, expectedRevision: 1, capabilities: [], connector }
+  const pair = await decode(
+    await send("/api/workers/pair/begin", input),
+    WorkerPair,
+  )
+  expect(pair).toMatchObject({ connector, state: "Pending" })
+  expect(JSON.stringify(pair)).not.toContain(credentialHash)
+  expect(JSON.stringify(pair)).not.toContain(token)
+  expect((await policy()).status).toBe(401)
+  expect((await decode(await status(), WorkerPair)).state).toBe("Pending")
+  for (const changed of [
+    { ...connector, workspaceId: "other" },
+    { ...connector, connectionId: "other" },
+    { ...connector, ownershipGeneration: 2 },
+  ]) {
+    expect(
+      (await send("/api/workers/pair/begin", { ...input, connector: changed }))
+        .status,
+    ).toBe(409)
+    expect(
+      (
+        await send(
+          "/api/workers/pair/approve",
+          { ...decision, connector: changed },
+          owner,
+        )
+      ).status,
+    ).toBe(400)
+  }
+  const { connector: _, ...executorInput } = input
+  expect((await send("/api/workers/pair/begin", executorInput)).status).toBe(
+    409,
+  )
+  expect(
+    (
+      await send("/api/workers/pair/begin", {
+        ...input,
+        capabilities: ["browser"],
+      })
+    ).status,
+  ).toBe(400)
+  expect(
+    (
+      await send(
+        "/api/workers/pair/approve",
+        { id, expectedRevision: 1, capabilities: [] },
+        owner,
+      )
+    ).status,
+  ).toBe(400)
+  expect(
+    (
+      await send(
+        "/api/workers/pair/approve",
+        { ...decision, capabilities: ["browser"] },
+        owner,
+      )
+    ).status,
+  ).toBe(400)
+  const review = await send(
+    "/api/workers/pair/review",
+    { code: pair.code },
+    owner,
+  )
+  expect(await decode(review, WorkerPair)).toEqual(pair)
+  expect(
+    (await send("/api/workers/pair/approve", decision, owner)).status,
+  ).toBe(200)
+  expect((await policy()).status).toBe(401)
+  for (const collected of await Promise.all([status(), status()])) {
+    expect(collected.status, await collected.clone().text()).toBe(200)
+    expect(await decode(collected, WorkerPair)).toMatchObject({
+      state: "Collected",
+      clientId,
+      connector,
+      revision: 3,
+    })
+  }
+  const installed = await env.DB.prepare(
+    "SELECT * FROM client_credentials WHERE client_id = ?",
+  )
+    .bind(clientId)
+    .first()
+  expect(installed).toMatchObject({
+    credential_hash: credentialHash,
+    revision: 1,
+    revoked: 0,
+  })
+  expect(installed?.expires_at).toBe(
+    Number(installed?.created_at) + 365 * 86400000,
+  )
+  expect(JSON.parse(String(installed?.grants))).toEqual([
+    {
+      _tag: "Connector",
+      workspaceId: connector.workspaceId,
+      connectorId: machineId,
+      connectionIds: [connector.connectionId],
+      ownershipGeneration: 1,
+    },
+  ])
+  expect(
+    (
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM execution_machines",
+      ).first()
+    )?.n,
+  ).toBe(1)
+  // Collection grants the reviewed identity; it neither configures nor owns a connection.
+  expect(
+    (
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM connection_policies",
+      ).first()
+    )?.n,
+  ).toBe(0)
+  expect(
+    (
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM persistence_connection_owners",
+      ).first()
+    )?.n,
+  ).toBe(0)
+  expect((await policy()).status).toBe(404)
+  await register("z-executor")
+  expect(
+    (
+      await send(
+        "/api/connections/configure",
+        {
+          ...connector,
+          connectorId: machineId,
+          targetMachineId: "z-executor",
+          producerMachineIds: ["z-executor"],
+          actorIds: ["owner"],
+          expectedRevision: 0,
+        },
+        owner,
+      )
+    ).status,
+  ).toBe(200)
+  await env.DB.prepare(
+    "UPDATE execution_machines SET last_seen_at = 0 WHERE machine_id = ?",
+  )
+    .bind(machineId)
+    .run()
+  expect((await policy()).status).toBe(200)
+  const list = await decode(
+    await send("/api/machines/list", { after: null, limit: 100 }, owner),
+    MachineList,
+  )
+  expect(list.machines[0]).toMatchObject({
+    machineId,
+    role: "Connector",
+    presence: "Connected",
+    capabilities: [],
+    readyCapabilities: [],
+    incarnationId: null,
+  })
+  expect(list.machines[1]).toMatchObject({
+    machineId: "z-executor",
+    role: "Executor",
+  })
+  expect(list.machines[0]?.lastSeenAt).toBeGreaterThan(0)
+  for (const target of [
+    { ...address, workspaceId: "other" },
+    { ...address, connectionId: "other" },
+  ])
+    expect((await send("/api/connections/policy", target, client)).status).toBe(
+      403,
+    )
+  expect(
+    (await send("/api/connections/policy", address, { token })).status,
+  ).toBe(403)
+  expect(
+    (
+      await send("/api/connections/policy", address, {
+        clientId: "wrong",
+        token,
+      })
+    ).status,
+  ).toBe(401)
+  for (const credentials of [{ machineId, token }, client])
+    expect(
+      (
+        await send(
+          "/api/machines/connect",
+          { machineId, incarnationId: "forbidden", protocolVersion: 1 },
+          credentials,
+        )
+      ).status,
+    ).toBe(401)
+  expect((await get("/api/todos?limit=10", client)).status).toBe(403)
+  expect(
+    (await send("/api/machines/list", { after: null, limit: 10 }, client))
+      .status,
+  ).toBe(403)
+  expect(
+    (await send("/api/machines/revoke", { machineId }, client)).status,
+  ).toBe(403)
+  expect(
+    (
+      await send(
+        "/api/connections/configure",
+        {
+          ...connector,
+          connectorId: machineId,
+          actorIds: [],
+          expectedRevision: 1,
+        },
+        client,
+      )
+    ).status,
+  ).toBe(403)
+
+  // A later tenure of the same machine must not make this credential current again.
+  await register("next-connector")
+  for (const [previous, next, generation] of [
+    [machineId, "next-connector", 1],
+    ["next-connector", machineId, 2],
+  ] as const)
+    expect(
+      (
+        await send(
+          "/api/connections/transfer",
+          {
+            ...address,
+            operationId: `enrollment-transfer-${generation}`,
+            expectedConnectorId: previous,
+            expectedOwnershipGeneration: generation,
+            expectedPolicyRevision: 1,
+            connectorId: next,
+            previousConnectorStopped: true,
+          },
+          owner,
+        )
+      ).status,
+    ).toBe(200)
+  expect((await policy()).status).toBe(403)
+  await status()
+  expect(
+    await env.DB.prepare("SELECT * FROM client_credentials WHERE client_id = ?")
+      .bind(clientId)
+      .first(),
+  ).toEqual(installed)
+
+  const other = await issue("unrelated-connector", [
+    {
+      _tag: "Connector",
+      workspaceId: "workspace",
+      connectorId: P.MachineId.make("next-connector"),
+      connectionIds: ["other"],
+    },
+  ])
+  const mixed = await issue("mixed-client", [
+    { _tag: "Workspace" },
+    {
+      _tag: "Connector",
+      workspaceId: "workspace",
+      connectorId: machineId,
+      connectionIds: ["discord"],
+    },
+  ])
+  await env.DB.prepare(
+    "CREATE TRIGGER reject_connector_revoke BEFORE UPDATE ON client_credentials WHEN NEW.revoked = 1 BEGIN SELECT RAISE(ABORT, 'fixture revocation failure'); END",
+  ).run()
+  expect(
+    (await send("/api/machines/revoke", { machineId }, owner)).status,
+  ).toBe(503)
+  expect(
+    (
+      await env.DB.prepare(
+        "SELECT revoked FROM execution_machines WHERE machine_id = ?",
+      )
+        .bind(machineId)
+        .first()
+    )?.revoked,
+  ).toBe(0)
+  expect(
+    (
+      await env.DB.prepare(
+        "SELECT revoked FROM client_credentials WHERE client_id = ?",
+      )
+        .bind(clientId)
+        .first()
+    )?.revoked,
+  ).toBe(0)
+  await env.DB.prepare("DROP TRIGGER reject_connector_revoke").run()
+  expect(
+    (await send("/api/machines/revoke", { machineId }, owner)).status,
+  ).toBe(200)
+  expect(
+    (
+      await env.DB.prepare(
+        "SELECT revoked FROM client_credentials WHERE client_id = ?",
+      )
+        .bind(clientId)
+        .first()
+    )?.revoked,
+  ).toBe(1)
+  const revoked = await env.DB.prepare(
+    "SELECT * FROM client_credentials WHERE client_id = ?",
+  )
+    .bind(clientId)
+    .first()
+  expect((await decode(await status(), WorkerPair)).state).toBe("Collected")
+  expect(
+    (await send("/api/workers/pair/approve", decision, owner)).status,
+  ).toBe(200)
+  expect((await send("/api/workers/pair/begin", input)).status).toBe(200)
+  expect(
+    await env.DB.prepare("SELECT * FROM client_credentials WHERE client_id = ?")
+      .bind(clientId)
+      .first(),
+  ).toEqual(revoked)
+  expect((await policy()).status).toBe(401)
+  expect(
+    (
+      await get("/api/todos?limit=10", {
+        clientId: "mixed-client",
+        token: mixed.credential,
+      })
+    ).status,
+  ).toBe(200)
+  expect(
+    (
+      await env.DB.prepare(
+        "SELECT revoked FROM client_credentials WHERE client_id = ?",
+      )
+        .bind(other.metadata.clientId)
+        .first()
+    )?.revoked,
+  ).toBe(0)
+})
+
 it("bounds pairing intake and prevents expired or denied requests from registering a worker", async () => {
   const hash = "a".repeat(64)
   const make = (n: number) => ({
@@ -1402,9 +1768,22 @@ it("never overwrites an existing machine or collects an expired approval", async
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("")
   const owner = { token: ownerToken, origin }
-  for (const [id, target, expire] of [
-    ["ccccdddd-1111-4111-8111-111111111111", machineId, false],
-    ["eeefffff-1111-4111-8111-111111111111", "expired-approval", true],
+  const connector = {
+    workspaceId: "workspace",
+    connectionId: "discord",
+    ownershipGeneration: 1,
+  }
+  const collisionId = "ddddcccc-1111-4111-8111-111111111111"
+  const expiredId = "eeeeaaaa-1111-4111-8111-111111111111"
+  const existingClient = await issue(`connector-${collisionId}`, [
+    { _tag: "Workspace" },
+  ])
+  for (const [id, target, expire, scope] of [
+    ["ccccdddd-1111-4111-8111-111111111111", machineId, false, {}],
+    ["eeefffff-1111-4111-8111-111111111111", "expired-approval", true, {}],
+    ["ccccaaaa-1111-4111-8111-111111111111", machineId, false, { connector }],
+    [collisionId, "client-collision", false, { connector }],
+    [expiredId, "expired-connector", true, { connector }],
   ] as const) {
     expect(
       (
@@ -1414,6 +1793,7 @@ it("never overwrites an existing machine or collects an expired approval", async
           name: "Replacement",
           capabilities: [],
           credentialHash: hash,
+          ...scope,
         })
       ).status,
     ).toBe(200)
@@ -1421,7 +1801,7 @@ it("never overwrites an existing machine or collects an expired approval", async
       (
         await send(
           "/api/workers/pair/approve",
-          { id, expectedRevision: 1, capabilities: [] },
+          { id, expectedRevision: 1, capabilities: [], ...scope },
           owner,
         )
       ).status,
@@ -1430,13 +1810,61 @@ it("never overwrites an existing machine or collects an expired approval", async
       await env.DB.prepare(
         "UPDATE worker_pairs SET expires_at = ? WHERE id = ?",
       )
-        .bind(Date.now() - 1, id)
+        .bind(Date.now() - 86400001, id)
         .run()
     const collection = await send("/api/workers/pair/status", { id }, { token })
     if (expire)
       expect((await decode(collection, WorkerPair)).state).toBe("Expired")
     else expect(collection.status).toBe(409)
   }
+  // Intake cleanup must not discard a connector request's begin identity.
+  expect(
+    (
+      await send("/api/workers/pair/begin", {
+        id: "abcdabcd-1111-4111-8111-111111111111",
+        machineId: "cleanup-trigger",
+        name: "Cleanup",
+        capabilities: [],
+        credentialHash: hash,
+      })
+    ).status,
+  ).toBe(200)
+  const expiredInput = {
+    id: expiredId,
+    machineId: "expired-connector",
+    name: "Replacement",
+    capabilities: [],
+    credentialHash: hash,
+    connector,
+  }
+  const expired = await decode(
+    await send("/api/workers/pair/begin", expiredInput),
+    WorkerPair,
+  )
+  expect(expired).toMatchObject({ state: "Expired", connector, revision: 2 })
+  expect(
+    (
+      await send("/api/workers/pair/begin", {
+        ...expiredInput,
+        connector: { ...connector, ownershipGeneration: 2 },
+      })
+    ).status,
+  ).toBe(409)
+  expect(
+    (
+      await get("/api/todos?limit=10", {
+        clientId: existingClient.metadata.clientId,
+        token: existingClient.credential,
+      })
+    ).status,
+  ).toBe(200)
+  expect(
+    (
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM client_credentials",
+      ).first()
+    )?.n,
+  ).toBe(1)
   const listed = await decode(
     await send("/api/machines/list", { after: null, limit: 100 }, owner),
     MachineList,

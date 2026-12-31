@@ -32,6 +32,9 @@ const decidePair = Def.update(($, message) => {
           id: pair.id,
           expectedRevision: pair.revision,
           capabilities: $.model.capabilities,
+          ...(pair.connector === undefined
+            ? {}
+            : { connector: pair.connector }),
         }),
       }),
     )

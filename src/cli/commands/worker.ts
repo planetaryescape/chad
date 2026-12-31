@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { hostname } from "node:os"
 import { join } from "node:path"
-import { Console, Effect, FileSystem, Redacted, Schema } from "effect"
+import { Console, Effect, FileSystem, Option, Redacted, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpClient, HttpClientRequest } from "effect/http"
+import { Enrollment } from "../../cloud-connectors/Runtime.ts"
 import * as Config from "../../executor/Config.ts"
 import { Id } from "../../executor/Protocol.ts"
 import * as Messages from "../../Messages.ts"
@@ -13,12 +14,18 @@ import { ExitCode, Failure } from "../Failure.ts"
 import * as Files from "../Files.ts"
 import * as Owner from "../Owner.ts"
 
+const ConnectorScope = Schema.Struct({
+  workspaceId: Id,
+  connectionId: Id,
+  ownershipGeneration: Schema.Int.check(Schema.isGreaterThan(0)),
+})
 const SavedPair = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/)),
   url: Schema.String,
   machineId: Id,
   name: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
   capabilities: Schema.Array(Id).check(Schema.isMaxLength(64)),
+  connector: Schema.optionalKey(ConnectorScope),
   token: Schema.RedactedFromValue(
     Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
   ),
@@ -27,6 +34,8 @@ const PairStatus = Schema.Struct({
   id: SavedPair.fields.id,
   code: Schema.String.check(Schema.isPattern(/^[0-9A-F]{8}$/)),
   machineId: Id,
+  connector: Schema.optionalKey(ConnectorScope),
+  clientId: Schema.optionalKey(Id),
   state: Schema.Literals([
     "Pending",
     "Approved",
@@ -43,6 +52,7 @@ const joinWorker = Effect.fn("worker.join")(
     inputUrl: string,
     name: string,
     capabilities: ReadonlyArray<string>,
+    connector?: typeof ConnectorScope.Type,
   ) {
     yield* Owner.only("worker join")
     const environment = yield* Environment
@@ -71,10 +81,41 @@ const joinWorker = Effect.fn("worker.join")(
       Effect.sync(release),
     )
     yield* Files.writable("worker join")
-    const completePath = join(environment.data, "state", "worker.json")
+    const completePath = join(
+      environment.data,
+      "state",
+      connector === undefined ? "worker.json" : "connector.json",
+    )
+    const otherPath = join(
+      environment.data,
+      "state",
+      connector === undefined ? "connector.json" : "worker.json",
+    )
+    if (yield* fs.exists(otherPath))
+      return yield* new Failure({
+        code: ExitCode.failed,
+        message: Messages.workerJoinDifferent,
+      })
     if (yield* fs.exists(completePath)) {
-      const existing = yield* Config.load({}, environment.data)
-      if (existing?.url !== url)
+      let matches: boolean
+      if (connector === undefined) {
+        const existing = yield* Config.load({}, environment.data)
+        matches = existing?.url === url
+      } else {
+        const existing = yield* fs
+          .readFileString(completePath)
+          .pipe(
+            Effect.flatMap(
+              Schema.decodeEffect(Schema.fromJsonString(Enrollment)),
+            ),
+          )
+        matches =
+          existing.url.toString().replace(/\/$/, "") === url &&
+          existing.workspaceId === connector.workspaceId &&
+          existing.connectionId === connector.connectionId &&
+          existing.ownershipGeneration === connector.ownershipGeneration
+      }
+      if (!matches)
         return yield* new Failure({
           code: ExitCode.failed,
           message: Messages.workerJoinDifferent,
@@ -98,6 +139,7 @@ const joinWorker = Effect.fn("worker.join")(
             url,
             name,
             capabilities,
+            ...(connector === undefined ? {} : { connector }),
             machineId: `worker-${randomUUID()}`,
             token: randomBytes(32).toString("hex"),
           })
@@ -111,24 +153,25 @@ const joinWorker = Effect.fn("worker.join")(
       config === undefined ||
       config.url !== pair.url ||
       pair.name !== name ||
-      JSON.stringify(pair.capabilities) !== JSON.stringify(capabilities)
+      JSON.stringify(pair.capabilities) !== JSON.stringify(capabilities) ||
+      JSON.stringify(pair.connector) !== JSON.stringify(connector)
     )
       return yield* new Failure({
         code: ExitCode.failed,
         message: Messages.workerJoinDifferent,
       })
-    const write = Effect.fnUntraced(function* (path: string) {
+    const encodedPair = yield* Schema.encodeEffect(
+      Schema.fromJsonString(SavedPair),
+    )(pair)
+    const write = Effect.fnUntraced(function* (path: string, json: string) {
       const temporary = `${path}.${randomUUID()}.next`
-      const json = yield* Schema.encodeEffect(Schema.fromJsonString(SavedPair))(
-        pair,
-      )
       yield* fs.writeFileString(temporary, json, { mode: 0o600, flag: "wx" })
       yield* fs.rename(temporary, path)
       const verified = yield* fs.readFileString(path)
       if (verified !== json) return yield* failed()
     }, Effect.uninterruptible)
     // Persist first: an interrupted request reuses this identity and secret.
-    if (saved === undefined) yield* write(pendingPath)
+    if (saved === undefined) yield* write(pendingPath, encodedPair)
     const request = Effect.fnUntraced(
       function* (path: string, body: unknown, authenticated: boolean) {
         let outgoing = HttpClientRequest.post(config.url + path).pipe(
@@ -141,7 +184,14 @@ const joinWorker = Effect.fn("worker.join")(
         const status = yield* response.json.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(PairStatus)),
         )
-        if (status.id !== pair.id || status.machineId !== pair.machineId)
+        if (
+          status.id !== pair.id ||
+          status.machineId !== pair.machineId ||
+          JSON.stringify(status.connector) !== JSON.stringify(pair.connector) ||
+          (status.state === "Collected" &&
+            pair.connector !== undefined &&
+            status.clientId !== `connector-${pair.id}`)
+        )
           return yield* failed()
         return status
       },
@@ -157,6 +207,7 @@ const joinWorker = Effect.fn("worker.join")(
         machineId: pair.machineId,
         name: pair.name,
         capabilities: pair.capabilities,
+        ...(pair.connector === undefined ? {} : { connector: pair.connector }),
         credentialHash: createHash("sha256")
           .update(Redacted.value(pair.token))
           .digest("hex"),
@@ -166,7 +217,11 @@ const joinWorker = Effect.fn("worker.join")(
     const approval = new URL("/workers", config.url)
     approval.searchParams.set("pair", begun.code)
     yield* Console.log(
-      Messages.workerJoinPrompt(approval.toString(), begun.code),
+      Messages.workerJoinPrompt(
+        approval.toString(),
+        begun.code,
+        pair.connector === undefined ? "executor" : "connector",
+      ),
     )
     yield* Effect.gen(function* () {
       while (true) {
@@ -189,9 +244,23 @@ const joinWorker = Effect.fn("worker.join")(
         orElse: failed,
       }),
     )
-    yield* write(completePath)
+    const complete =
+      pair.connector === undefined
+        ? encodedPair
+        : JSON.stringify({
+            url: pair.url,
+            ...pair.connector,
+            connectorId: pair.machineId,
+            clientId: `connector-${pair.id}`,
+            token: Redacted.value(pair.token),
+          })
+    yield* write(completePath, complete)
     yield* fs.remove(pendingPath)
-    yield* Console.log(Messages.workerJoined(pair.machineId))
+    yield* Console.log(
+      pair.connector === undefined
+        ? Messages.workerJoined(pair.machineId)
+        : Messages.connectorJoined(pair.machineId, completePath),
+    )
   },
   Effect.mapError((error) => (error._tag === "Failure" ? error : failed())),
 )
@@ -204,12 +273,54 @@ const workerJoin = Command.make(
     ),
     name: Flag.String("name").pipe(Flag.withDefault(hostname())),
     capabilities: Flag.String("capability").pipe(Flag.atMost(64)),
+    role: Flag.ChoiceWithValue("role", [
+      ["executor", "executor"],
+      ["connector", "connector"],
+    ]).pipe(Flag.withDefault("executor")),
+    workspace: Flag.String("workspace").pipe(Flag.optional),
+    connection: Flag.String("connection").pipe(Flag.optional),
+    generation: Flag.Int("generation").pipe(Flag.optional),
   },
-  ({ url, name, capabilities }) =>
-    Effect.scoped(joinWorker(url.replace(/\/$/, ""), name, capabilities)),
+  ({ url, name, capabilities, role, workspace, connection, generation }) =>
+    Effect.gen(function* () {
+      let connector: typeof ConnectorScope.Type | undefined
+      if (role === "connector") {
+        if (
+          Option.isNone(workspace) ||
+          Option.isNone(connection) ||
+          Option.isNone(generation) ||
+          capabilities.length !== 0
+        )
+          return yield* new Failure({
+            code: ExitCode.usage,
+            message: Messages.connectorJoinUsage,
+          })
+        connector = yield* Schema.decodeEffect(ConnectorScope)({
+          workspaceId: workspace.value,
+          connectionId: connection.value,
+          ownershipGeneration: generation.value,
+        }).pipe(Effect.mapError(failed))
+      } else if (
+        Option.isSome(workspace) ||
+        Option.isSome(connection) ||
+        Option.isSome(generation)
+      )
+        return yield* new Failure({
+          code: ExitCode.usage,
+          message: Messages.connectorJoinUsage,
+        })
+      return yield* joinWorker(
+        url.replace(/\/$/, ""),
+        name,
+        capabilities,
+        connector,
+      )
+    }).pipe(Effect.scoped),
 )
 
 export const worker = Command.make("worker").pipe(
-  Command.withDescription("Enroll a native executor with owner approval"),
+  Command.withDescription(
+    "Enroll an executor or scoped connector with owner approval",
+  ),
   Command.withSubcommands([workerJoin]),
 )

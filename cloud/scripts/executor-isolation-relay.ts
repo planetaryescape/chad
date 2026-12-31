@@ -2,8 +2,9 @@ import type { ClientRequest, IncomingMessage } from "node:http"
 import type { RequestOptions } from "node:https"
 import { Schema } from "effect"
 import { ExecutionRef } from "../src/execution/Protocol.ts"
-import { Identifier } from "../src/persistence/Model.ts"
 import { isolation } from "./executor-isolation-policy.ts"
+
+const Identifier = Schema.NonEmptyString.check(Schema.isMaxLength(256))
 
 const GET_PATHS = new Set([
   "/api/todos",

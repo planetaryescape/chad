@@ -391,19 +391,39 @@ contact, and offers drain/resume and confirmed revocation.
 
 The worker saves its own identity and private credential under `CHAD_DATA/state`
 before making a request. `worker-pair.json` is pending enrollment; `worker.json`
-is completed enrollment. Both use owner-only file permissions. Retrying the
+is completed executor enrollment. Both use owner-only file permissions. Retrying the
 same command after interruption reuses the pending identity, including after a
 lost collection response. Denied or expired requests retain their private local
 state for explicit recovery rather than silently switching identities. Do not
 publish these files or delete them to work around uncertain enrollment.
 
+Connector enrollment uses the same flow with an explicit connection tenure:
+
+```sh
+chad worker join --url https://YOUR-CHAD-ORIGIN --name hetzner --role connector --workspace personal --connection discord --generation 2
+```
+
+Choose the generation from the reviewed ownership or transfer plan; it is never
+inferred as the latest generation. Connector requests accept no plugin
+capabilities. The owner reviews and approves the exact workspace, connection
+and generation. Collection saves `state/connector.json` instead of `worker.json`
+and installs one connection-scoped client credential with a 365-day lifetime.
+Retries retain that credential and expiry, including after revocation. The
+machine cannot authenticate as an executor or read tasks, notes or admin APIs.
+Enrollment does not configure or transfer connection ownership. The Workers
+registry distinguishes connectors from executors, offers revocation for both,
+and does not offer executor drain controls for connectors. Authorized connector
+policy refreshes update last contact; fresh contact is not provider readiness.
+
 The CLI must run from the owner's shell with the daemon stopped. Existing
 explicit cloud environment settings take precedence at daemon startup and are
 refused by `worker join` to avoid enrolling an unused second identity. Unreadable,
 corrupt or pending enrollment fails closed instead of starting local-authority
-mode. Start the daemon normally after successful enrollment.
+mode. A connector-only enrollment also refuses `chad serve` local fallback.
+Start the appropriate executor or connector runtime after successful enrollment.
 
-Pairing requires migration 0013 and API reachability for the public bootstrap
+Executor pairing requires migration 0013; connector pairing also requires 0020.
+Both require API reachability for the public bootstrap
 and private status endpoints. An edge policy that accepts only Access service
 tokens still blocks enrollment before Chad receives it; deploying this code
 does not change that policy. Owner review/approval remains authenticated and
@@ -767,8 +787,11 @@ an executor, model services, plugins or an application database. The bot token
 stays on this host. Executors can start separately without bot credentials.
 
 `CHAD_CONNECTOR_CONFIG` names a private JSON file containing `url`, `workspaceId`,
-`connectorId`, `clientId`, `token`, `ownershipGeneration`, `connectionId` and
-`botToken`. Provision it outside the repository with owner-only permissions.
+`connectorId`, `clientId`, `token`, `ownershipGeneration` and `connectionId`.
+Use the `state/connector.json` produced by enrollment, with owner-only permissions.
+Provide the local bot credential through `CHAD_CONNECTOR_BOT_TOKEN`; an existing
+private configuration file may instead include `botToken`. The environment
+value takes precedence. Neither enrollment nor Cloudflare receives the bot token.
 `token` is the connection-scoped client credential, never an owner or machine
 credential. The runtime requires an explicit generation and a matching existing
 designation; starting it does not enroll a host or transfer a connection.
@@ -790,9 +813,9 @@ control receives a generic executor-local handoff message. Plugin-specific
 controls are not forwarded yet. Secrets, one-time values and OAuth submissions
 remain executor-local; this protocol adds no durable secret-input relay.
 
-Connector enrollment and the separately approved owner-transfer operation are
-still required before the live Hetzner handover. Do not start this runtime
-alongside the current responder for the same connection.
+Complete enrollment and the separately approved owner-transfer operation before
+the live Hetzner handover. Do not start this runtime alongside the current
+responder for the same connection.
 
 ## Ownership and recovery
 

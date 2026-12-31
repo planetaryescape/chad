@@ -1,0 +1,1 @@
+ALTER TABLE `worker_pairs` ADD `connector` text;

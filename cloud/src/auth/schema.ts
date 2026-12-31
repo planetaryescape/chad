@@ -38,6 +38,7 @@ export const workerPairs = sqliteTable(
     state: text("state").notNull(),
     expiresAt: integer("expires_at").notNull(),
     revision: integer("revision").notNull(),
+    connector: text("connector"),
   },
   (table) => [
     check(

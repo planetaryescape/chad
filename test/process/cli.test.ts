@@ -169,106 +169,156 @@ it("runCli owns the signals of a client command: one that SIGTERM or SIGINT ends
   }
 }, 30_000)
 
-it("worker join preserves its private identity before network calls and resumes after a lost collection response", async () => {
-  const data = volume()
-  const pendingPath = join(data, "state", "worker-pair.json")
-  const completePath = join(data, "state", "worker.json")
-  let firstCollection = true
-  let firstPending = ""
-  const savedRequests: Array<unknown> = []
-  const savedPair = Schema.decodeUnknownSync(
-    Schema.fromJsonString(
-      Schema.Struct({
-        id: Schema.String,
-        machineId: Schema.String,
-        token: Schema.String,
-      }),
-    ),
-  )
-  const server = createHttpServer(async (request, response) => {
-    const chunks: Array<Buffer> = []
-    for await (const chunk of request) chunks.push(Buffer.from(chunk))
-    const raw: unknown = JSON.parse(Buffer.concat(chunks).toString())
-    const saved = savedPair(readFileSync(pendingPath, "utf8"))
-    expect(statSync(pendingPath).mode & 0o777).toBe(0o600)
-    if (firstPending === "") firstPending = readFileSync(pendingPath, "utf8")
-    else expect(readFileSync(pendingPath, "utf8")).toBe(firstPending)
-    if (request.url === "/api/workers/pair/begin") {
-      savedRequests.push(raw)
-      expect(raw).toMatchObject({
-        id: saved.id,
-        machineId: saved.machineId,
-        credentialHash: createHash("sha256").update(saved.token).digest("hex"),
-      })
-      expect(request.headers.authorization).toBeUndefined()
+it.each(["executor", "connector"] as const)(
+  "%s join preserves its private identity before network calls and resumes after a lost collection response",
+  async (role) => {
+    const data = volume()
+    const pendingPath = join(data, "state", "worker-pair.json")
+    const completePath = join(
+      data,
+      "state",
+      role === "executor" ? "worker.json" : "connector.json",
+    )
+    const scope = {
+      workspaceId: "workspace",
+      connectionId: "discord",
+      ownershipGeneration: 2,
+    }
+    const connector = role === "connector" ? { connector: scope } : {}
+    let firstCollection = true
+    let firstPending = ""
+    const savedRequests: Array<unknown> = []
+    const savedPair = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          id: Schema.String,
+          machineId: Schema.String,
+          token: Schema.String,
+        }),
+      ),
+    )
+    const server = createHttpServer(async (request, response) => {
+      const chunks: Array<Buffer> = []
+      for await (const chunk of request) chunks.push(Buffer.from(chunk))
+      const raw: unknown = JSON.parse(Buffer.concat(chunks).toString())
+      const saved = savedPair(readFileSync(pendingPath, "utf8"))
+      expect(statSync(pendingPath).mode & 0o777).toBe(0o600)
+      if (firstPending === "") firstPending = readFileSync(pendingPath, "utf8")
+      else expect(readFileSync(pendingPath, "utf8")).toBe(firstPending)
+      if (request.url === "/api/workers/pair/begin") {
+        savedRequests.push(raw)
+        expect(raw).toMatchObject({
+          id: saved.id,
+          machineId: saved.machineId,
+          credentialHash: createHash("sha256")
+            .update(saved.token)
+            .digest("hex"),
+          ...connector,
+        })
+        expect(request.headers.authorization).toBeUndefined()
+        response.setHeader("content-type", "application/json")
+        response.end(
+          JSON.stringify({
+            id: saved.id,
+            machineId: saved.machineId,
+            code: saved.id.slice(0, 8).toUpperCase(),
+            state: "Pending",
+            ...connector,
+          }),
+        )
+        return
+      }
+      expect(request.url).toBe("/api/workers/pair/status")
+      expect(request.headers.authorization).toBe(`Bearer ${saved.token}`)
+      expect(request.headers["x-chad-machine-id"]).toBeUndefined()
+      if (firstCollection) {
+        firstCollection = false
+        request.socket.destroy()
+        return
+      }
       response.setHeader("content-type", "application/json")
       response.end(
         JSON.stringify({
           id: saved.id,
           machineId: saved.machineId,
           code: saved.id.slice(0, 8).toUpperCase(),
-          state: "Pending",
+          state: "Collected",
+          ...connector,
+          ...(role === "connector"
+            ? { clientId: `connector-${saved.id}` }
+            : {}),
         }),
       )
-      return
+    })
+    onTestFinished(() => {
+      server.close()
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const address = server.address()
+    if (address === null || typeof address === "string")
+      throw new Error("No fixture port")
+    const args = [
+      "worker",
+      "join",
+      "--url",
+      `http://127.0.0.1:${address.port}`,
+      "--name",
+      "Fixture worker",
+      ...(role === "executor"
+        ? ["--capability", "calendar"]
+        : [
+            "--role",
+            "connector",
+            "--workspace",
+            "workspace",
+            "--connection",
+            "discord",
+            "--generation",
+            "2",
+          ]),
+    ]
+    const env = {
+      CHAD_DATA: data,
+      CHAD_CLOUD_URL: undefined,
+      CHAD_CLOUD_MACHINE_ID: undefined,
+      CHAD_CLOUD_MACHINE_TOKEN: undefined,
     }
-    expect(request.url).toBe("/api/workers/pair/status")
-    expect(request.headers.authorization).toBe(`Bearer ${saved.token}`)
-    expect(request.headers["x-chad-machine-id"]).toBeUndefined()
-    if (firstCollection) {
-      firstCollection = false
-      request.socket.destroy()
-      return
+    const interrupted = await chad(args, env)
+    expect(interrupted.code).toBe(1)
+    expect(existsSync(pendingPath)).toBe(true)
+    expect(existsSync(completePath)).toBe(false)
+    expect(Lock.test(join(data, "state/daemon.lock"))).toBe("free")
+    const joined = await chad(args, env)
+    expect(joined.code, joined.stderr).toBe(0)
+    expect(savedRequests).toHaveLength(2)
+    expect(savedRequests[1]).toEqual(savedRequests[0])
+    if (role === "executor")
+      expect(readFileSync(completePath, "utf8")).toBe(firstPending)
+    else {
+      const saved = savedPair(firstPending)
+      expect(JSON.parse(readFileSync(completePath, "utf8"))).toEqual({
+        url: `http://127.0.0.1:${address.port}`,
+        ...scope,
+        connectorId: saved.machineId,
+        clientId: `connector-${saved.id}`,
+        token: saved.token,
+      })
+      expect(existsSync(join(data, "state", "worker.json"))).toBe(false)
+      const serve = await chad(["serve"], env)
+      expect(serve.code).toBe(1)
+      expect(existsSync(join(data, "db", "chad.db"))).toBe(false)
+      const changed = [...args]
+      changed[changed.length - 1] = "3"
+      expect((await chad(changed, env)).code).toBe(1)
     }
-    response.setHeader("content-type", "application/json")
-    response.end(
-      JSON.stringify({
-        id: saved.id,
-        machineId: saved.machineId,
-        code: saved.id.slice(0, 8).toUpperCase(),
-        state: "Collected",
-      }),
-    )
-  })
-  onTestFinished(() => {
-    server.close()
-  })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-  const address = server.address()
-  if (address === null || typeof address === "string")
-    throw new Error("No fixture port")
-  const args = [
-    "worker",
-    "join",
-    "--url",
-    `http://127.0.0.1:${address.port}`,
-    "--name",
-    "Fixture worker",
-    "--capability",
-    "calendar",
-  ]
-  const env = {
-    CHAD_DATA: data,
-    CHAD_CLOUD_URL: undefined,
-    CHAD_CLOUD_MACHINE_ID: undefined,
-    CHAD_CLOUD_MACHINE_TOKEN: undefined,
-  }
-  const interrupted = await chad(args, env)
-  expect(interrupted.code).toBe(1)
-  expect(existsSync(pendingPath)).toBe(true)
-  expect(existsSync(completePath)).toBe(false)
-  expect(Lock.test(join(data, "state/daemon.lock"))).toBe("free")
-  const joined = await chad(args, env)
-  expect(joined.code, joined.stderr).toBe(0)
-  expect(savedRequests).toHaveLength(2)
-  expect(savedRequests[1]).toEqual(savedRequests[0])
-  expect(readFileSync(completePath, "utf8")).toBe(firstPending)
-  expect(statSync(completePath).mode & 0o777).toBe(0o600)
-  expect(existsSync(pendingPath)).toBe(false)
-  const saved = savedPair(firstPending)
-  expect(
-    interrupted.stdout + interrupted.stderr + joined.stdout + joined.stderr,
-  ).not.toContain(saved.token)
-  expect((await chad(args, env)).code).toBe(0)
-  expect(savedRequests).toHaveLength(2)
-}, 30_000)
+    expect(statSync(completePath).mode & 0o777).toBe(0o600)
+    expect(existsSync(pendingPath)).toBe(false)
+    const saved = savedPair(firstPending)
+    expect(
+      interrupted.stdout + interrupted.stderr + joined.stdout + joined.stderr,
+    ).not.toContain(saved.token)
+    expect((await chad(args, env)).code).toBe(0)
+    expect(savedRequests).toHaveLength(2)
+  },
+  30_000,
+)

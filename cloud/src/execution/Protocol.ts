@@ -1,8 +1,8 @@
 import { Schema } from "effect"
-import { Identifier as IngressIdentifier } from "../persistence/Model.ts"
 
 const jsonBytes = (value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value)).byteLength
+const IngressIdentifier = Schema.NonEmptyString.check(Schema.isMaxLength(256))
 const Identifier = Schema.String.check(
   Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/),
 )
@@ -166,6 +166,7 @@ export type SetDrainingInput = typeof SetDrainingInput.Type
 export const Machine = Schema.Struct({
   machineId: MachineId,
   name: RegisterMachineInput.fields.name,
+  role: Schema.optionalKey(Schema.Literals(["Executor", "Connector"])),
   capabilities: Capabilities,
   readyCapabilities: Capabilities,
   incarnationId: Schema.NullOr(IncarnationId),

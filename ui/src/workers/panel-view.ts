@@ -29,9 +29,13 @@ const pairStatus = (pair: PairDetail, now: number) => {
     case "Pending":
       return "Pending owner decision"
     case "Approved":
-      return "Approved — waiting for worker collection and first check-in. Approval is not readiness."
+      return pair.connector === undefined
+        ? "Approved — waiting for worker collection and first check-in. Approval is not readiness."
+        : "Approved — waiting for connector collection. Connection ownership is a separate approval."
     case "Collected":
-      return "Collected — check the registry for fresh contact and reported readiness."
+      return pair.connector === undefined
+        ? "Collected — check the registry for fresh contact and reported readiness."
+        : "Collected — communication requires current ownership. Check the registry for fresh cloud contact."
     case "Denied":
       return "Request denied. No access was approved by this decision."
     case "Expired":
@@ -110,6 +114,19 @@ const Pairing = Def.fragment((h, model: Model) => {
                 h.dd.children(pair.machineId),
               ),
               h.div.children(
+                h.dt.children("Role"),
+                h.dd.children(
+                  pair.connector === undefined ? "Executor" : "Connector",
+                ),
+              ),
+              pair.connector !== undefined &&
+                h.div.children(
+                  h.dt.children("Connection scope"),
+                  h.dd.children(
+                    `${pair.connector.workspaceId} / ${pair.connector.connectionId} · generation ${pair.connector.ownershipGeneration}`,
+                  ),
+                ),
+              h.div.children(
                 h.dt.children("Expires"),
                 h.dd.children(Timestamp(h, pair.expiresAt)),
               ),
@@ -136,7 +153,9 @@ const Pairing = Def.fragment((h, model: Model) => {
                   h.p
                     .class("muted")
                     .children(
-                      "Choose only the capabilities you intend to authorize. Nothing is selected by default.",
+                      pair.connector === undefined
+                        ? "Choose only the capabilities you intend to authorize. Nothing is selected by default."
+                        : "Communication for the connection and generation shown above only. No tasks, notes, executor or admin access. This approval does not transfer ownership or start Discord.",
                     ),
                   pair.capabilities.map((capability) =>
                     h.label
@@ -165,7 +184,7 @@ const Pairing = Def.fragment((h, model: Model) => {
                     Message.ConfirmedIdentity({ checked }),
                   ),
                 h.span.children(
-                  "I checked the code, machine name and ID against the request I started.",
+                  "I checked the code, machine name, ID and permissions against the request I started.",
                 ),
               ),
               h.div.class("worker-actions").children(
@@ -209,6 +228,9 @@ const Registry = Def.fragment(
           const contact = contactState(machine, model.now)
           const ready = readyNow(machine, model.now)
           const confirming = model.revokeId === machine.machineId
+          let eligibility = capabilitiesText(ready)
+          if (stale) eligibility = "Unknown — refresh required"
+          if (machine.role === "Connector") eligibility = "Communication only"
           return h.article
             .key(machine.machineId)
             .class("worker-row")
@@ -218,7 +240,9 @@ const Registry = Def.fragment(
                 .class("worker-row-heading")
                 .children(
                   h.h2.children(machine.name),
-                  h.span.class("worker-badge").children("Executor"),
+                  h.span
+                    .class("worker-badge")
+                    .children(machine.role ?? "Executor"),
                   machine.revoked &&
                     h.span.class("worker-badge is-revoked").children("Revoked"),
                   machine.draining &&
@@ -248,7 +272,8 @@ const Registry = Def.fragment(
                   h.div.children(
                     h.dt.children("Last contact"),
                     h.dd.children(
-                      machine.incarnationId === null
+                      machine.incarnationId === null &&
+                        machine.role !== "Connector"
                         ? "Never"
                         : Timestamp(h, machine.lastSeenAt),
                     ),
@@ -263,27 +288,24 @@ const Registry = Def.fragment(
                   ),
                   h.div.children(
                     h.dt.children("Eligible now"),
-                    h.dd.children(
-                      stale
-                        ? "Unknown — refresh required"
-                        : capabilitiesText(ready),
-                    ),
+                    h.dd.children(eligibility),
                   ),
                 ),
               !machine.revoked &&
                 h.div.class("worker-actions").children(
-                  h.button
-                    .attr("type", "button")
-                    .disabled(disabled)
-                    .on(
-                      "click",
-                      Message.ChangedDrain({ machineId: machine.machineId }),
-                    )
-                    .children(
-                      machine.draining
-                        ? `Resume ${machine.name}`
-                        : `Drain ${machine.name}`,
-                    ),
+                  machine.role !== "Connector" &&
+                    h.button
+                      .attr("type", "button")
+                      .disabled(disabled)
+                      .on(
+                        "click",
+                        Message.ChangedDrain({ machineId: machine.machineId }),
+                      )
+                      .children(
+                        machine.draining
+                          ? `Resume ${machine.name}`
+                          : `Drain ${machine.name}`,
+                      ),
                   h.button
                     .attr("type", "button")
                     .class("worker-danger")

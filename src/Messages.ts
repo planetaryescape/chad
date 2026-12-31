@@ -2248,15 +2248,23 @@ export const restoreBusy = (command: string, data: string) =>
 export const workerJoinFailed =
   "chad worker join: enrollment did not finish. Its private request stays on this volume. Retry with the same options; no owner credential is needed."
 export const workerJoinDifferent =
-  "chad worker join: a different enrollment is pending. Retry with its original URL, name and capabilities. Nothing was overwritten."
+  "chad worker join: a different enrollment exists. Retry with its original URL, name, role and permissions. Nothing was overwritten."
 export const workerAlreadyJoined =
   "This volume already has a worker enrollment. Nothing changed."
-export const workerJoinPrompt = (url: string, code: string) =>
-  `Open ${url} in your signed-in browser and compare code ${code}. Approve only this request. Approval lets this machine execute assigned turns and use its local tools; it does not prove the machine is ready.`
+export const workerJoinPrompt = (
+  url: string,
+  code: string,
+  role: "executor" | "connector",
+) =>
+  `Open ${url} in your signed-in browser and compare code ${code}. Approve only this request. ${role === "executor" ? "Approval lets this machine execute assigned turns and use its local tools; it does not prove the machine is ready." : "Approval grants communication for the reviewed connection and ownership generation only. It neither grants task/note or executor access nor transfers the connection."}`
 export const workerJoinStopped = (state: "Denied" | "Expired") =>
   `chad worker join: request ${state.toLowerCase()}. Its local recovery file was retained. Start a new request only after reviewing or privately removing state/worker-pair.json; no existing enrollment was changed.`
 export const workerJoined = (machineId: string) =>
   `Enrolled ${machineId}. Start chad serve on this volume to check in. The cloud still waits for this worker's readiness report.`
+export const connectorJoinUsage =
+  "chad worker join: --role connector requires --workspace, --connection and --generation, with no --capability. Executor enrollment does not accept connector scope flags."
+export const connectorJoined = (machineId: string, path: string) =>
+  `Enrolled connector ${machineId}; private configuration saved to ${path}. After the owner configures or transfers this connection, set CHAD_CONNECTOR_CONFIG to that path and provide CHAD_CONNECTOR_BOT_TOKEN locally, then start chad connector. Do not start chad serve on this volume.`
 
 export const connectorStarted = "The cloud communications connector is running."
 export const connectorAwaitingCloud =

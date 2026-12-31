@@ -11,11 +11,21 @@ export const PairId = Schema.String.check(
   ),
 )
 export const PairCode = Schema.String.check(Schema.isPattern(/^[0-9A-F]{8}$/))
+// Keep the pairing wire schema independent of persistence implementation modules.
+const ConnectorIdentifier = Schema.NonEmptyString.check(Schema.isMaxLength(256))
+export const ConnectorScope = Schema.Struct({
+  workspaceId: ConnectorIdentifier,
+  connectionId: ConnectorIdentifier,
+  ownershipGeneration: Schema.Int.check(
+    Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  ),
+})
 export const BeginWorkerPair = Schema.Struct({
   id: PairId,
   machineId: P.MachineId,
   name: P.RegisterMachineInput.fields.name,
   capabilities: P.Capabilities,
+  connector: Schema.optionalKey(ConnectorScope),
   credentialHash: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
 })
 export type BeginWorkerPair = typeof BeginWorkerPair.Type
@@ -27,6 +37,7 @@ export const WorkerPairDecision = Schema.Struct({
 export const ApproveWorkerPair = Schema.Struct({
   ...WorkerPairDecision.fields,
   capabilities: P.Capabilities,
+  connector: Schema.optionalKey(ConnectorScope),
 })
 export const WorkerPair = Schema.Struct({
   id: PairId,
@@ -35,6 +46,8 @@ export const WorkerPair = Schema.Struct({
   name: P.RegisterMachineInput.fields.name,
   capabilities: P.Capabilities,
   approvedCapabilities: P.Capabilities,
+  connector: Schema.optionalKey(ConnectorScope),
+  clientId: Schema.optionalKey(Schema.String),
   state: Schema.Literals([
     "Pending",
     "Approved",
@@ -52,6 +65,7 @@ const Row = Schema.Struct({
   capabilities: Schema.fromJsonString(P.Capabilities),
   approvedCapabilities: Schema.fromJsonString(P.Capabilities),
   credentialHash: BeginWorkerPair.fields.credentialHash,
+  connector: Schema.NullOr(Schema.fromJsonString(ConnectorScope)),
 })
 type Row = typeof Row.Type
 
@@ -88,6 +102,10 @@ export class WorkerPairing extends Context.Service<
     readonly deny: (
       input: typeof WorkerPairDecision.Type,
     ) => Effect.Effect<WorkerPair, WorkerPairError>
+    readonly contact: (
+      clientId: string,
+      machineId: P.MachineId,
+    ) => Effect.Effect<void, WorkerPairError>
   }
 >()("chad/cloud/auth/WorkerPairing") {
   static readonly layer = Layer.effect(
@@ -136,9 +154,13 @@ export class WorkerPairing extends Context.Service<
       })
       const detail = Effect.fnUntraced(function* (row: Row) {
         const now = yield* Clock.currentTimeMillis
-        const { credentialHash: _, ...value } = row
+        const { credentialHash: _, connector, ...value } = row
         return {
           ...value,
+          ...(connector === null ? {} : { connector }),
+          ...(connector !== null && row.state === "Collected"
+            ? { clientId: `connector-${row.id}` }
+            : {}),
           state:
             (row.state === "Pending" || row.state === "Approved") &&
             now >= row.expiresAt
@@ -149,11 +171,15 @@ export class WorkerPairing extends Context.Service<
 
       return WorkerPairing.of({
         begin: Effect.fn("WorkerPairing.begin")(function* (input) {
+          if (input.connector !== undefined && input.capabilities.length !== 0)
+            return yield* new WorkerPairError({ reason: "invalid_input" })
           const existing = yield* find(input.id)
           if (existing !== undefined) {
             if (
               existing.machineId !== input.machineId ||
               existing.name !== input.name ||
+              canonical(existing.connector) !==
+                canonical(input.connector ?? null) ||
               canonical(existing.capabilities) !==
                 canonical(input.capabilities) ||
               !crypto.matches(existing.credentialHash, input.credentialHash)
@@ -165,14 +191,15 @@ export class WorkerPairing extends Context.Service<
           const code = input.id.replaceAll("-", "").slice(0, 8).toUpperCase()
           yield* query(() =>
             db.batch([
-              db
-                .delete(workerPairs)
-                .where(
-                  and(
-                    lte(workerPairs.expiresAt, now - 86_400_000),
-                    sql`${workerPairs.state} <> 'Collected'`,
-                  ),
+              db.delete(workerPairs).where(
+                and(
+                  lte(workerPairs.expiresAt, now - 86_400_000),
+                  sql`${workerPairs.state} <> 'Collected'`,
+                  // Connector requests retain their immutable reviewed identity,
+                  // including expired/denied scopes, just like collected pairs.
+                  sql`${workerPairs.connector} IS NULL`,
                 ),
+              ),
               db
                 .insert(workerPairRate)
                 .values({
@@ -193,7 +220,7 @@ export class WorkerPairing extends Context.Service<
               db
                 .insert(workerPairs)
                 .select(
-                  sql`SELECT ${input.id}, ${code}, ${input.machineId}, ${input.name}, ${canonical(input.capabilities)}, '[]', ${input.credentialHash}, 'Pending', ${now + 600000}, 1
+                  sql`SELECT ${input.id}, ${code}, ${input.machineId}, ${input.name}, ${canonical(input.capabilities)}, '[]', ${input.credentialHash}, 'Pending', ${now + 600000}, 1, ${input.connector === undefined ? null : canonical(input.connector)}
             WHERE EXISTS (SELECT 1 FROM worker_pair_rate WHERE id = 1 AND last_attempt_id = ${input.id})
             AND (SELECT COUNT(*) FROM worker_pairs WHERE state IN ('Pending', 'Approved') AND expires_at > ${now}) < 20`,
                 )
@@ -207,6 +234,7 @@ export class WorkerPairing extends Context.Service<
             !crypto.matches(saved.credentialHash, input.credentialHash) ||
             saved.machineId !== input.machineId ||
             saved.name !== input.name ||
+            canonical(saved.connector) !== canonical(input.connector ?? null) ||
             canonical(saved.capabilities) !== canonical(input.capabilities)
           )
             return yield* new WorkerPairError({ reason: "conflict" })
@@ -231,6 +259,8 @@ export class WorkerPairing extends Context.Service<
         approve: Effect.fn("WorkerPairing.approve")(function* (input) {
           const row = yield* required(input.id)
           if (
+            canonical(row.connector) !== canonical(input.connector ?? null) ||
+            (row.connector !== null && input.capabilities.length !== 0) ||
             input.capabilities.some(
               (capability) => !row.capabilities.includes(capability),
             )
@@ -292,6 +322,33 @@ export class WorkerPairing extends Context.Service<
             return yield* new WorkerPairError({ reason: "conflict" })
           return yield* detail(yield* required(input.id))
         }),
+        contact: Effect.fn("WorkerPairing.contact")(
+          function* (clientId, machineId) {
+            if (!clientId.startsWith("connector-")) return
+            const row = yield* find(clientId.slice("connector-".length))
+            if (
+              row === undefined ||
+              row.connector === null ||
+              row.state !== "Collected" ||
+              row.machineId !== machineId
+            )
+              return
+            const now = yield* Clock.currentTimeMillis
+            // Called only after the policy read has authorized the current tenure.
+            // Recheck revocation in the write transaction, including an in-flight revoke.
+            yield* atomic([
+              sql`INSERT INTO execution_guards (key, valid) VALUES (9, CASE WHEN EXISTS (SELECT 1 FROM execution_machines WHERE machine_id = ${machineId} AND revoked = 0) AND EXISTS (SELECT 1 FROM client_credentials WHERE client_id = ${clientId} AND revoked = 0 AND expires_at > ${now}) THEN 1 ELSE 0 END)`,
+              sql`DELETE FROM execution_guards WHERE key = 9`,
+              sql`UPDATE execution_machines SET presence = 'Connected', last_seen_at = MAX(last_seen_at, ${now}), revision = revision + 1 WHERE machine_id = ${machineId}`,
+            ]).pipe(
+              Effect.mapError((error) =>
+                error.reason === "conflict"
+                  ? new WorkerPairError({ reason: "unauthenticated" })
+                  : error,
+              ),
+            )
+          },
+        ),
         collect: Effect.fn("WorkerPairing.collect")(function* (id, token) {
           const row = yield* find(id)
           const received = yield* crypto
@@ -310,7 +367,12 @@ export class WorkerPairing extends Context.Service<
           yield* atomic([
             sql`INSERT INTO execution_guards (key, valid) VALUES (9, CASE WHEN EXISTS (SELECT 1 FROM worker_pairs WHERE id = ${id} AND state = 'Approved' AND revision = ${row.revision} AND expires_at > ${now}) THEN 1 ELSE 0 END)`,
             sql`DELETE FROM execution_guards WHERE key = 9`,
-            sql`INSERT INTO execution_machines (machine_id, name, capabilities, credential_hash, presence, last_seen_at) VALUES (${row.machineId}, ${row.name}, ${canonical(row.approvedCapabilities)}, ${row.credentialHash}, 'ContactLost', ${now})`,
+            sql`INSERT INTO execution_machines (machine_id, name, capabilities, credential_hash, presence, last_seen_at) VALUES (${row.machineId}, ${row.name}, ${canonical(row.approvedCapabilities)}, ${row.connector === null ? row.credentialHash : "connector-no-machine-credential"}, 'ContactLost', ${now})`,
+            ...(row.connector === null
+              ? []
+              : [
+                  sql`INSERT INTO client_credentials (client_id, name, credential_hash, grants, revoked, revoked_at, expires_at, revision, created_at, updated_at) VALUES (${`connector-${id}`}, ${row.name}, ${row.credentialHash}, ${canonical([{ _tag: "Connector", workspaceId: row.connector.workspaceId, connectorId: row.machineId, connectionIds: [row.connector.connectionId], ownershipGeneration: row.connector.ownershipGeneration }])}, 0, NULL, ${now + 365 * 86400000}, 1, ${now}, ${now})`,
+                ]),
             sql`UPDATE worker_pairs SET state = 'Collected', revision = revision + 1 WHERE id = ${id}`,
           ]).pipe(
             Effect.catchTag("WorkerPairError", (error) =>

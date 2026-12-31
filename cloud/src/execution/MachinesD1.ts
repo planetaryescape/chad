@@ -198,18 +198,16 @@ export const machinesD1Layer = Layer.effect(
     const revoke = Effect.fn("Machines.revoke")(function* (
       machineId: P.MachineId,
     ) {
-      const rows = yield* read(() =>
-        db
-          .update(T.machines)
-          .set({
-            revoked: true,
-            revision: sql`${T.machines.revision} + 1`,
-          })
-          .where(eq(T.machines.machineId, machineId))
-          .returning({ machineId: T.machines.machineId }),
-      )
-      if (rows.length === 0)
-        return yield* new ExecutionError({ reason: "NotFound" })
+      yield* store.machine(machineId)
+      const now = yield* store.runtime.now
+      yield* store.atomic([
+        sql`UPDATE execution_machines SET revoked = 1,
+          presence = CASE WHEN EXISTS (SELECT 1 FROM worker_pairs WHERE machine_id = ${machineId} AND state = 'Collected' AND connector IS NOT NULL) THEN 'ContactLost' ELSE presence END,
+          revision = revision + 1 WHERE machine_id = ${machineId}`,
+        sql`UPDATE client_credentials SET revoked = 1, revoked_at = ${now}, updated_at = ${now}, revision = revision + 1
+          WHERE revoked = 0 AND EXISTS (SELECT 1 FROM json_each(grants))
+          AND NOT EXISTS (SELECT 1 FROM json_each(grants) WHERE json_extract(value, '$._tag') IS NOT 'Connector' OR json_extract(value, '$.connectorId') IS NOT ${machineId})`,
+      ])
     })
 
     const reportCapabilities = Effect.fn("Machines.reportCapabilities")(
@@ -258,6 +256,7 @@ export const machinesD1Layer = Layer.effect(
           .select({
             machineId: T.machines.machineId,
             name: T.machines.name,
+            role: sql<string>`CASE WHEN EXISTS (SELECT 1 FROM worker_pairs WHERE worker_pairs.machine_id = execution_machines.machine_id AND worker_pairs.state = 'Collected' AND worker_pairs.connector IS NOT NULL) THEN 'Connector' ELSE 'Executor' END`,
             capabilities: T.machines.capabilities,
             readyCapabilities: T.machines.readyCapabilities,
             incarnationId: T.machines.incarnationId,

@@ -4,6 +4,7 @@ import { Schema } from "effect"
 export const Machine = Schema.Struct({
   machineId: Schema.String,
   name: Schema.String,
+  role: Schema.optionalKey(Schema.Literals(["Executor", "Connector"])),
   capabilities: Schema.Array(Schema.String),
   readyCapabilities: Schema.Array(Schema.String),
   incarnationId: Schema.NullOr(Schema.String),
@@ -21,6 +22,11 @@ export const MachinePage = Schema.Struct({
   next: Schema.NullOr(Schema.String),
 })
 
+export const ConnectorScope = Schema.Struct({
+  workspaceId: Schema.NonEmptyString,
+  connectionId: Schema.NonEmptyString,
+  ownershipGeneration: Schema.Int.check(Schema.isGreaterThan(0)),
+})
 /** Pair review never contains the worker's private collection credential. */
 export const PairDetail = Schema.Struct({
   id: Schema.String,
@@ -29,6 +35,8 @@ export const PairDetail = Schema.Struct({
   machineId: Schema.String,
   capabilities: Schema.Array(Schema.String),
   approvedCapabilities: Schema.Array(Schema.String),
+  connector: Schema.optionalKey(ConnectorScope),
+  clientId: Schema.optionalKey(Schema.String),
   state: Schema.Literals([
     "Pending",
     "Approved",
@@ -43,7 +51,8 @@ export type PairDetail = typeof PairDetail.Type
 
 /** Reachability is independent of permission and assignment policy. */
 export const contactState = (machine: Machine, now: number) => {
-  if (machine.incarnationId === null) return "Awaiting first check-in"
+  if (machine.role !== "Connector" && machine.incarnationId === null)
+    return "Awaiting first check-in"
   if (machine.presence === "ContactLost") return "Disconnected"
   if (now - machine.lastSeenAt > 90_000 || now < machine.lastSeenAt)
     return "Contact stale"
@@ -53,6 +62,7 @@ export const contactState = (machine: Machine, now: number) => {
 /** Only these reported capabilities may currently accept assignments. */
 export const readyNow = (machine: Machine, now: number) => {
   if (
+    machine.role === "Connector" ||
     machine.revoked ||
     machine.draining ||
     contactState(machine, now) !== "Fresh contact"

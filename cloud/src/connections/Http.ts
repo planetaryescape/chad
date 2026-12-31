@@ -8,6 +8,7 @@ import {
 } from "../auth/ClientAccess.ts"
 import type { ClientPrincipal } from "../auth/ClientCredentials.ts"
 import { credentialsFromRequest } from "../auth/Http.ts"
+import { WorkerPairing } from "../auth/WorkerPairing.ts"
 import * as P from "../execution/Protocol.ts"
 import { jsonInput } from "../http/Input.ts"
 import { Connections } from "./Connections.ts"
@@ -16,6 +17,7 @@ import * as C from "./Model.ts"
 export const makeConnectionsHandler = Effect.gen(function* () {
   const auth = yield* Authentication
   const connections = yield* Connections
+  const pairing = yield* WorkerPairing
   return Effect.fn("ConnectionsHttp.handle")(function* (request: Request) {
     const path = new URL(request.url).pathname
     if (
@@ -80,12 +82,12 @@ export const makeConnectionsHandler = Effect.gen(function* () {
           return yield* new AuthenticationError({ reason: "forbidden" })
         const input = yield* jsonInput(request, C.Address, 16 * 1024)
         const owner = yield* requireConnectorOwner(client, input)
-        return Response.json(
-          yield* connections.policy({
-            ...owner,
-            connectionId: input.connectionId,
-          }),
-        )
+        const policy = yield* connections.policy({
+          ...owner,
+          connectionId: input.connectionId,
+        })
+        yield* pairing.contact(client.clientId, owner.connectorId)
+        return Response.json(policy)
       }
       if (client !== undefined) {
         const input = yield* jsonInput(request, C.Incoming, 128 * 1024)

@@ -77,15 +77,15 @@ export const load = Effect.fn("CloudExecutor.Config.load")(function* (
       ),
     )
   if (text === undefined) {
-    const pending = yield* fs
-      .exists(join(data, "state", "worker-pair.json"))
-      .pipe(
-        Effect.mapError(
-          () =>
-            new CloudError({ operation: "config", reason: "RecoveryState" }),
-        ),
-      )
-    if (pending)
+    const refused = yield* Effect.all([
+      fs.exists(join(data, "state", "worker-pair.json")),
+      fs.exists(join(data, "state", "connector.json")),
+    ]).pipe(
+      Effect.mapError(
+        () => new CloudError({ operation: "config", reason: "RecoveryState" }),
+      ),
+    )
+    if (refused.some(Boolean))
       return yield* new CloudError({
         operation: "config",
         reason: "RecoveryState",

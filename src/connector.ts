@@ -2,7 +2,7 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient"
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import * as NodeSocket from "@effect/platform-node/NodeSocket"
-import { Config, Effect, Layer, Redacted } from "effect"
+import { Config, Effect, Layer, Option, Redacted } from "effect"
 import * as Runtime from "./cloud-connectors/Runtime.ts"
 import * as ShardStore from "./cloud-connectors/ShardStore.ts"
 import * as Discord from "./daemon/Discord.ts"
@@ -12,7 +12,10 @@ import * as Messages from "./Messages.ts"
 
 const program = Effect.gen(function* () {
   const path = yield* Config.String("CHAD_CONNECTOR_CONFIG")
-  const settings = yield* Runtime.load(path)
+  const botToken = yield* Config.Redacted("CHAD_CONNECTOR_BOT_TOKEN").pipe(
+    Config.option,
+  )
+  const settings = yield* Runtime.load(path, Option.getOrUndefined(botToken))
   return yield* Runtime.run({
     settings,
     platform: (connection) =>

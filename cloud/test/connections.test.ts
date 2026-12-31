@@ -10,6 +10,7 @@ import {
   MachineCredentials,
 } from "../src/auth/Authentication.ts"
 import { CredentialCryptoLive } from "../src/auth/Crypto.ts"
+import { WorkerPairing } from "../src/auth/WorkerPairing.ts"
 import * as Connections from "../src/connections/Connections.ts"
 import * as AdmissionD1 from "../src/connections/AdmissionD1.ts"
 import * as Commands from "../src/connections/Commands.ts"
@@ -17,6 +18,7 @@ import * as PluginTurns from "../src/connections/PluginTurns.ts"
 import { Admission, Receipt } from "../src/connections/Admission.ts"
 import { makeConnectionsHandler } from "../src/connections/Http.ts"
 import { layerD1 } from "../src/execution/D1.ts"
+import { D1ExecutionStore } from "../src/execution/D1Store.ts"
 import * as P from "../src/execution/Protocol.ts"
 import {
   Execution,
@@ -38,6 +40,10 @@ const ownerToken = "fixture-owner-".repeat(8)
 const machineToken = "fixture-machine-".repeat(8)
 const machineId = P.MachineId.make("connector")
 const executorId = P.MachineId.make("executor")
+const pairing = WorkerPairing.layer.pipe(
+  Layer.provide(D1ExecutionStore.layer),
+  Layer.provide(CredentialCryptoLive),
+)
 const authentication = Authentication.layer({
   ownerToken: Redacted.make(ownerToken),
 }).pipe(
@@ -473,6 +479,7 @@ it("routes allowlisted messages from the designated connector to a separate exec
               ConnectionStore.layer,
               layerD1,
               authentication,
+              pairing,
               AdmissionD1.layer,
             ),
           ),
@@ -1486,6 +1493,7 @@ it("durably queues status and messages without steering, atomically completes on
               Notices.layer,
               layerD1,
               authentication,
+              pairing,
               AdmissionD1.layer,
             ).pipe(Layer.provideMerge(ConnectionStore.layer)),
           ),

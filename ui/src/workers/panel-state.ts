@@ -3,7 +3,7 @@ import { Html } from "@effect/ui/html"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { WorkersRoute } from "../routes.ts"
-import { PairDetail, WorkersError } from "./domain.ts"
+import { ConnectorScope, PairDetail, WorkersError } from "./domain.ts"
 import { ListWorkers, RegistrySnapshot } from "./queries.ts"
 
 /** Operations carry the revisions and permissions the owner actually reviewed. */
@@ -13,6 +13,7 @@ export const Operation = UiSchema.TaggedEnum({
     id: Schema.String,
     expectedRevision: Schema.Natural,
     capabilities: Schema.Array(Schema.String),
+    connector: Schema.optionalKey(ConnectorScope),
   },
   Deny: { id: Schema.String, expectedRevision: Schema.Natural },
   Drain: {

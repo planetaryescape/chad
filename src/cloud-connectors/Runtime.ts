@@ -26,7 +26,7 @@ import * as Interactions from "./Interactions.ts"
 const Id = Schema.NonEmptyString.check(Schema.isMaxLength(256))
 const Secret = Schema.RedactedFromValue(Schema.NonEmptyString)
 const addressSchema = Schema.Struct({ workspaceId: Id, connectionId: Id })
-export const Settings = Schema.Struct({
+export const Enrollment = Schema.Struct({
   url: Schema.URLFromString.check(
     Schema.makeFilter(
       (url) =>
@@ -45,19 +45,35 @@ export const Settings = Schema.Struct({
   token: Secret,
   ownershipGeneration: Schema.Int.check(Schema.isGreaterThan(0)),
   connectionId: Id,
+})
+export const Settings = Schema.Struct({
+  ...Enrollment.fields,
   botToken: Secret,
 })
 
 export const load = Effect.fn("CloudConnector.Runtime.load")(function* (
   path: string,
+  botToken?: Redacted.Redacted<string>,
 ) {
   const fs = yield* FileSystem.FileSystem
   return yield* fs.readFileString(path).pipe(
     Effect.flatMap(
-      Schema.decodeUnknownEffect(Schema.fromJsonString(Settings), {
-        onExcessProperty: "error",
-      }),
+      Schema.decodeUnknownEffect(
+        Schema.fromJsonString(
+          Schema.Struct({
+            ...Enrollment.fields,
+            botToken: Schema.optionalKey(Secret),
+          }),
+        ),
+        { onExcessProperty: "error" },
+      ),
     ),
+    Effect.flatMap((saved) => {
+      const token = botToken ?? saved.botToken
+      return Schema.decodeUnknownEffect(Schema.Struct({ botToken: Secret }))({
+        botToken: token === undefined ? undefined : Redacted.value(token),
+      }).pipe(Effect.map(({ botToken }) => ({ ...saved, botToken })))
+    }),
     Effect.mapError(
       () => new Connector.ConnectorError({ reason: "InvalidInput" }),
     ),

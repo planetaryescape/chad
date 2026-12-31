@@ -10,11 +10,13 @@ import {
   MachineCredentials,
 } from "../src/auth/Authentication.ts"
 import { CredentialCryptoLive } from "../src/auth/Crypto.ts"
+import { WorkerPairing } from "../src/auth/WorkerPairing.ts"
 import * as AdmissionD1 from "../src/connections/AdmissionD1.ts"
 import { Receipt } from "../src/connections/Admission.ts"
 import * as Connections from "../src/connections/Connections.ts"
 import { makeConnectionsHandler } from "../src/connections/Http.ts"
 import { layerD1 } from "../src/execution/D1.ts"
+import { D1ExecutionStore } from "../src/execution/D1Store.ts"
 import * as P from "../src/execution/Protocol.ts"
 import {
   Execution,
@@ -320,6 +322,10 @@ it("suppresses imported consumed source events through authenticated ingress bef
               ConnectionStore.layer,
               layerD1,
               authentication,
+              WorkerPairing.layer.pipe(
+                Layer.provide(D1ExecutionStore.layer),
+                Layer.provide(CredentialCryptoLive),
+              ),
               AdmissionD1.layer,
             ),
           ),
