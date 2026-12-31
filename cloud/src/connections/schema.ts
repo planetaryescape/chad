@@ -18,3 +18,9 @@ export const connectionReceipts = sqliteTable("connection_receipts", {
   input: text("input").notNull(),
   receipt: text("receipt").notNull(),
 })
+
+export const connectionTransfers = sqliteTable("connection_transfers", {
+  operationId: text("operation_id").primaryKey(),
+  input: text("input").notNull(),
+  receipt: text("receipt").notNull(),
+})

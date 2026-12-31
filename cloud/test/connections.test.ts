@@ -25,6 +25,8 @@ import {
   Sessions,
 } from "../src/execution/Services.ts"
 import * as Notices from "../src/persistence/Notices.ts"
+import * as Chat from "../src/persistence/ChatOperations.ts"
+import { ChatMediaStorage } from "../src/persistence/ChatMediaStorage.ts"
 import { connectionPolicies } from "../src/connections/schema.ts"
 import { commandClaims } from "../src/connections/commands-schema.ts"
 import { sourceReceipts } from "../src/import/execution-schema.ts"
@@ -567,6 +569,220 @@ it("rejects a connector ownership change between intake authorization and the se
     }).pipe(
       Effect.provide(
         Connections.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(ConnectionStore.layer, layerD1, AdmissionD1.layer),
+          ),
+        ),
+      ),
+      Effect.provideService(D1Binding, binding),
+      Effect.provideService(ExecutionRuntime, {
+        now: Effect.succeed(1000),
+        nextAttemptId: Effect.succeed(P.AttemptId.make("attempt")),
+      }),
+    ),
+  )
+})
+
+it("fences handover against delivery reservations and concurrent revocation without losing an uncertain result", async () => {
+  let beforeCommit: (() => Promise<void>) | undefined
+  let loseResponse = false
+  const binding: D1Database = {
+    prepare: (text) => env.DB.prepare(text),
+    batch: async <T>(queries: D1PreparedStatement[]) => {
+      const interrupt = beforeCommit
+      beforeCommit = undefined
+      await interrupt?.()
+      const result = await env.DB.batch<T>(queries)
+      if (loseResponse) {
+        loseResponse = false
+        throw new Error("Lost committed transfer response")
+      }
+      return result
+    },
+    exec: (text) => env.DB.exec(text),
+    withSession: (constraint) => env.DB.withSession(constraint),
+    dump: () => env.DB.dump(),
+  }
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const machines = yield* Machines
+      const connections = yield* Connections.Connections
+      const execution = yield* Execution
+      const chat = yield* Chat.ChatOperations
+      const replacement = P.MachineId.make("replacement")
+      const incarnationId = P.IncarnationId.make("process")
+      for (const id of [machineId, executorId, replacement]) {
+        yield* machines.register({
+          machineId: id,
+          name: id,
+          capabilities: [],
+          credentialHash: "fixture",
+        })
+        yield* machines.connect(id, {
+          machineId: id,
+          incarnationId,
+          protocolVersion: 1,
+        })
+      }
+      const config = {
+        workspaceId: "workspace",
+        connectionId: "discord",
+        connectorId: machineId,
+        targetMachineId: executorId,
+        producerMachineIds: [executorId],
+        actorIds: ["owner"],
+        expectedRevision: 0,
+      }
+      yield* connections.configure(config)
+      const owner = { workspaceId: "workspace", connectorId: machineId }
+      const incoming = {
+        workspaceId: "workspace",
+        connectionId: "discord",
+        threadId: "thread",
+        actorId: "owner",
+        messageId: "source",
+        text: "Send a reply",
+      }
+      const admitted = yield* connections.ingest(owner, incoming)
+      if (admitted._tag !== "Admitted")
+        return yield* Effect.die("Expected admitted work")
+      const claimed = yield* execution.claim(executorId, {
+        requestKey: admitted.request.requestKey,
+        incarnationId,
+        operationId: P.OperationId.make("claim"),
+      })
+      if (claimed._tag !== "Granted")
+        return yield* Effect.die("Expected running execution")
+      yield* chat.enqueue(executorId, {
+        version: 1,
+        id: "reply",
+        execution: claimed.execution,
+        target: {
+          workspaceId: "workspace",
+          connectionId: "discord",
+          threadId: "thread",
+          actorId: "owner",
+        },
+        operation: { _tag: "post", markdown: "Keep this exact reply" },
+      })
+      const transfer = {
+        workspaceId: "workspace",
+        connectionId: "discord",
+        operationId: "transfer",
+        expectedConnectorId: machineId,
+        expectedOwnershipGeneration: 1,
+        expectedPolicyRevision: 1,
+        connectorId: replacement,
+        previousConnectorStopped: true as const,
+      }
+      const address = {
+        workspaceId: "workspace",
+        connectionId: "discord",
+        id: "reply",
+      }
+      beforeCommit = async () => {
+        expect(
+          await Effect.runPromise(
+            chat.reserve(owner, {
+              ...address,
+              expectedRevision: 1,
+              reservationId: "sending",
+            }),
+          ),
+        ).toMatchObject({ _tag: "Granted" })
+      }
+      expect(
+        yield* connections.transfer(transfer).pipe(Effect.result),
+      ).toMatchObject({
+        _tag: "Failure",
+        failure: { reason: "conflict" },
+      })
+      expect(beforeCommit).toBeUndefined()
+      yield* chat.complete(owner, {
+        ...address,
+        reservationId: "sending",
+        result: { _tag: "Unknown" },
+      })
+      for (const mutation of [
+        "UPDATE connection_policies SET producer_machine_ids = '[]'",
+        "UPDATE execution_machines SET revoked = 1 WHERE machine_id = 'executor'",
+        "UPDATE execution_machines SET revoked = 1 WHERE machine_id = 'replacement'",
+      ]) {
+        beforeCommit = async () => {
+          await env.DB.prepare(mutation).run()
+        }
+        expect(
+          yield* connections.transfer(transfer).pipe(Effect.result),
+        ).toMatchObject({
+          _tag: "Failure",
+          failure: { reason: "conflict" },
+        })
+        expect(beforeCommit).toBeUndefined()
+        yield* Effect.promise(async () => {
+          await env.DB.prepare(
+            "UPDATE connection_policies SET producer_machine_ids = '[\"executor\"]'",
+          ).run()
+          await env.DB.prepare(
+            "UPDATE execution_machines SET revoked = 0",
+          ).run()
+        })
+      }
+      expect(
+        yield* Effect.promise(() =>
+          env.DB.prepare(
+            "SELECT COUNT(*) AS count FROM connection_transfers",
+          ).first("count"),
+        ),
+      ).toBe(0)
+      loseResponse = true
+      expect(
+        (yield* connections.transfer(transfer).pipe(Effect.result))._tag,
+      ).toBe("Failure")
+      expect(yield* connections.transfer(transfer)).toMatchObject({
+        connectorId: replacement,
+        ownershipGeneration: 2,
+      })
+      expect(
+        yield* chat.get(executorId, {
+          workspaceId: "workspace",
+          id: "reply",
+          execution: claimed.execution,
+        }),
+      ).toMatchObject({
+        phase: "Unknown",
+        result: { _tag: "Unknown" },
+        request: { operation: { markdown: "Keep this exact reply" } },
+      })
+      expect(
+        yield* chat.deliveries(
+          { ...owner, connectorId: replacement, ownershipGeneration: 2 },
+          {
+            workspaceId: "workspace",
+            connectionId: "discord",
+            phase: "Pending",
+            limit: 10,
+          },
+        ),
+      ).toEqual({ items: [], next: null })
+      expect(
+        yield* connections.policy({
+          ...owner,
+          connectorId: replacement,
+          ownershipGeneration: 2,
+          connectionId: "discord",
+        }),
+      ).toMatchObject({
+        targetMachineId: executorId,
+        producerMachineIds: [executorId],
+        actorIds: ["owner"],
+        revision: 1,
+      })
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Connections.layer,
+          Chat.layer.pipe(Layer.provide(ChatMediaStorage.unavailable)),
+        ).pipe(
           Layer.provideMerge(
             Layer.mergeAll(ConnectionStore.layer, layerD1, AdmissionD1.layer),
           ),

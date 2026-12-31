@@ -1,15 +1,10 @@
 import { env } from "cloudflare:workers"
 import { SELF } from "cloudflare:test"
-import { drizzle } from "drizzle-orm/d1"
 import { Effect, Schema } from "effect"
 import { expect, it } from "vitest"
 import type { ClientGrant } from "../src/auth/ClientCredentials.ts"
 import { WorkerPair } from "../src/auth/WorkerPairing.ts"
 import * as P from "../src/execution/Protocol.ts"
-import {
-  connectionOwners,
-  connectionRecords,
-} from "../src/persistence/schema.ts"
 import worker from "../src/worker.ts"
 
 const ownerToken = "client-integration-owner-fixture-".repeat(2)
@@ -687,6 +682,7 @@ it("limits connector clients to intake, resume state and delivery for their assi
 it("binds intake, resume and delivery to a connector tenure without duplicating messages when an identity returns", async () => {
   const firstMachine = await register("connector-a")
   await register("connector-b")
+  await register("executor")
   const owner = { token: ownerToken }
   const original = {
     workspaceId: "workspace",
@@ -706,7 +702,8 @@ it("binds intake, resume and delivery to a connector tenure without duplicating 
         {
           ...original,
           connectionId: "discord",
-          targetMachineId: original.connectorId,
+          targetMachineId: "executor",
+          producerMachineIds: ["executor"],
           actorIds: ["owner"],
           expectedRevision: 0,
         },
@@ -769,17 +766,180 @@ it("binds intake, resume and delivery to a connector tenure without duplicating 
   const claimed = await send("/api/connections/commands/claim", command, old)
   expect(claimed.status, await claimed.clone().text()).toBe(200)
   expect(await claimed.json()).toEqual({ claimed: true })
-  const db = drizzle(env.DB)
-  // Storage simulation only: no owner transfer operation is exposed yet.
+  let previousConnectorId = "connector-a"
+  let policyRevision = 1
   for (const [connectorId, ownershipGeneration] of [
     ["connector-b", 2],
     ["connector-a", 3],
   ] as const) {
-    await db.batch([
-      db.update(connectionOwners).set({ connectorId, ownershipGeneration }),
-      db.update(connectionRecords).set({ connectorId }),
+    const transfer = {
+      workspaceId: original.workspaceId,
+      connectionId: "discord",
+      operationId: `transfer-${ownershipGeneration}`,
+      expectedConnectorId: previousConnectorId,
+      expectedOwnershipGeneration: ownershipGeneration - 1,
+      expectedPolicyRevision: policyRevision,
+      connectorId,
+      previousConnectorStopped: true,
+    }
+    for (const invalid of [
+      { ...transfer, previousConnectorStopped: false },
+      { ...transfer, connectorId: previousConnectorId },
     ])
+      expect(
+        (await send("/api/connections/transfer", invalid, owner)).status,
+      ).toBe(400)
+    expect(
+      (
+        await send(
+          "/api/connections/transfer",
+          { ...transfer, connectorId: "missing" },
+          owner,
+        )
+      ).status,
+    ).toBe(409)
+    const currentOwner = {
+      ...original,
+      connectorId: previousConnectorId,
+      ownershipGeneration: ownershipGeneration - 1,
+    }
+    const uncertain = {
+      owner: currentOwner,
+      scope: notice.scope,
+      connectionId: "discord",
+      key: `uncertain-${ownershipGeneration}`,
+    }
+    expect(
+      (
+        await send(
+          "/api/persistence/notices/record-intent",
+          {
+            ...notice,
+            owner: currentOwner,
+            key: uncertain.key,
+          },
+          owner,
+        )
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await send(
+          "/api/persistence/notices/reserve",
+          {
+            ...uncertain,
+            generation: 1,
+            expectedRevision: 1,
+            reservationId: uncertain.key,
+          },
+          owner,
+        )
+      ).status,
+    ).toBe(200)
+    expect(
+      (await send("/api/connections/transfer", transfer, owner)).status,
+    ).toBe(409)
+    expect(
+      (
+        await send(
+          "/api/persistence/notices/acknowledge",
+          {
+            ...uncertain,
+            generation: 1,
+            reservationId: uncertain.key,
+            result: "Unknown",
+          },
+          owner,
+        )
+      ).status,
+    ).toBe(200)
+    expect(
+      (await send("/api/connections/transfer", transfer, old)).status,
+    ).toBe(401)
+    expect(
+      (
+        await send(
+          "/api/connections/transfer",
+          {
+            ...transfer,
+            expectedPolicyRevision: policyRevision + 1,
+          },
+          owner,
+        )
+      ).status,
+    ).toBe(409)
+    const contenders = [
+      transfer,
+      { ...transfer, operationId: `competing-${ownershipGeneration}` },
+    ]
+    const results = await Promise.all(
+      contenders.map((input) =>
+        send("/api/connections/transfer", input, owner),
+      ),
+    )
+    expect(results.map((result) => result.status).toSorted()).toEqual([
+      200, 409,
+    ])
+    const winner = results.findIndex((result) => result.status === 200)
+    const winningInput = contenders[winner]
+    const winningResponse = results[winner]
+    if (winningInput === undefined || winningResponse === undefined)
+      throw new Error("Missing successful transfer")
+    const transferred: unknown = await winningResponse.json()
+    expect(transferred).toMatchObject({
+      connectorId,
+      ownershipGeneration,
+      policyRevision,
+    })
+    const repeated = await send(
+      "/api/connections/transfer",
+      winningInput,
+      owner,
+    )
+    expect(repeated.status).toBe(200)
+    expect(await repeated.json()).toEqual(transferred)
+    expect(
+      (
+        await send(
+          "/api/connections/transfer",
+          { ...winningInput, connectorId: "missing" },
+          owner,
+        )
+      ).status,
+    ).toBe(409)
+    expect(
+      (
+        await send(
+          "/api/connections/configure",
+          {
+            ...original,
+            connectorId,
+            ownershipGeneration,
+            connectionId: "discord",
+            targetMachineId: "executor",
+            producerMachineIds: ["executor"],
+            actorIds: ["owner"],
+            expectedRevision: policyRevision,
+          },
+          owner,
+        )
+      ).status,
+    ).toBe(200)
+    policyRevision++
+    previousConnectorId = connectorId
     const current = { ...original, connectorId, ownershipGeneration }
+    const retained = await send(
+      "/api/persistence/notices/get",
+      {
+        ...uncertain,
+        owner: current,
+      },
+      owner,
+    )
+    expect(retained.status).toBe(200)
+    expect(await retained.json()).toMatchObject({
+      delivery: { _tag: "Observed", result: "Unknown" },
+    })
     expect((await send("/api/connections/ingest", message, old)).status).toBe(
       403,
     )
@@ -878,7 +1038,7 @@ it("binds intake, resume and delivery to a connector tenure without duplicating 
     )
     expect(currentSession.status, await currentSession.clone().text()).toBe(200)
     expect(await currentSession.json()).toMatchObject({
-      session: { machineId: original.connectorId },
+      session: { machineId: "executor" },
     })
     const replayedCommand = await send(
       "/api/connections/commands/claim",
@@ -1000,7 +1160,7 @@ it("binds intake, resume and delivery to a connector tenure without duplicating 
     await env.DB.prepare("SELECT machine_id FROM execution_sessions").first(
       "machine_id",
     ),
-  ).toBe("connector-a")
+  ).toBe("executor")
 })
 
 it("pairs a worker with owner-selected capabilities without delivering an owner key or losing collection on retry", async () => {

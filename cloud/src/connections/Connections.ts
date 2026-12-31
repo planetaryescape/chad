@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm"
+import { and, eq, inArray, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { Context, Effect, Layer, Schema } from "effect"
 import * as P from "../execution/Protocol.ts"
@@ -10,9 +10,20 @@ import {
   ownedBy,
 } from "../persistence/ConnectionStore.ts"
 import * as M from "../persistence/Model.ts"
+import {
+  chatOperations,
+  connectionOwners,
+  connectionRecords,
+  noticeRecords,
+} from "../persistence/schema.ts"
 import { D1Binding } from "../storage/D1.ts"
 import * as C from "./Model.ts"
-import { connectionPolicies, connectionReceipts } from "./schema.ts"
+import {
+  connectionPolicies,
+  connectionReceipts,
+  connectionTransfers,
+} from "./schema.ts"
+import { canonical } from "../execution/D1Store.ts"
 import * as PluginTurns from "./PluginTurns.ts"
 import { Admission, Receive, type Receipt } from "./Admission.ts"
 import * as ImportedReceipts from "./ImportedReceipts.ts"
@@ -33,6 +44,9 @@ export class Connections extends Context.Service<
     readonly configure: (
       input: typeof C.Configure.Type,
     ) => Effect.Effect<typeof C.Policy.Type, M.PersistenceError>
+    readonly transfer: (
+      input: typeof C.Transfer.Type,
+    ) => Effect.Effect<typeof C.TransferReceipt.Type, M.PersistenceError>
     readonly policy: (
       input: typeof PolicyReadInput.Type,
     ) => Effect.Effect<typeof C.Policy.Type | null, M.PersistenceError>
@@ -88,10 +102,16 @@ export const layer = Layer.effect(
         if (targets.length !== machineIds.size)
           return yield* new M.PersistenceError({ reason: "invalid_input" })
       }
-      yield* store.designate(
-        { workspaceId: input.workspaceId, connectorId: input.connectorId },
-        { connectionId: input.connectionId },
-      )
+      const owner = {
+        workspaceId: input.workspaceId,
+        connectorId: input.connectorId,
+        ...(input.ownershipGeneration === undefined
+          ? {}
+          : { ownershipGeneration: input.ownershipGeneration }),
+      }
+      if (input.expectedRevision === 0)
+        yield* store.designate(owner, { connectionId: input.connectionId })
+      else yield* store.authorize(owner, input.connectionId)
       const values = {
         workspaceId: input.workspaceId,
         connectionId: input.connectionId,
@@ -119,6 +139,7 @@ export const layer = Layer.effect(
                   eq(connectionPolicies.workspaceId, input.workspaceId),
                   eq(connectionPolicies.connectionId, input.connectionId),
                   eq(connectionPolicies.revision, input.expectedRevision),
+                  ownedBy(owner, input.connectionId),
                 ),
               )
               .returning(),
@@ -133,6 +154,95 @@ export const layer = Layer.effect(
           rows[0].producerMachineIds,
         ),
       })
+    })
+    const transfer = Effect.fn("Connections.transfer")(function* (
+      raw: typeof C.Transfer.Type,
+    ) {
+      const input = yield* M.decode(C.Transfer, raw)
+      const encoded = canonical(input)
+      const replay = Effect.fnUntraced(function* () {
+        const rows = yield* M.query(() =>
+          db
+            .select()
+            .from(connectionTransfers)
+            .where(eq(connectionTransfers.operationId, input.operationId))
+            .limit(1),
+        )
+        const row = rows[0]
+        if (row === undefined) return undefined
+        if (row.input !== encoded)
+          return yield* new M.PersistenceError({ reason: "conflict" })
+        return yield* M.readJson(C.TransferReceipt, row.receipt)
+      })
+      const previous = yield* replay()
+      if (previous !== undefined) return previous
+      const owner = {
+        workspaceId: input.workspaceId,
+        connectorId: input.expectedConnectorId,
+        ownershipGeneration: input.expectedOwnershipGeneration,
+      }
+      const receipt = C.TransferReceipt.make({
+        workspaceId: input.workspaceId,
+        connectionId: input.connectionId,
+        operationId: input.operationId,
+        connectorId: input.connectorId,
+        ownershipGeneration: input.expectedOwnershipGeneration + 1,
+        policyRevision: input.expectedPolicyRevision,
+      })
+      const accepted = sql`EXISTS (SELECT 1 FROM ${connectionTransfers}
+        WHERE ${connectionTransfers.operationId} = ${input.operationId}
+          AND ${connectionTransfers.input} = ${encoded})`
+      // D1 batches serialize this guard with reservations and every ownership write.
+      // Stop confirmation is an owner attestation; it cannot recall an in-flight provider call.
+      yield* M.query(() =>
+        db.batch([
+          db
+            .insert(connectionTransfers)
+            .select(
+              sql`SELECT ${input.operationId}, ${encoded}, ${canonical(receipt)}
+          WHERE ${ownedBy(owner, input.connectionId)}
+          AND EXISTS (SELECT 1 FROM ${machines} WHERE ${machines.machineId} = ${input.connectorId} AND ${machines.revoked} = 0)
+          AND EXISTS (SELECT 1 FROM ${connectionPolicies}
+            JOIN ${machines} ON ${machines.machineId} = ${connectionPolicies.targetMachineId} AND ${machines.revoked} = 0
+            WHERE ${connectionPolicies.workspaceId} = ${input.workspaceId}
+              AND ${connectionPolicies.connectionId} = ${input.connectionId}
+              AND ${connectionPolicies.revision} = ${input.expectedPolicyRevision}
+              AND EXISTS (SELECT 1 FROM json_each(${connectionPolicies.producerMachineIds}) WHERE value = ${connectionPolicies.targetMachineId}))
+          AND NOT EXISTS (SELECT 1 FROM ${noticeRecords} WHERE ${noticeRecords.workspaceId} = ${input.workspaceId} AND ${noticeRecords.connectionId} = ${input.connectionId} AND ${noticeRecords.phase} = 'Reserved')
+          AND NOT EXISTS (SELECT 1 FROM ${chatOperations} WHERE ${chatOperations.workspaceId} = ${input.workspaceId} AND ${chatOperations.connectionId} = ${input.connectionId} AND ${chatOperations.phase} = 'Reserved')`,
+            )
+            .onConflictDoNothing(),
+          db
+            .update(connectionRecords)
+            .set({ connectorId: input.connectorId })
+            .where(
+              and(
+                eq(connectionRecords.workspaceId, input.workspaceId),
+                eq(connectionRecords.connectionId, input.connectionId),
+                ownedBy(owner, input.connectionId),
+                accepted,
+              ),
+            ),
+          db
+            .update(connectionOwners)
+            .set({
+              connectorId: input.connectorId,
+              ownershipGeneration: receipt.ownershipGeneration,
+            })
+            .where(
+              and(
+                eq(connectionOwners.workspaceId, input.workspaceId),
+                eq(connectionOwners.connectionId, input.connectionId),
+                ownedBy(owner, input.connectionId),
+                accepted,
+              ),
+            ),
+        ]),
+      )
+      const saved = yield* replay()
+      if (saved === undefined)
+        return yield* new M.PersistenceError({ reason: "conflict" })
+      return saved
     })
     const policy = Effect.fn("Connections.policy")(function* (
       raw: typeof PolicyReadInput.Type,
@@ -316,6 +426,6 @@ export const layer = Layer.effect(
         }),
       )
     })
-    return Connections.of({ configure, policy, ingest })
+    return Connections.of({ configure, transfer, policy, ingest })
   }),
 ).pipe(Layer.provide(PluginTurns.layer))

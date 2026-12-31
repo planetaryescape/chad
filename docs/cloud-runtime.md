@@ -554,11 +554,24 @@ remain separate from connector authority and use the session assignment. Trusted
 timer/import operations resolve the current owner; connector-originated mapping
 writes keep the captured owner instead of silently upgrading it on retry.
 
-This is handover groundwork, not a usable transfer API. The owner transfer
-operation and connector enrollment remain unfinished. No
-deployed connection generation has changed, and no transfer endpoint exists.
-Do not manually change ownership rows or issue
-later-generation credentials as a workaround.
+The development branch exposes owner-only `POST /api/connections/transfer`.
+It requires a stable `operationId`, exact `expectedConnectorId`,
+`expectedOwnershipGeneration`, `expectedPolicyRevision`, replacement
+`connectorId`, workspace/connection IDs and `previousConnectorStopped: true`.
+Stop the old responder before making that attestation: Cloudflare cannot recall
+a provider call already in flight. The replacement must be registered and not
+revoked, and the policy must name a non-revoked executor approved as a producer.
+Outstanding notice or chat reservations block transfer until reconciled.
+
+One D1 transaction records the immutable transfer receipt, preserves resume
+records and advances ownership by one generation. Replaying identical input
+returns that receipt; another payload or stale ownership conflicts. Pending
+deliveries, unknown outcomes, message receipts and existing executor assignments
+remain unchanged. Unknown outcomes never become new sends. Subsequent policy
+edits require the new connector ID and `ownershipGeneration`. Connector clients
+cannot transfer ownership. Connector enrollment and the approved live handover
+remain unfinished; no deployed connection generation has changed. Do not
+manually change ownership rows or issue later-generation credentials as a workaround.
 
 The delivery module can discover existing intents across all executor and
 workspace scopes through `POST /api/persistence/notices/deliveries`. Supply the
@@ -777,9 +790,9 @@ control receives a generic executor-local handoff message. Plugin-specific
 controls are not forwarded yet. Secrets, one-time values and OAuth submissions
 remain executor-local; this protocol adds no durable secret-input relay.
 
-Connector enrollment and a fenced owner-transfer operation are still required
-before the live Hetzner handover. Do not start this runtime alongside the current
-responder for the same connection.
+Connector enrollment and the separately approved owner-transfer operation are
+still required before the live Hetzner handover. Do not start this runtime
+alongside the current responder for the same connection.
 
 ## Ownership and recovery
 

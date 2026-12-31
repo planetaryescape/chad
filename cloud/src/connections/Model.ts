@@ -16,10 +16,31 @@ export const Policy = Schema.Struct({
 export const Configure = Schema.Struct({
   ...Address.fields,
   connectorId: M.Identifier,
+  ownershipGeneration: Schema.optionalKey(M.StoredRevision),
   actorIds: Policy.fields.actorIds,
   targetMachineId: Schema.optionalKey(Policy.fields.targetMachineId),
   producerMachineIds: Schema.optionalKey(Policy.fields.producerMachineIds),
   expectedRevision: M.Revision,
+})
+export const Transfer = Schema.Struct({
+  ...Address.fields,
+  operationId: M.Identifier,
+  expectedConnectorId: MachineId,
+  expectedOwnershipGeneration: M.StoredRevision.check(
+    Schema.isLessThan(Number.MAX_SAFE_INTEGER),
+  ),
+  expectedPolicyRevision: M.StoredRevision,
+  connectorId: MachineId,
+  previousConnectorStopped: Schema.Literal(true),
+}).check(
+  Schema.makeFilter((input) => input.connectorId !== input.expectedConnectorId),
+)
+export const TransferReceipt = Schema.Struct({
+  ...Address.fields,
+  operationId: M.Identifier,
+  connectorId: MachineId,
+  ownershipGeneration: M.StoredRevision,
+  policyRevision: M.StoredRevision,
 })
 export const ChatSource = Schema.TaggedStruct("ChatSource", {
   version: Schema.Literal(1),

@@ -20,6 +20,7 @@ export const makeConnectionsHandler = Effect.gen(function* () {
     const path = new URL(request.url).pathname
     if (
       path !== "/api/connections/configure" &&
+      path !== "/api/connections/transfer" &&
       path !== "/api/connections/policy" &&
       path !== "/api/connections/ingest"
     )
@@ -31,6 +32,14 @@ export const makeConnectionsHandler = Effect.gen(function* () {
           { error: { reason: "method_not_allowed" } },
           { status: 405 },
         )
+      if (path === "/api/connections/transfer") {
+        yield* auth.owner(credentials)
+        return Response.json(
+          yield* connections.transfer(
+            yield* jsonInput(request, C.Transfer, 16 * 1024),
+          ),
+        )
+      }
       if (path === "/api/connections/configure") {
         let client: ClientPrincipal | undefined
         if (credentials.clientId !== undefined) {
